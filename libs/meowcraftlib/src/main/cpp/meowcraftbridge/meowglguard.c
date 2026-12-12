@@ -62,6 +62,8 @@
  *     The wrappers exist because a *corrupted* (not crashing) upload shows up as
  *     a partially-blank texture -- e.g. 26.2's inventory background arriving half
  *     transparent with GALLIUM_THREAD=1 and fine with it off.
+ *   - Separately, 1.16.5 GLv4 compatibility can replace safe GL_QUADS draws with
+ *     indexed triangles (meowglquads.h); this does not change texture synchronization.
  *   - Deliberately NOT wrapped (hot per-frame paths, no evidence yet):
  *     glBufferData / glBufferSubData, glMapBuffer and friends (map/unmap), client
  *     vertex arrays, glReadPixels, glShaderSource. The resolve path LOGS the first
@@ -116,6 +118,23 @@ enum { SYNC_NONE = 0, SYNC_FLUSH = 1, SYNC_FINISH = 2 };
 
 static void *g_realLib = NULL;
 static GetProcFn g_realGetProc = NULL;
+
+static GlProc meow_gl_real_proc(const char *name) {
+    /* Faithful to LWJGL's pre-guard path: libGLv4's own resolver (absent today),
+     * then dlsym on the libGLv4 handle (which also searches its dependencies).
+     * NO dlsym(RTLD_DEFAULT): that would be a behavioural superset. */
+    GlProc p = NULL;
+    if (g_realGetProc != NULL) {
+        p = g_realGetProc(name);
+    }
+    if (p == NULL && g_realLib != NULL) {
+        p = (GlProc)dlsym(g_realLib, name);
+    }
+    return p;
+}
+
+#include "meowglquads.h"
+
 static FnTexSubImage2D g_realTexSubImage2D = NULL;
 static FnTexImage2D g_realTexImage2D = NULL;
 static FnTexImage1D g_realTexImage1D = NULL;
@@ -296,6 +315,7 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     if (g_realGetProc == NULL) {
         g_realGetProc = (GetProcFn)dlsym(h, "eglGetProcAddress");
     }
+    quads_init();
     g_realTexSubImage2D = (FnTexSubImage2D)dlsym(h, "glTexSubImage2D");
     g_realTexImage2D = (FnTexImage2D)dlsym(h, "glTexImage2D");
     g_realTexImage1D = (FnTexImage1D)dlsym(h, "glTexImage1D");
@@ -344,16 +364,7 @@ static GlProc meow_gl_guard_resolve(const char *name) {
     if (name == NULL) {
         return NULL;
     }
-    /* Faithful to LWJGL's pre-guard path: libGLv4's own resolver (absent today),
-     * then dlsym on the libGLv4 handle (which also searches its dependencies).
-     * NO dlsym(RTLD_DEFAULT): that would be a behavioural superset. */
-    GlProc p = NULL;
-    if (g_realGetProc != NULL) {
-        p = g_realGetProc(name);
-    }
-    if (p == NULL && g_realLib != NULL) {
-        p = (GlProc)dlsym(g_realLib, name);
-    }
+    GlProc p = meow_gl_real_proc(name);
     /* Client-memory texture uploads: hand out our sync-after wrapper (the real
      * pointer is called inside it). Wrappers only when the real fn resolved. */
     if (strcmp(name, "glTexSubImage2D") == 0 && g_realTexSubImage2D != NULL) {
@@ -394,7 +405,7 @@ static GlProc meow_gl_guard_resolve(const char *name) {
             }
         }
     }
-    return p;
+    return quads_wrap(name, p);
 }
 
 /* Exported as the OpenGL library by LWJGL. */

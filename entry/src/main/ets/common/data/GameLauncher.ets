@@ -320,6 +320,9 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     : '';
   const renderEnv = `GALLIUM_THREAD=${glthread ? '1' : '0'}`
     + (guardSyncNone ? '\nMEOW_GUARD_SYNC=none' : '')
+    // 仅此版本的 GLv4 固定管线规避 Zink 四边形错绘；用户可在额外环境变量中用 MEOW_GL_QUADS=0 关闭。
+    + (mcVersion === '1.16.5' && renderer.env === RENDERER_ENV && renderer.glProfile === 'compat'
+      ? '\nMEOW_GL_QUADS=1.16.5' : '')
     + (maskEnv.length > 0 ? `\n${maskEnv}` : '')
     + (renderer.extraEnv.length > 0 ? `\n${renderer.extraEnv}` : '')
     // 【F75 env-cleanup】不再注入 MEOW_VK_SHIM：选 Vulkan 由 libname 承载；逃生口仍是用户
