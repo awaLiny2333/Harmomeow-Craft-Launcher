@@ -134,8 +134,12 @@ if [ -x "$READELF" ]; then
   echo "DT_NEEDED: $(echo $NEEDED | tr '\n' ' ')"
 fi
 
-# The driver string must survive stripping.
-grep -a -q "SDL OpenHarmony (OHOS) video driver" "$OUT/libSDL3.so" \
+# The driver string must survive stripping. Use a bytes check instead of
+# `grep -a`: busybox/toybox grep does not reliably match NUL-containing ELF
+# content (observed on the HarmonyOS PC's /usr/bin/grep), which false-fails a
+# valid build. Python is already required for the patch step.
+python3 -c 'import sys; sys.exit(0 if b"SDL OpenHarmony (OHOS) video driver" in open(sys.argv[1], "rb").read() else 1)' \
+  "$OUT/libSDL3.so" \
   || { echo "error: ohos video driver text not found in libSDL3.so" >&2; exit 1; }
 echo "linked: ohos video driver present"
 

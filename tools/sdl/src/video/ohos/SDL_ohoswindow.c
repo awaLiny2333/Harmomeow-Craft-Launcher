@@ -227,10 +227,15 @@ SDL_FullscreenResult OHOS_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Window
  * surface down when any window went away, left nothing presented -> black screen.
  */
 static EGLSurface ohos_shared_egl_surface = EGL_NO_SURFACE;
+/* Size the cached surface was created with. EGL has no surface-resize call, so
+ * growth/shrink must destroy and recreate the OHNativeWindow surface. */
+static int ohos_shared_egl_w = 0;
+static int ohos_shared_egl_h = 0;
 
 EGLSurface OHOS_EnsureEGLSurface(SDL_VideoDevice *_this, SDL_Window *window)
 {
     SDL_WindowData *data = window ? window->internal : NULL;
+    EGLSurface surface;
 
     if (!data) {
         return EGL_NO_SURFACE;
@@ -254,12 +259,111 @@ EGLSurface OHOS_EnsureEGLSurface(SDL_VideoDevice *_this, SDL_Window *window)
 
     OHOS_ApplyBufferGeometry(data->native_window, window->w, window->h);
 
-    ohos_shared_egl_surface = SDL_EGL_CreateSurface(_this, window, (NativeWindowType)data->native_window);
-    data->egl_surface = ohos_shared_egl_surface;
-    if (ohos_shared_egl_surface == EGL_NO_SURFACE) {
+    surface = SDL_EGL_CreateSurface(_this, window, (NativeWindowType)data->native_window);
+    if (surface == EGL_NO_SURFACE) {
+        data->egl_surface = EGL_NO_SURFACE;
         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "ohos: SDL_EGL_CreateSurface failed");
+        return EGL_NO_SURFACE;
     }
-    return ohos_shared_egl_surface;
+    ohos_shared_egl_surface = surface;
+    ohos_shared_egl_w = window->w;
+    ohos_shared_egl_h = window->h;
+    data->egl_surface = surface;
+    return surface;
+}
+
+bool OHOS_SharedEGLSurfaceNeedsResize(SDL_Window *window)
+{
+    if (!window || ohos_shared_egl_surface == EGL_NO_SURFACE) {
+        return false;
+    }
+    return ohos_shared_egl_w != window->w || ohos_shared_egl_h != window->h;
+}
+
+/*
+ * Rebuild the one shared window surface at a safe point on the GL thread,
+ * preserving the caller's context. The caller must have drained Mesa's
+ * threaded context (glFinish when GALLIUM_THREAD is on) first.
+ *
+ * EGL has no rotate/resize primitive: it pins the default framebuffer size in
+ * eglCreateWindowSurface. Changing OHNativeWindow buffer geometry alone leaves
+ * that default framebuffer stale, so MC's new-sized presentTexture() lands in
+ * the bottom of the old (larger) framebuffer while the compositor scales the
+ * buffer into the resized window -> black band above the game. Tear down and
+ * recreate instead, and re-make the saved context current on the new surface.
+ */
+bool OHOS_RebuildSharedEGLSurface(SDL_VideoDevice *_this, SDL_Window *window,
+                                  SDL_GLContext context, int swap_interval)
+{
+    SDL_WindowData *data;
+    SDL_Window *iter;
+    EGLSurface old_surface;
+    EGLSurface new_surface;
+    int old_w, old_h;
+
+    if (!_this || !window || !context) {
+        return false;
+    }
+    if (!OHOS_SharedEGLSurfaceNeedsResize(window)) {
+        return true;
+    }
+    data = window->internal;
+    if (!data) {
+        return false;
+    }
+    if (!data->native_window) {
+        data->native_window = OHOS_GetBridgeNativeWindow();
+    }
+    if (!data->native_window || !_this->egl_data) {
+        return false;
+    }
+
+    old_w = ohos_shared_egl_w;
+    old_h = ohos_shared_egl_h;
+    old_surface = ohos_shared_egl_surface;
+
+    OHOS_ApplyBufferGeometry(data->native_window, window->w, window->h);
+
+    if (!SDL_EGL_MakeCurrent(_this, EGL_NO_SURFACE, NULL)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "ohos: cannot release EGL context for surface rebuild");
+        return false;
+    }
+    SDL_EGL_DestroySurface(_this, old_surface);
+    ohos_shared_egl_surface = EGL_NO_SURFACE;
+    ohos_shared_egl_w = 0;
+    ohos_shared_egl_h = 0;
+    for (iter = _this->windows; iter; iter = iter->next) {
+        if (iter->internal) {
+            iter->internal->egl_surface = EGL_NO_SURFACE;
+        }
+    }
+
+    new_surface = SDL_EGL_CreateSurface(_this, window, (NativeWindowType)data->native_window);
+    if (new_surface == EGL_NO_SURFACE) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "ohos: EGL surface rebuild %dx%d -> %dx%d failed",
+                    old_w, old_h, window->w, window->h);
+        return false;
+    }
+    ohos_shared_egl_surface = new_surface;
+    ohos_shared_egl_w = window->w;
+    ohos_shared_egl_h = window->h;
+    for (iter = _this->windows; iter; iter = iter->next) {
+        if (iter->internal) {
+            iter->internal->egl_surface = new_surface;
+        }
+    }
+
+    if (!SDL_EGL_MakeCurrent(_this, new_surface, context)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "ohos: cannot restore EGL context after surface rebuild");
+        return false;
+    }
+    if (swap_interval >= 0) {
+        SDL_EGL_SetSwapInterval(_this, swap_interval);
+    }
+    SDL_Log("ohos: shared EGL surface rebuilt %dx%d -> %dx%d",
+            old_w, old_h, window->w, window->h);
+    return true;
 }
 
 void OHOS_DestroySharedEGLSurface(SDL_VideoDevice *_this)
@@ -268,8 +372,47 @@ void OHOS_DestroySharedEGLSurface(SDL_VideoDevice *_this)
         SDL_EGL_DestroySurface(_this, ohos_shared_egl_surface);
         ohos_shared_egl_surface = EGL_NO_SURFACE;
     }
+    ohos_shared_egl_w = 0;
+    ohos_shared_egl_h = 0;
 }
 #endif // SDL_VIDEO_OPENGL_EGL
+
+static void OHOS_AnnounceWindowResize(SDL_Window *window, SDL_WindowData *data,
+                                      int bw, int bh, bool initial)
+{
+    int stale_w = window->w;
+    int stale_h = window->h;
+
+    if (initial && stale_w == bw && stale_h == bh) {
+        /* SDL_SendWindowEvent(RESIZED) drops an event whose size equals the
+         * current window->w/h. At startup our SDL window was already created at
+         * the real client size, so equal (or near-equal) is the normal case.
+         * Temporarily expose a one-pixel-different internal size so SDL runs its
+         * normal RESIZED bookkeeping and dispatches the event; it applies the
+         * real bw/bh before dispatching, and we pin it again below. */
+        window->w = (bw > 1) ? bw - 1 : bw + 1;
+        window->h = (bh > 1) ? bh - 1 : bh + 1;
+    }
+
+    /* Notify BEFORE updating window->w/h in the non-initial case: SDL drops a
+     * RESIZED event whose size equals window->w, so the still-stale value is
+     * what makes it post. Minecraft updates its logical Window width/height
+     * (mouse mapping) only from this event on the SDL path. */
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, bw, bh);
+    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, bw, bh);
+    window->w = bw;
+    window->h = bh;
+    window->pending.w = bw;
+    window->pending.h = bh;
+
+    if (initial) {
+        if (data) {
+            data->initial_resize_announced = true;
+        }
+        SDL_Log("ohos: initial window resize announcement %dx%d (window %u)",
+                bw, bh, (unsigned int)window->id);
+    }
+}
 
 void OHOS_SyncSurfaceSize(SDL_VideoDevice *_this)
 {
@@ -288,29 +431,22 @@ void OHOS_SyncSurfaceSize(SDL_VideoDevice *_this)
         if (window->is_destroying) {
             continue;
         }
-        if (!native) {
-            data = window->internal;
-            native = data ? data->native_window : NULL;
+        data = window->internal;
+        if (!native && data) {
+            native = data->native_window;
         }
-        if (window->w == bw && window->h == bh) {
+        bool initial = data && !data->initial_resize_announced;
+        if (!initial && window->w == bw && window->h == bh) {
             continue;
         }
-        /* Notify BEFORE updating window->w/h: SDL drops a RESIZED event whose
-         * size equals window->w, so the still-stale value is what makes it post.
-         * Minecraft updates its window height only from this event (SDL path). */
-        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, bw, bh);
-        SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, bw, bh);
-        window->w = bw;
-        window->h = bh;
-        window->pending.w = bw;
-        window->pending.h = bh;
+        OHOS_AnnounceWindowResize(window, data, bw, bh, initial);
         changed = true;
     }
 
-    /* Only on a REAL size change: re-pin the native window buffer geometry. We do
-     * NOT destroy/recreate the EGL surface here: this runs inside the render
-     * thread's event pump, and tearing the current surface down mid-frame made
-     * the picture freeze. */
+    /* Re-pin buffer geometry now. The EGL surface itself cannot be resized here
+     * (this is the render thread's event pump, and tearing the current surface
+     * down mid-frame made the picture freeze); it is rebuilt lazily from the GL
+     * thread's pre-render hooks (see OHOS_GL_SetSwapInterval / SwapWindow). */
     if (!changed) {
         return;
     }

@@ -33,6 +33,7 @@ struct SDL_WindowData
 {
     SDL_Window *sdl_window;
     void *native_window; // OHNativeWindow* owned by ArkTS, never released here
+    bool initial_resize_announced; // one forced RESIZED so MC's logical Window learns the real client size
 #ifdef SDL_VIDEO_OPENGL_EGL
     EGLSurface egl_surface;
 #endif
@@ -52,15 +53,24 @@ extern SDL_FullscreenResult OHOS_SetWindowFullscreen(SDL_VideoDevice *_this, SDL
 
 #ifdef SDL_VIDEO_OPENGL_EGL
 /* Lazily build (once) and return the process-wide shared EGL surface, which is
- * bound to the single external OHNativeWindow ArkTS owns. */
+ * bound to the single external OHNativeWindow ArkTS owns. Recreated on real
+ * window size changes so its default framebuffer follows the new geometry. */
 extern EGLSurface OHOS_EnsureEGLSurface(SDL_VideoDevice *_this, SDL_Window *window);
+/* True when the cached shared surface still has the old pixel size. */
+extern bool OHOS_SharedEGLSurfaceNeedsResize(SDL_Window *window);
+/* Recreate the shared surface for window's current size, preserving context. */
+extern bool OHOS_RebuildSharedEGLSurface(SDL_VideoDevice *_this, SDL_Window *window,
+                                         SDL_GLContext context, int swap_interval);
 /* Release the shared EGL surface (at GL unload / video quit). */
 extern void OHOS_DestroySharedEGLSurface(SDL_VideoDevice *_this);
 #endif
 
 /* Follow the ArkTS surface size: when the bridge reports a new size, update the
- * SDL windows, re-pin the native window buffer geometry and rebuild the shared
- * EGL surface. Called every PumpEvents. */
+ * SDL windows and re-pin the native window buffer geometry. Each window also
+ * gets one initial RESIZED announcement carrying the real client size, because
+ * SDL was created with that size already and MC's launch-time Window logical
+ * size (defaults / options override) would otherwise never be reconciled.
+ * Called every PumpEvents. */
 extern void OHOS_SyncSurfaceSize(SDL_VideoDevice *_this);
 
 /* Custom window properties advertised by this driver. */

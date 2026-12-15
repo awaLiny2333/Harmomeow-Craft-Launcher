@@ -23,6 +23,7 @@
 #if defined(SDL_VIDEO_DRIVER_OHOS) && defined(SDL_VIDEO_OPENGL_EGL)
 
 #include <dlfcn.h>
+#include <stdlib.h>
 
 #include "../SDL_egl_c.h"
 #include "SDL_ohosgl.h"
@@ -102,8 +103,66 @@ bool OHOS_GL_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLConte
     return SDL_EGL_MakeCurrent(_this, surface, context);
 }
 
+/*
+ * Mesa's threaded context (GALLIUM_THREAD=1) keeps a command queue that can
+ * still reference an EGL surface after the app has submitted its last command.
+ * Drain it before destroying/recreating the surface; mirror the bridge's
+ * tested rule and pay this only when glthread is actually enabled.
+ */
+static void OHOS_GL_DrainThreadedContext(void)
+{
+    static int checked = 0;
+    static int threaded = 0;
+    static void (*finish)(void) = NULL;
+
+    if (!checked) {
+        const char *v = getenv("GALLIUM_THREAD");
+        threaded = (v != NULL && v[0] != '\0' && !(v[0] == '0' && v[1] == '\0'));
+        if (threaded) {
+            finish = (void (*)(void))SDL_GL_GetProcAddress("glFinish");
+        }
+        checked = 1;
+    }
+    if (threaded && finish != NULL) {
+        finish();
+    }
+}
+
+static void OHOS_GL_RebuildSurfaceIfNeeded(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    SDL_GLContext context;
+    int interval = 0;
+
+    if (!window || !OHOS_SharedEGLSurfaceNeedsResize(window)) {
+        return;
+    }
+    context = SDL_GL_GetCurrentContext();
+    if (!context) {
+        return; /* defer; SwapWindow has a fallback hook */
+    }
+    OHOS_GL_DrainThreadedContext();
+    if (SDL_EGL_GetSwapInterval(_this, &interval)) {
+        if (!OHOS_RebuildSharedEGLSurface(_this, window, context, interval)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                        "ohos: shared EGL surface rebuild failed; will retry");
+        }
+    }
+}
+
 bool OHOS_GL_SetSwapInterval(SDL_VideoDevice *_this, int interval)
 {
+    SDL_Window *window = SDL_GL_GetCurrentWindow();
+
+    /*
+     * MC 26.4's GlSurface.configure() calls SDL_GL_SetSwapInterval immediately
+     * after a pixel-size-change reconfigure, i.e. on the GL thread at the top
+     * of the frame. This is the safe pre-render hook to rebuild the shared
+     * EGL surface after a resize; ensure it also receives the requested
+     * interval below.
+     */
+    if (window) {
+        OHOS_GL_RebuildSurfaceIfNeeded(_this, window);
+    }
     return SDL_EGL_SetSwapInterval(_this, interval);
 }
 
@@ -117,11 +176,19 @@ bool OHOS_GL_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
     // Ensure the (shared) surface: MC may present on a window whose surface was
     // never created by an earlier MakeCurrent (e.g. the real game window).
     EGLSurface surface = OHOS_EnsureEGLSurface(_this, window);
+    bool swapped;
 
     if (surface == EGL_NO_SURFACE) {
         return SDL_SetError("ohos: no EGL surface for window");
     }
-    return SDL_EGL_SwapBuffers(_this, surface);
+    swapped = SDL_EGL_SwapBuffers(_this, surface);
+    if (swapped) {
+        /* Fallback for apps that resize without calling SetSwapInterval. The
+         * current frame was presented from the old buffer; rebuild here so the
+         * next frame is correct. MC hits the pre-render hook above. */
+        OHOS_GL_RebuildSurfaceIfNeeded(_this, window);
+    }
+    return swapped;
 }
 
 bool OHOS_GL_DestroyContext(SDL_VideoDevice *_this, SDL_GLContext context)

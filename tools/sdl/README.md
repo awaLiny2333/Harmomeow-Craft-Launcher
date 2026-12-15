@@ -39,9 +39,9 @@ git -C ref/SDL worktree add --detach "$PWD/ref/SDL-3.4.14" release-3.4.14   # �
 | File | Role |
 |---|---|
 | `SDL_ohosvideo.c/.h` | `VideoInit`/`VideoQuit`, `CreateDevice`, `OHOS_bootstrap` (registered **before** `DUMMY`), one display, bridge accessors, `OHOS_InitMouse()` call |
-| `SDL_ohoswindow.c/.h` | `struct SDL_WindowData`, external-window creation, **single shared EGL surface**, buffer-geometry pinning, `OHOS_SyncSurfaceSize()` (resize) |
+| `SDL_ohoswindow.c/.h` | `struct SDL_WindowData`, external-window creation, **single shared EGL surface** (recreated on real size change), buffer-geometry pinning, per-window initial RESIZED announcement, `OHOS_SyncSurfaceSize()` (resize) |
 | `SDL_ohosevents.c/.h` | **input pump** (`OHOS_PumpEvents`): drains the bridge ring → SDL events; `WaitEventTimeout` |
-| `SDL_ohosgl.c/.h` | EGL context/surface/swap + **GL entry-point resolution via `dlopen`+`dlsym`** (pointer identity with LWJGL) |
+| `SDL_ohosgl.c/.h` | EGL context/surface/swap, **pre-render EGL surface rebuild hook** (`SetSwapInterval`, `SwapWindow` fallback), + **GL entry-point resolution via `dlopen`+`dlsym`** (pointer identity with LWJGL) |
 | `SDL_ohosvulkan.c/.h` | **Vulkan support**: the `Vulkan_LoadLibrary`/`UnloadLibrary`/`GetInstanceExtensions`/`CreateSurface`/`DestroySurface` entries SDL core needs (without them `SDL_Vulkan_LoadLibrary` fails with *“No dynamic Vulkan support in current SDL video driver (ohos)”*). See §6. |
 | `SDL_ohosmouse.c/.h` | **`SDL_Mouse` hooks**: relative mode → `env->grabbing`; `WarpMouse` is an unconditional no-op (OHOS cannot move the user's pointer) |
 | `SDL_ohosclipboard.c/.h` | **Clipboard write** (`SetClipboardText`) via the platform pasteboard NDK (`libpasteboard.so`/`libudmf.so`, resolved with `dlopen` so `DT_NEEDED` stays clean). Read/paste is deliberately absent: it needs `ohos.permission.READ_PASTEBOARD`. |
@@ -57,13 +57,26 @@ Key behaviours (all reasoned from Minecraft 26.3 + on-device findings):
   and never owns/destroys it.
 - **Shared EGL surface.** All SDL windows (MC opens a probe window, the real one,
   and a throwaway test window) share **one** surface bound to the one native
-  window; a window's `DestroyWindow` does **not** tear the surface down.
+  window; a window's `DestroyWindow` does **not** tear the surface down. Because
+  EGL pins the default framebuffer size at `eglCreateWindowSurface`, the shared
+  surface is destroyed and recreated when the real client size changes (see
+  `OHOS_RebuildSharedEGLSurface`).
 - **Buffer geometry.** `SET_BUFFER_GEOMETRY` is pinned to the real client size
   before surface creation and on resize (otherwise the surface disagrees with the
   XComponent).
 - **Resize.** `OHOS_SyncSurfaceSize()` (each pump) follows the bridge size; on a
   real change it sends `SDL_EVENT_WINDOW_RESIZED` **before** updating `window->w`
   (SDL drops the event when the size equals `window->w`) + `PIXEL_SIZE_CHANGED`.
+- **Startup size.** Each SDL window gets one forced `SDL_EVENT_WINDOW_RESIZED`
+  carrying the real bridge size on its first pump, because the window was already
+  created at that size and MC's logical `Window` (launch defaults / stale
+  `options.txt` overrides) would otherwise never receive an event. This is the
+  all-SDL-versions fix for the startup mouse-offset regression.
+- **GL-thread EGL rebuild.** MC calls `GlSurface.configure()` after a pixel-size
+  change; its `SDL_GL_SetSwapInterval` call is the pre-render hook that rebuilds
+  the shared surface under the live context (`glFinish` first when
+  `GALLIUM_THREAD` is on). `SDL_GL_SwapWindow` retries after present for apps that
+  do not call `SetSwapInterval`.
 - **GL proc-address identity.** MC's `renderpearl.GlBackend.loadLibrary` asserts
   `GL.getFunctionProvider().getFunctionAddress("glGetError") == SDL_GL_GetProcAddress("glGetError")`,
   so `SDL_GL_GetProcAddress` is served by `dlsym` on the exact GL library path MC
@@ -191,7 +204,14 @@ reports "already present" — that is how a removed `hilog_ndk.z` link kept fail
 git -C ref/SDL-3.4.14 checkout -- .     # worktree back to pristine release-3.4.14
 ```
 
-## 4. Verified build (2026-09-11, SDK clang 15.0.4, api 23; re-verified 2026-09-23, 3× clean rebuild)
+## 4. Verified builds
+
+> **Current artifact (2026-12-15):** sha256 `9d6f5759f55d5a2291e9e3b8c28d76323a2632589907c6dd2ee1fd46a39ac72d`, 2,041,728 B,
+> with the per-window startup RESIZED announcement and the shared-EGL-surface resize rebuild
+> (see §4c). Installed into both JRE HSPs and user-verified on 26.4 Fabric and 26.3 Fabric.
+> The 2026-09-23 table below is the **previous** artifact's record and is kept as history.
+
+**Previous artifact — 2026-09-23 (3× clean rebuild, historical)**
 
 | Item | Result |
 |---|---|
@@ -208,7 +228,7 @@ git -C ref/SDL-3.4.14 checkout -- .     # worktree back to pristine release-3.4.
 > recorded `--src`/`--out` paths; rebuilds at other paths are functionally
 > identical but hash differently.
 
-## 4b. Reproducibility
+## 4b. Reproducibility (2026-09-23 artifact, historical)
 
 **Verification method / 校验方式 (2026-09-23): 3× clean rebuild, `cmp` byte-identical.** Each round
 reset `ref/SDL-3.4.14` to pristine `release-3.4.14` (`git checkout -- .`, plus removing
@@ -234,6 +254,29 @@ the shipped `5fe4d5d4…` with the full 3×/`cmp` procedure above.
 
 Contract checked on the artifact: 1270 `SDL_*` dynamic symbols, `DT_NEEDED` = `libnative_window.so libc.so`
 only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
+
+## 4c. Current artifact (2026-12-15) — startup window-size / EGL resize fix
+
+- **Changes.** `SDL_ohoswindow.c/.h`: force one real-size `SDL_EVENT_WINDOW_RESIZED` per SDL
+  window on its first pump (`initial_resize_announced`); track the shared EGL surface's
+  creation size and recreate it on a real window-size change (`OHOS_RebuildSharedEGLSurface`).
+  `SDL_ohosgl.c`: call that rebuild from the pre-render `GL_SetSwapInterval` hook (after MC's
+  `GlSurface.configure`), with `glFinish` under `GALLIUM_THREAD` and a `SwapWindow` fallback.
+  `build_sdl_meow.sh`: the post-strip driver-string check uses Python bytes instead of
+  `grep -a` (the HarmonyOS PC's toybox grep false-failed on ELF NUL bytes).
+- **Build/static check.** Clean configure/link; video drivers `dummy offscreen ohos`;
+  1270 `SDL_*` exports; `DT_NEEDED` libnative_window.so/libc.so; driver string and the new
+  diagnostic strings present in the stripped artifact. A repeat build (build directory
+  recreated from the same patched tree/paths) reproduced the exact same sha256.
+- **Artifact.** `stuffs/research/sdl/out/libSDL3.so`, sha256
+  `9d6f5759f55d5a2291e9e3b8c28d76323a2632589907c6dd2ee1fd46a39ac72d`, 2,041,728 B;
+  installed as `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so` and in both signed JRE HSPs
+  (hvigor re-strips the packaged copy to 3d6b8a65…, 2,035,080 B — expected, see header).
+- **Device verification (user, 2026-12-15).** 26.4 Fabric and 26.3 Fabric (OpenGL):
+  startup mouse mapping correct without resizing; shrink/grow/continuous-drag fills the
+  window with no black band; mouse mapping stays correct; F11 fullscreen enter/exit no
+  regression. Mechanism/root-cause archive:
+  `notes/20-design/render/SDL3桥接-设计.md` §7.4 and `notes/00-current/现状基线.md` §5 item 31.
 
 ## 5. Install into the app
 ```sh

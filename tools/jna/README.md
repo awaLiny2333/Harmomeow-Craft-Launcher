@@ -64,12 +64,12 @@ SDK 默认路径见各脚本（brew：`$HOME/.harmonybrew/opt/ohos-sdk/native`�
 | 动态依赖 | `DT_NEEDED` 仅 `[libc.so]`；`SONAME=libjnidispatch.so`；`getNativeVersion` 内嵌 `7.0.2` |
 | 导出 | 69 个 `Java_com_sun_jna_*`；关键方法（`getNativeVersion`、`getAPIChecksum`、`getLastError`、`invokeVoid`、`createNativeCallback`、`JNI_OnLoad`）齐全，与当前随包件逐一相同 |
 | 构建 | JNA 5.15.0 + JNA 自带 libffi 3.4.4，aarch64 OHOS；JNI 头由 `gen_headers.py` 生成 |
-| 当前随包 | **2026-12-15 已切换到本配方产物**（`natives.manifest` 同步更新，两个 JRE HSP 已重做）；26.4 换装后复验待用户确认 |
+| 当前随包 | **2026-12-15 已切换到本配方产物**（`natives.manifest` 同步更新，两个 JRE HSP 已重做）；同日 26.4 启动到标题界面并通过窗口/鼠标交互实测 |
 
 **随包件已换新**（2026-12-15）：`libs/meowlwjgls/libs/arm64-v8a/libjnidispatch.so` 现在是本配方产物
 （145,024 B，sha256 `b8f4c4e8…`）。此前的 2026-09-09 PoC（170,264 B，sha256 `7f7ce2ea…`）是
 26.4 首次启动验证所用的版本，现已作为历史留档；两者同为 JNA 5.15.0 / ABI 7.0.2。换装后的 26.4
-启动/进世界复验状态见 `notes/00-current/现状基线.md` §5 第 13 条。
+启动/窗口交互复验结果见 `notes/00-current/现状基线.md` §5 第 13 条（2026-12-15 通过）。
 
 后续重编 / 复装：
 ```sh
