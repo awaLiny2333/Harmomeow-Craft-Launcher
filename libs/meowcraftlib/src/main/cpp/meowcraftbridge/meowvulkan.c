@@ -3982,6 +3982,67 @@ static int log_vkCreateDescriptorSetLayout(void* dev, const void* ci, const void
     if (rc == 0 && out != NULL && *out != NULL) meow_f72_capture_dsl(ci, *out);
     return rc;
 }
+// F105 (26.4 improvedTransparency / OIT):
+// MC 26.4's renderpearl DescriptorPool budgets only UNIFORM_BUFFER(4096),
+// COMBINED_IMAGE_SAMPLER(4096) and UNIFORM_TEXEL_BUFFER(128), with maxSets=1024.  OIT's
+// BindGroupLayouts (DEPTH_BOUNDS_SAMPLER / OIT_COEFFS_DEPTH_BOUNDS_SAMPLER /
+// ACCUMULATE_OIT_COEFFS_DEPTH_BOUNDS_SAMPLER) use VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT.
+// Allocating those sets therefore fails with OUT_OF_POOL_MEMORY every frame, even from a
+// fresh pool, and MC throws "Failed to allocate descriptor set from new pool".
+//
+// Add an INPUT_ATTACHMENT budget to descriptor pools that omit it.  This is additive: a pool
+// without input-attachment users (e.g. the 26.2/26.3 push-descriptor paths) merely gets unused
+// capacity, while 26.4's pool can allocate the OIT sets.  8192 leaves headroom for
+// ACCUMULATE_OIT_COEFFS_DEPTH_BOUNDS_SAMPLER (4 input attachments x 1024 maxSets = 4096).
+#define MEOW_F105_INPUT_ATTACHMENT_BUDGET 8192u
+typedef VkResult (*MeowPFN_vkCreateDescriptorPool)(
+    VkDevice, const VkDescriptorPoolCreateInfo*, const VkAllocationCallbacks*, VkDescriptorPool*);
+static VkResult hook_CreateDescriptorPool(VkDevice dev, const VkDescriptorPoolCreateInfo* ci,
+                                          const VkAllocationCallbacks* alloc, VkDescriptorPool* out) {
+    wd_note("vkCreateDescriptorPool");
+    MeowPFN_vkCreateDescriptorPool real =
+        (MeowPFN_vkCreateDescriptorPool)meow_resolve_device_fn("vkCreateDescriptorPool");
+    if (real == NULL) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    if (!g_hooks || ci == NULL || ci->pPoolSizes == NULL || ci->poolSizeCount == 0 ||
+        ci->poolSizeCount > 64u) {
+        return real(dev, ci, alloc, out);
+    }
+    int hasInputAttachments = 0;
+    for (uint32_t i = 0; i < ci->poolSizeCount; i++) {
+        if (ci->pPoolSizes[i].type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
+            hasInputAttachments = 1;
+            break;
+        }
+    }
+    if (hasInputAttachments) {
+        return real(dev, ci, alloc, out);
+    }
+    const uint32_t n = ci->poolSizeCount;
+    VkDescriptorPoolSize* sizes =
+        (VkDescriptorPoolSize*)malloc(sizeof(VkDescriptorPoolSize) * (size_t)(n + 1u));
+    if (sizes == NULL) {
+        MEOWLOGW("meowvulkan: F105 cannot allocate descriptor-pool size copy; forwarding without OIT budget");
+        return real(dev, ci, alloc, out);
+    }
+    memcpy(sizes, ci->pPoolSizes, sizeof(VkDescriptorPoolSize) * (size_t)n);
+    sizes[n].type = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+    sizes[n].descriptorCount = MEOW_F105_INPUT_ATTACHMENT_BUDGET;
+    VkDescriptorPoolCreateInfo modified = *ci;
+    modified.poolSizeCount = n + 1u;
+    modified.pPoolSizes = sizes;
+    VkResult rc = real(dev, &modified, alloc, out);
+    free(sizes);
+    static int s_f105Logged = 0;
+    if (rc == VK_SUCCESS && !s_f105Logged) {
+        s_f105Logged = 1;
+        MEOWLOGI("meowvulkan: F105 descriptor pool: appended INPUT_ATTACHMENT=%{public}u "
+                 "(maxSets=%{public}u; MC 26.4 OIT)", MEOW_F105_INPUT_ATTACHMENT_BUDGET,
+                 ci->maxSets);
+    }
+    return rc;
+}
 typedef void (*MeowF72PFN_destroyDescriptorSetLayout)(void*, void*, const void*);
 static void log_vkDestroyDescriptorSetLayout(void* dev, void* dsl, const void* alloc) {
     wd_note("vkDestroyDescriptorSetLayout");
@@ -6670,6 +6731,10 @@ PFN_vkVoidFunctionLocal vkGetInstanceProcAddr(VkInstance inst, const char* name)
         // the KHR spellings onto these core names, so one test covers both.
         if (!strcmp(map_name(name), "vkQueueSubmit2")) return (PFN_vkVoidFunctionLocal)log_QueueSubmit2;
         if (!strcmp(map_name(name), "vkCmdPipelineBarrier2")) return (PFN_vkVoidFunctionLocal)log_CmdPipelineBarrier2;
+        // F105: same reason as the device-path registration below (26.4 OIT pool budget).
+        if (name != NULL && !strcmp(name, "vkCreateDescriptorPool")) {
+            return (PFN_vkVoidFunctionLocal)hook_CreateDescriptorPool;
+        }
     }
     if (!strcmp(name, "vkCreateDevice")) return (PFN_vkVoidFunctionLocal)hook_CreateDevice;
     if (!strcmp(name, "vkCreateInstance")) return (PFN_vkVoidFunctionLocal)vkCreateInstance;
@@ -6775,6 +6840,8 @@ PFN_vkVoidFunctionLocal vkGetDeviceProcAddr(VkDevice dev, const char* name) {
     // Init-tail probes (entry-only): the last "… CALLED" line printed before death names the call.
     if (g_hooks && !strcmp(mapped, "vkCreatePipelineLayout")) return (PFN_vkVoidFunctionLocal)log_vkCreatePipelineLayout;
     if (g_hooks && !strcmp(mapped, "vkCreateDescriptorSetLayout")) return (PFN_vkVoidFunctionLocal)log_vkCreateDescriptorSetLayout;
+    // F105: 26.4 OIT's descriptor sets need INPUT_ATTACHMENT, which MC's pool forgot to budget.
+    if (g_hooks && !strcmp(mapped, "vkCreateDescriptorPool")) return (PFN_vkVoidFunctionLocal)hook_CreateDescriptorPool;
     // F72b (build .50): destroy side so each mirror set layout is released with its original.
     if (g_hooks && !strcmp(mapped, "vkDestroyDescriptorSetLayout")) return (PFN_vkVoidFunctionLocal)log_vkDestroyDescriptorSetLayout;
     if (g_hooks && !strcmp(mapped, "vkCreateCommandPool")) return (PFN_vkVoidFunctionLocal)log_vkCreateCommandPool;
