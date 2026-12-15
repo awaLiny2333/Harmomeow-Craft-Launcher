@@ -24,15 +24,15 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 ## 支持的游戏版本
 
 **Minecraft: Java Edition 1.6.x – 26.4**
-（实机验证：1.6.1 / 1.6.4 / 1.7.10 / 1.8.9 / 1.12.2 / 1.16.5 / 1.21.10 / 26.1.2 / 26.2 / 26.3-rc-1 / 26.4 均可玩；26.4 使用 Fabric Loader 0.20.1 验证）
+（实机验证：1.6.1 / 1.6.4 / 1.7.10 / 1.8.9 / 1.12.2 / 1.16.5 / 1.21.10 / 26.1.2 / 26.2 / 26.3 / 26.4 均可玩；26.4 已验证 Fabric Loader 0.20.1，以及未加额外 mod 的 NeoForge 26.4.0.34-beta（2in1）；26.3 / 26.4 的 Vulkan 亦已在手机实测）
 
 | 版本段 | 渲染路径 | 状态 |
 |---|---|---|
 | 1.6.x – 1.12.2 | 自编 LWJGL2 + gl4es（GLES） | ✅ |
 | 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es（GLES） | ✅ |
 | 1.17 – 1.21.x | LWJGL 3.4.3 + 系统桌面 GL（Zink） | ✅ |
-| ≥ 1.22（26.x） | LWJGL 3.4.3 | ✅ |
-| ≥ 26.3 | 自编 SDL3 + `ohos` 驱动 | ✅ |
+| ≥ 1.22（26.x） | LWJGL 3.4.3（26.2 起可选 Vulkan，≥ 26.3 默认） | ✅ |
+| ≥ 26.3 | 自编 SDL3 + `ohos` 驱动（Vulkan 默认，GL 回退） | ✅ |
 
 ## 功能
 
@@ -58,6 +58,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 - 独立游戏窗口 & 独立进程，允许在游戏打开后关闭启动器。
 - **全屏**（F11 / 视频设置）。
 - **显示缩放**：渲染分辨率 = 窗口 / N（N = 1x/1.5x/2x/3x/4x），低分渲染 + 上采样，降低高 DPI 屏的渲染压力（拯救一下麒麟 & 马良 GPU (￣ω￣;)）。
+- **改进透明显示（OIT）**：MC 26.4 Fabric + Vulkan 已短测通过；MC 26.3 的 OIT 暂按实验项（曾出现一次未复现的 GPU device loss）。
 - 内置 JRE 一键解压；将某些 OpenSL ES 淘汰掉，走鸿蒙 **OHAudio**（低延迟）。
 
 **高级选项**：鼠标采样率 overlay、CPU 线程数、最大内存、滚轮速度、显示缩放、微软 client_id 等等。
@@ -67,7 +68,9 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 - **刷新率档位**：帧率上限 = 系统显示档位（"动态"=60 / "高"=90），应用侧**无法**强制 90。
 - **鼠标抓取采样 = 显示帧率**：grab（鼠标锁定）时鼠标采样与 UI 帧率同步；非 grab 走原生约 500Hz 绝对坐标直通（跟手一些）。
 - **物理键盘 F 键**：F 行为可能会有一些问题，我们已经尽力优化 🤪。
-- **MC ≥ 26.2 的原生 Vulkan 后端**：KirinX90 的 Vulkan 驱动确实少报了几个 MC 需要的扩展；我们让它走自研 loader shim（`libmeowvulkan.so`），因此原生 Vulkan 后端可用（26.3 已实机验证）。
+- **MC ≥ 26.2 的原生 Vulkan 后端**：KirinX90 的 Vulkan 驱动确实少报了几个 MC 需要的扩展；我们让它走自研 loader shim（`libmeowvulkan.so`），因此原生 Vulkan 后端可用（26.3 / 26.4 已在 2in1 与手机实测；26.4 Fabric 58 mod 约 32 分钟长跑）。
+- **Iris + MC 26.4 原生 Vulkan**：受本机 GPU 缺少 `vertexPipelineStoresAndAtomics` 限制；2in1 会回退 GL，手机在 26.4 没有可用的 GL 回退。
+- **MC 26.4 验证范围**：Fabric Loader 0.20.1 与未加额外 mod 的 NeoForge 26.4.0.34-beta 已验证；原版 26.4 及 26.4 加 mod 的 NeoForge 尚未单独验证。26.4 的 OIT 已在 Fabric 上短测通过。
 - **Vulkan 后端仍标为实验档，MC ≥ 26.2 可选**：2026-12-16 起在 **MC ≥ 26.3（手机与 2in1 一致）** 上成为推荐（自动）默认档，GL 作为回退；GL4ES 仅供低版本 / 兼容，在 MC ≥ 26.3 的 SDL3 路径下不可用。
 - **1.16.5 首屏无文字** 这个真的不知道为什么了，非常诡异。
 - 平台 `libGLv4` 为 **Mesa Zink**（GL-on-Vulkan），偶发 20–70ms 尖刺，非应用层可解。
@@ -81,7 +84,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 
 > 目前**未上架应用商店**。可自行构建（见第二部分）。
 
-> **设备要求**：HarmonyOS **2-in-1（PC）**，API ≥ 23（实机 API 26 / 7.0.0）。需要本机已安装的 Minecraft Java 版或**在线下载**；使用**微软登录**时需自备 Azure client_id（见开发侧）。
+> **设备要求**：HarmonyOS **2-in-1（PC）或手机**，API ≥ 23（实机 API 26 / 7.0.0）。26.3/26.4 原生 Vulkan 已在手机验证；手机上的安装限制见上方「已知限制」。需要本机已安装的 Minecraft Java 版或**在线下载**；使用**微软登录**时需自备 Azure client_id（见开发侧）。
 
 ---
 
@@ -163,15 +166,15 @@ ArkTS (entry HAP)                       :game 进程（独立 UIAbility / 进程
 | [`tools/jre25/`](tools/jre25/) | —（历史配方：JRE 25 时代；随包 JRE 已升级到 26，**勿用于当前随包**） |
 | [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
 
-- **JNA native**：当前随包 `libjnidispatch.so` 已是 2026-12-15 由 [`tools/jna/`](tools/jna/) 重建的版本（JNA 5.15.0 + 自带 libffi 3.4.4；sha256 `b8f4c4e8…`，145,024 B）。此前的 2026-09-09 JNA PoC 已通过 26.4 启动验证；新 native 已装入并重装，待 26.4 复验。
+- **JNA native**：当前随包 `libjnidispatch.so` 已是 2026-12-15 由 [`tools/jna/`](tools/jna/) 重建的版本（JNA 5.15.0 + 自带 libffi 3.4.4；sha256 `b8f4c4e8…`，145,024 B）。此前的 2026-09-09 JNA PoC 已通过 26.4 启动验证；新 native 已在 2in1 与手机通过 26.4 启动/正常退出验证（2026-12-16）。手机需按部署规范同时装齐 `meowjre` / `meowjrelegacy` 两个 HSP 与 entry HAP。
 - 总索引：[`tools/README.md`](tools/README.md)
 - 约定：**`javac` 必须由人在有 JDK 的 shell 执行**（hiShell 中的 DevEco Code 在 HarmonyOS 7.0.0.105 上尚不能正常使用 JVM）；native（CMake / 交叉编译）与 python 打包可脚本化。
 - **可复现性**：同 tag + 同 SDK + 同**绝对**构建路径 → **逐字节可复现**（多数产物已 3× 干净重建 + `cmp` 验证）。
 
 ## 生产环境
 
-- **运行环境**：一般普通鸿蒙 PC（2-in-1），API ≥ 23。
-- **部署顺序**：先装 HAR/HSP（`meowjre` / `meowcraftlib` / `meowlwjgls`），再装 `entry` HAP；**改 native 后需清模块 build 再重建 HSP**。
+- **运行环境**：HarmonyOS 2-in-1（PC）或手机，API ≥ 23；手机已实测 26.3/26.4 原生 Vulkan，加载器安装限制见上。
+- **部署顺序（3 个包）**：用 `devecocli build --modules entry meowjre meowjrelegacy` 构建；先装两个 JRE HSP（`meowjre`、`meowjrelegacy`），再装 `entry` HAP。`meowcraftlib` / `meowlwjgls` 是 HAR，编译期并入 HSP，不单独上机。不要只装 HAP：26.4 下可能留下旧 JRE HSP / 旧 JNA native，出现 `Loading JNA` 失败。**改 native 后需清模块 build 再重建 HSP**。同版本重装先 HSP 后 HAP；`versionCode` 递增时先 HAP 后 HSP。
 
 ## 许可证
 

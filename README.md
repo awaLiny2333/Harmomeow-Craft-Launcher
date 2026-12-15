@@ -24,15 +24,15 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 ## Supported game versions
 
 **Minecraft: Java Edition 1.6.x – 26.4**
-(Verified on real hardware: 1.6.1 / 1.6.4 / 1.7.10 / 1.8.9 / 1.12.2 / 1.16.5 / 1.21.10 / 26.1.2 / 26.2 / 26.3-rc-1 / 26.4 are all playable; 26.4 verified with Fabric Loader 0.20.1)
+(Verified on real hardware: 1.6.1 / 1.6.4 / 1.7.10 / 1.8.9 / 1.12.2 / 1.16.5 / 1.21.10 / 26.1.2 / 26.2 / 26.3 / 26.4 are all playable; 26.4 verified with Fabric Loader 0.20.1 and with NeoForge 26.4.0.34-beta without extra mods (2-in-1); 26.3/26.4 Vulkan also verified on phone)
 
 | Version range | Rendering path | Status |
 |---|---|---|
 | 1.6.x – 1.12.2 | self-built LWJGL2 + gl4es (GLES) | ✅ |
 | 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es (GLES) | ✅ |
 | 1.17 – 1.21.x | LWJGL 3.4.3 + system desktop GL (Zink) | ✅ |
-| ≥ 1.22 (26.x) | LWJGL 3.4.3 | ✅ |
-| ≥ 26.3 | self-built SDL3 + `ohos` driver | ✅ |
+| ≥ 1.22 (26.x) | LWJGL 3.4.3 (Vulkan selectable from 26.2, default on ≥ 26.3) | ✅ |
+| ≥ 26.3 | self-built SDL3 + `ohos` driver (Vulkan default, GL fallback) | ✅ |
 
 ## Features
 
@@ -58,6 +58,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 - Separate game window & separate process; you can close the launcher while the game keeps running.
 - **Fullscreen** (F11 / video settings).
 - **Display scaling**: render resolution = window / N (N = 1x/1.5x/2x/3x/4x); low-res rendering + upscale, to relieve the load on high-DPI screens (a little mercy for the Kirin & Maleoon GPU (￣ω￣;)).
+- **Improved transparency (OIT)**: verified on MC 26.4 Fabric + Vulkan; MC 26.3 OIT is experimental (one unreproduced GPU device loss).
 - Built-in JRE with one-click extraction; drops some legacy OpenSL ES in favor of HarmonyOS **OHAudio** (low latency).
 
 **Advanced options**: mouse sampling-rate overlay, CPU thread count, max heap, scroll speed, display scaling, Microsoft client_id, etc.
@@ -67,7 +68,9 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 - **Refresh-rate tier**: the FPS ceiling equals the system display tier ("Dynamic" = 60 / "High" = 90); the app cannot force 90.
 - **Mouse grab sampling = display frame rate**: while grabbing (cursor locked) the mouse sampling is tied to the UI frame rate; when not grabbing, native ~500 Hz absolute coordinates pass through (a bit more responsive).
 - **Physical F-keys**: the F row may behave oddly; we've done our best 🤪.
-- **Native Vulkan backend on MC ≥ 26.2**: the stock KirinX90 Vulkan driver under-reports several extensions MC requires; we route it through our own loader shim (`libmeowvulkan.so`), so the native Vulkan backend is usable (verified on 26.3).
+- **Native Vulkan backend on MC ≥ 26.2**: the stock KirinX90 Vulkan driver under-reports several extensions MC requires; we route it through our own loader shim (`libmeowvulkan.so`), so the native Vulkan backend is usable (verified on 26.3 and 26.4, on both 2-in-1 and phone; 26.4 Fabric was tested with 58 mods for ~32 minutes).
+- **Iris + MC 26.4 native Vulkan**: blocked by this GPU's missing `vertexPipelineStoresAndAtomics`; the 2-in-1 falls back to GL, while phones have no usable GL fallback for 26.4.
+- **MC 26.4 verification scope**: Fabric Loader 0.20.1 and NeoForge 26.4.0.34-beta without extra mods are verified; vanilla 26.4 and NeoForge 26.4 with extra mods are not yet separately verified. 26.4 OIT was verified in a short Fabric run.
 - **The Vulkan backend is still marked experimental and is selectable on MC ≥ 26.2**: since 2026-12-16 it is the default auto choice on **MC ≥ 26.3 (phone and 2-in-1)**, with GL as fallback; GL4ES is for low versions / compatibility only and is not usable on MC ≥ 26.3 (SDL3).
 - **1.16.5 first screen has no text** — honestly no idea why, very bizarre.
 - The platform `libGLv4` is **Mesa Zink** (GL-on-Vulkan); occasional 20–70 ms spikes, not solvable at the app layer.
@@ -81,7 +84,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 
 > **Not on any app store** yet. Build it yourself (see Part 2).
 
-> **Requirements**: HarmonyOS **2-in-1 (PC)**, API ≥ 23 (real device API 26 / 7.0.0). You need an installed copy of Minecraft Java Edition or use **online download**; for **Microsoft sign-in** you must supply your own Azure client_id (see the developer part).
+> **Requirements**: HarmonyOS **2-in-1 (PC)** or **phone**, API ≥ 23 (real device API 26 / 7.0.0). 26.3/26.4 native Vulkan has been verified on phone; see “Known limitations” for phone-specific install restrictions. You need an installed copy of Minecraft Java Edition or use **online download**; for **Microsoft sign-in** you must supply your own Azure client_id (see the developer part).
 
 ---
 
@@ -163,15 +166,15 @@ ArkTS (entry HAP)                       :game process (separate UIAbility / proc
 | [`tools/jre25/`](tools/jre25/) | — (historical recipe: the JRE 25 era; the bundled JRE is now 26 — do not use for the current bundle) |
 | [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
 
-- **JNA native**: the shipped `libjnidispatch.so` is now the 2026-12-15 rebuild from [`tools/jna/`](tools/jna/) (JNA 5.15.0 + bundled libffi 3.4.4; sha256 `b8f4c4e8…`, 145,024 B). The earlier 2026-09-09 JNA PoC passed the initial 26.4 launch test; the rebuilt native has been installed and passed the 26.4 launch/window-interaction re-check (2026-12-15).
+- **JNA native**: the shipped `libjnidispatch.so` is now the 2026-12-15 rebuild from [`tools/jna/`](tools/jna/) (JNA 5.15.0 + bundled libffi 3.4.4; sha256 `b8f4c4e8…`, 145,024 B). The earlier 2026-09-09 JNA PoC passed the initial 26.4 launch test; the rebuilt native has passed 26.4 launch and normal-exit checks on both 2-in-1 and phone (2026-12-16). On phone, the current `meowjre` / `meowjrelegacy` HSPs must be installed together with the HAP.
 - Index: [`tools/README.md`](tools/README.md)
 - Convention: **`javac` must be run by a human in a JDK-equipped shell** (DevEco Code in the hiShell cannot use a JVM on HarmonyOS 7.0.0.105 yet); native (CMake / cross-compilation) and python packaging are scriptable.
 - **Reproducibility**: same tag + same SDK + same **absolute** build path → **byte-identical** (most artifacts verified with 3× clean rebuilds + `cmp`).
 
 ## Production
 
-- **Runtime environment**: an ordinary HarmonyOS PC (2-in-1), API ≥ 23.
-- **Deploy order**: install the HAR/HSP first (`meowjre` / `meowcraftlib` / `meowlwjgls`), then the `entry` HAP; **after changing natives, clean the module build and rebuild the HSP**.
+- **Runtime environment**: HarmonyOS 2-in-1 (PC) or phone, API ≥ 23; phone 26.3/26.4 native Vulkan verified, with the loader-install limits noted above.
+- **Deploy order (3 packages)**: build with `devecocli build --modules entry meowjre meowjrelegacy`; install the two JRE HSPs (`meowjre`, `meowjrelegacy`) first, then the `entry` HAP. `meowcraftlib` / `meowlwjgls` are HARs compiled into the HSPs and are not installed separately. Do not install only the HAP: on 26.4 that can leave the old JRE HSP without the current JNA native and fail with `Loading JNA`. After changing natives, clean the module build and rebuild the HSPs. For a same-version reinstall install HSPs then HAP; when increasing `versionCode` install HAP then HSPs.
 
 ## License
 
