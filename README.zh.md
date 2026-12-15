@@ -9,7 +9,7 @@
   <b>全流程在鸿蒙 PC 上编译并运行</b>
 </p>
 
-<p align="center"><em>HarmonyOS 2in1（PC） · ArkTS + 自研 C/C++ 桥 · Minecraft 1.6.x – 26.3</em></p>
+<p align="center"><em>HarmonyOS 2in1（PC） · ArkTS + 自研 C/C++ 桥 · Minecraft 1.6.x – 26.4</em></p>
 
 <p align="center"><b>中文</b> | <a href="README.md">English</a></p>
 
@@ -23,8 +23,8 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 
 ## 支持的游戏版本
 
-**Minecraft: Java Edition 1.6.x – 26.3**
-（实机验证：1.6.1 / 1.6.4 / 1.7.10 / 1.8.9 / 1.12.2 / 1.16.5 / 1.21.10 / 26.1.2 / 26.2 / 26.3-rc-1 均可玩）
+**Minecraft: Java Edition 1.6.x – 26.4**
+（实机验证：1.6.1 / 1.6.4 / 1.7.10 / 1.8.9 / 1.12.2 / 1.16.5 / 1.21.10 / 26.1.2 / 26.2 / 26.3-rc-1 / 26.4 均可玩；26.4 使用 Fabric Loader 0.20.1 验证）
 
 | 版本段 | 渲染路径 | 状态 |
 |---|---|---|
@@ -117,14 +117,14 @@ ArkTS (entry HAP)                       :game 进程（独立 UIAbility / 进程
 ## 平台与工具链
 
 - **目标平台**：HarmonyOS 2-in-1，`targetSdkVersion = 6.1.0(23)`，`deviceTypes = ["2in1","tablet","phone"]`；实机 **MateBook Fold（Kirin X90）**。
-- **构建工具链**：**DevEco Studio / DevEco Code** 及其命令行 **`devecocli`**。本项目**绝大多数产物都由它构建**——HAP / HSP / HAR、带 native 的 CMake/NDK 交叉编译、签名、部署、设备管理与静态检查。OHOS SDK 位于 `$HOME/devecow/deveco_tools/sdk/default/openharmony`。
+- **构建工具链**：**DevEco Studio / DevEco Code** 及其命令行 **`devecocli`**。本项目**绝大多数产物都由它构建**——HAP / HSP / HAR、带 native 的 CMake/NDK 交叉编译、签名、部署、设备管理与静态检查。应用构建（`hvigor`/`devecocli`）使用 DevEco 内置的 `hmos-clt` SDK；`tools/` 下的手工 native 重编使用 Homebrew OHOS SDK（`$HOME/.harmonybrew/opt/ohos-sdk`，可用 `OHOS_SDK_NATIVE` 覆盖 native 目录）。
 
 ## 本机环境（开发机 = 运行机）
 
 - **设备**：HUAWEI MateBook Fold（2-in-1 PC，ARM aarch64，CPU **Kirin X90**）
 - **系统**：**HarmonyOS 7.0.0.105 (SP12C00E100R12P5logpatch09)**
 - **IDE / 工具链**：**DevEco Code 0.3.4**（及命令行 `devecocli`）
-- **SDK**：`targetSdkVersion / compatibleSdkVersion = 6.1.0(23)`，`modelVersion 6.1.0`；SDK 路径 `$HOME/devecow/deveco_tools/sdk/default/openharmony`
+- **SDK**：`targetSdkVersion / compatibleSdkVersion = 6.1.0(23)`，`modelVersion 6.1.0`；手工/tools 源码构建 SDK：Homebrew `$HOME/.harmonybrew/opt/ohos-sdk`；应用构建：hvigor 的 `hmos-clt` SDK
 - **作业方式**：开发全程使用 **DeepSeek V4 Flash + DeepSeek V4.1 Flash**（AI 辅助）
 - **备注**：在 HarmonyOS 7.0.0.105 上，hiShell 内的 DevEco Code **尚不能正常使用 JVM** → 所有 `javac` 由人在有 JDK 的 shell 中手动执行。
 
@@ -140,7 +140,8 @@ ArkTS (entry HAP)                       :game 进程（独立 UIAbility / 进程
 | SDL3 | `release-3.4.14`（fork） | Zlib | ✅ | MC ≥ 26.3 平台绑定 |
 | shaderc / SPIRV-Cross | 按 LWJGL 3.4.3 钉版 | Apache-2.0 | ✅ | MC ≥ 26.3 `renderpearl` |
 | gl4es | v1.1.7 | MIT | ✅ | ≤ 1.16 / legacy 固定管线翻译层 |
-| libffi | 3.8.0 | MIT | （链接进 lwjgl） | LWJGL ≥ 3.4 依赖 |
+| libffi | 3.8.0 / 3.4.4 | MIT | （链接进 lwjgl / JNA native） | LWJGL ≥ 3.4 依赖；JNA 5.15.0 自带 3.4.4 |
+| JNA native | 5.15.0（native ABI 7.0.2） | Apache-2.0 | ✅ | 仅 `libjnidispatch.so`；JNA jar 由游戏的 libraries 提供——MC 26.4 启动时硬加载 JNA |
 | oshi | 5.7–6.9 + 1.1 | MIT | ✅ | CPU 信息补丁 |
 | ASM | 9.9.1（`org.ow2.asm` ×5） | BSD-3 | ✅ | 启动期 ASM 覆盖：让「声明的 ASM 读不懂随包 JRE 类文件」的 Forge 世代也能启动（见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) §7） |
 | gson | 2.13.1 | Apache-2.0 | — | MC / Fabric / Forge 清单声明的依赖；**不再随包** |
@@ -160,8 +161,9 @@ ArkTS (entry HAP)                       :game 进程（独立 UIAbility / 进程
 | [`tools/jre26/`](tools/jre26/) | 随包 JRE 26 集（`libs/*.so` + `java.home` 数据镜像） |
 | [`tools/jre8/`](tools/jre8/) | **第二套**随包 JRE（legacy，Java 8），服务 Forge ≤ 1.16 |
 | [`tools/jre25/`](tools/jre25/) | —（历史配方：JRE 25 时代；随包 JRE 已升级到 26，**勿用于当前随包**） |
-| [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / oshi |
+| [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
 
+- **JNA native**：当前随包 `libjnidispatch.so` 已是 2026-12-15 由 [`tools/jna/`](tools/jna/) 重建的版本（JNA 5.15.0 + 自带 libffi 3.4.4；sha256 `b8f4c4e8…`，145,024 B）。此前的 2026-09-09 JNA PoC 已通过 26.4 启动验证；新 native 已装入并重装，待 26.4 复验。
 - 总索引：[`tools/README.md`](tools/README.md)
 - 约定：**`javac` 必须由人在有 JDK 的 shell 执行**（hiShell 中的 DevEco Code 在 HarmonyOS 7.0.0.105 上尚不能正常使用 JVM）；native（CMake / 交叉编译）与 python 打包可脚本化。
 - **可复现性**：同 tag + 同 SDK + 同**绝对**构建路径 → **逐字节可复现**（多数产物已 3× 干净重建 + `cmp` 验证）。

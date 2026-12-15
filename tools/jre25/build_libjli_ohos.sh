@@ -3,12 +3,12 @@
 # 源：OpenJDK 25 源树（已含 patches/libjli-ohos.patch 的 OHOS 分体改动）。
 # 用法:
 #   build_libjli_ohos.sh --src <JDK源树> [--sdk-native <SDK/native>] [--out <libjli.so>]
-# SDK 默认 $OHOS_SDK_NATIVE 或 $HOME/devecow/deveco_tools/sdk/default/openharmony/native
+# SDK 默认 $OHOS_SDK_NATIVE 或 $HOME/.harmonybrew/opt/ohos-sdk/native
 set -e
 
 SRC=""
 OUT=""
-SDK="${OHOS_SDK_NATIVE:-$HOME/devecow/deveco_tools/sdk/default/openharmony/native}"
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --src)        SRC="$2"; shift 2 ;;

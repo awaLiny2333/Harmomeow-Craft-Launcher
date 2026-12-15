@@ -16,7 +16,7 @@ sh tools/openal/rebuild_for_meowcraft.sh 1.24.3    # 本项目：自动 worktree
 # 通用脚本（路径全参数化，可脱离本工程复用）：
 sh tools/openal/build_openal_meow.sh --src <源码树> --sdk-native $SDK/native --out <目录>
 ```
-- SDK native：`$OHOS_SDK_NATIVE`，默认 `$HOME/devecow/deveco_tools/sdk/default/openharmony/native`。
+- SDK native：`$OHOS_SDK_NATIVE`，默认 `$HOME/.harmonybrew/opt/ohos-sdk/native`。
 - `rebuild_for_meowcraft.sh` 要求 `ref/openal-soft` 是 git clone（否则报错并给出 clone 命令），自动建/清 tag worktree。
 - 三补丁器由 `build_openal_meow.sh` 依序调用（OpenSL → OHAudio → events 导出），见 §6。
 
@@ -74,7 +74,7 @@ sh tools/openal/build_openal_meow.sh \
   [--build <构建目录>] [--patcher <OpenSL补丁>] [--ohaudio-patcher <OHAudio安装器>] [--api 23]
 ```
 
-SDK 不在默认位置时用环境变量 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOME/devecow/deveco_tools/sdk/default/openharmony/native`）。
+SDK 不在默认位置时用环境变量 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOME/.harmonybrew/opt/ohos-sdk/native`）。
 
 ## 构建配置
 

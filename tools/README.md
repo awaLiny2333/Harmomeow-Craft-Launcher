@@ -19,10 +19,11 @@
 | `ref/oshi` | https://github.com/oshi/oshi | 多版本 | 见 `tools/oshi/` |
 | `ref/SDL` + `ref/SDL-3.4.14` | https://github.com/libsdl-org/SDL.git | `release-3.4.14` | `git clone … ref/SDL` → `git -C ref/SDL worktree add --detach "$WS/ref/SDL-3.4.14" release-3.4.14`（`$WS` = 工作区根；**必须绝对路径**，见 §4「worktree 路径基准」） |
 | `ref/jdk26u` | https://github.com/openjdk/jdk26u.git | `jdk-26.0.2.1-ga` | **JDK 26 更新仓**（26.0.x 不在主线 `openjdk/jdk`！）——随包 JRE 自编件的精确源，见 `tools/jre26/` |
+| `ref/jna` | https://github.com/java-native-access/jna.git | `5.15.0`（commit `fad4d1dc4e791f8083d6a3afa28a3ea8bdcbe0ee`） | `tools/jna/rebuild_for_meowcraft.sh` **自动 clone**（JNA 5.15.0 源码 + 自带 libffi 3.4.4） |
 | `ref/{shaderc,glslang,SPIRV-Tools,SPIRV-Headers,spirv-cross}` | google/shaderc、KhronosGroup/* | 按官方 LWJGL natives 的 `.git` 标记钉修订 | `tools/shaderc/rebuild_for_meowcraft.sh` **自动 clone**（见 `tools/shaderc/README.md`） |
 
 **其它外部输入**（按需下载，见各 README）：libffi 源码 tarball（`https://github.com/libffi/libffi/releases/download/v3.8.0/libffi-3.8.0.tar.gz`）、
-LWJGL/jspecify 走 Maven Central（脚本自动下载 + `.sha1` 校验）、OHOS SDK（`$HOME/devecow/deveco_tools/sdk/default/openharmony/native`，可用 `$OHOS_SDK_NATIVE` 覆盖）。
+LWJGL/jspecify 走 Maven Central（脚本自动下载 + `.sha1` 校验）、OHOS SDK（`$HOME/.harmonybrew/opt/ohos-sdk/native`，可用 `$OHOS_SDK_NATIVE` 覆盖）。
 
 **JRE 收编输入**（见 `tools/jre26/`）：官方 OpenJDK **26.0.2.1**（aarch64 Linux，**glibc**，来自 `https://jdk.java.net/archive/`）
 tar（`openjdk-26.0.2.1_linux-aarch64_bin.tar.gz`，sha256 `b96b265a4a1a36c02454148891aa58ca63303cbc2d1b7979c33b4fe99e09117b`）
@@ -52,7 +53,8 @@ tar（`OpenJDK8U-jdk_aarch64_linux_hotspot_8u504b01.tar.gz`，sha256 `57b7ed8af9
 | `jre25/` | —（历史配方） | **25 时代**的随包 JRE 配方/溯源（已发布版本）；随包 JRE 已升级到 26，**勿用于当前随包**。见 `tools/jre25/README.md` |
 | `jre8/` | **第二套** JRE 集（legacy：Forge ≤1.12.2 + 1.13–1.16） | **魔改官方 Temurin 8u504(glibc) 跑 OHOS(musl)**：官方 8 lib 原地改 `.dynstr` + `libc6.so` 兼容层（+5 个 JDK8 专有符号）+ **自编 `libjli`**（launcher 在 `jdk/src/{share,solaris}/bin`，需 `ergo.c`+`-DLIBARCHNAME`）+ **自编 `libjvm`**（容器编，除 `java.home`/`dll_dir` 外还 pin NPTL——musl 的 `confstr` 会让上游误判 LinuxThreads）。**不做 rt.jar 裁剪**：官方 `rt.jar` 条目全 STORED，照搬的数据 tar 仅 30.8 MiB（比 26 那套 39.3 MiB 还小）。见 `tools/jre8/README.md` |
 | `sdl/` | `libSDL3.so` | 自编 OHOS **SDL3**（fork tag `release-3.4.14`）+ 自研 **`ohos` 驱动**（窗口/EGL/输入/grab/**Vulkan WSI**）；**MC 26.3** 的平台绑定 |
-| `shaderc/` | `libshaderc.so`、`libspirv-cross.so` | 自编（glslang/SPIRV-Tools 静态并入；按官方 natives `.git` 钉修订）；**MC 26.3 `renderpearl`** 用 |
+| `shaderc/` | `libshaderc.so`、`libspirv-cross.so` | 自编（glslang/SPIRV-Tools 静态并入；按官方 natives `.git` 钉修订）；**MC ≥26.3 `renderpearl`** 用；26.4 起强制导出 SPIRV-Tools C API 全量 68 个 `spv*`（SPV 着色器校验） |
+| `jna/` | `libjnidispatch.so` | **JNA 5.15.0 native**（ABI 7.0.2；自带 libffi 3.4.4；JNI 头由 Python 生成，不依赖 JVM）。MC 26.4 启动期硬加载 JNA。当前随包件 = 2026-12-15 本配方产物（`b8f4c4e8…`，145,024 B）；首次 26.4 验证用的是 2026-09-09 PoC，换装后 26.4 复验待用户确认 |
 | `oshi/` | `oshi-core-<v>-meow.jar` ×10 | CPU 拓扑合成补丁；**现代 9 项 + legacy `oshi-core-1.1`（MC 1.16.x）** |
 | ~~`meow-launcher/`~~ | ~~`launcher.jar`~~ | **已删除 2026-10-01**（净室 `meow.launcher`/`MeowClassLoader` 退役：老 Forge 只走 Java 8 档、主类一律直启；见 `notes/20-design/launch/` 与 `stuffs/research/launchwrapper-study/REPORT.md`） |
 | ~~`relocate_gson.py`~~ | ~~`gson-for-launcher.jar`~~ | **已删除 2026-10-01**（只服务 launcher.jar 的 gson shade，随其退役） |
@@ -60,6 +62,14 @@ tar（`OpenJDK8U-jdk_aarch64_linux_hotspot_8u504b01.tar.gz`，sha256 `57b7ed8af9
 | `oshi/pack_jar.py` | — | **确定性** jar 打包器（lwjgl/oshi 共用） |
 | `lwjgl/build_lwjgl_core_aligned_alloc_fix.sh` | `liblwjgl_343.so`（F2 对齐修复） | 单件重编 core：把 `posix_memalign` 前的 `alignment` clamp 到 `>= sizeof(void*)`（OHOS musl 对 `alignment < 8` 返 EINVAL）。详见下方「单件脚本」 |
 | `lwjgl/build_lwjgl_vma.sh` | `liblwjgl_vma.so`（`--release` 默认 / `--diagnostic`） | 参数化自编 VMA：release = 随包纯净件（逐字节一致）；diagnostic = 带 `[vma]` 诊断串、**不随包**。详见下方「单件脚本」 |
+
+> **JNA native（2026-12-15 换装）**：`tools/jna/` 已收编 JNA 5.15.0 + 自带 libffi 3.4.4 的构建链路
+> （native ABI 7.0.2），配方两次干净重建一致：sha256 `b8f4c4e8…`，145,024 B。**该产物已替换随包件**
+> （`libs/meowlwjgls/libs/arm64-v8a/libjnidispatch.so`、`natives.manifest`，并已重做两个 JRE HSP）；
+> 2026-09-09 的 PoC（`7f7ce2ea…`，170,264 B）是 26.4 首次启动验证所用的版本。换装后的 26.4 复验
+> 待用户确认。机制/证据：
+> [`notes/40-adaptation/jna-ohos.md`](../../notes/40-adaptation/jna-ohos.md)、
+> [`tools/jna/README.md`](jna/README.md)。
 
 **单件重编 / 诊断脚本（native；均可独立跑通，`ref/` 只读）**：
 
@@ -79,6 +89,8 @@ tar（`OpenJDK8U-jdk_aarch64_linux_hotspot_8u504b01.tar.gz`，sha256 `57b7ed8af9
 外部 SDK/仓就位后（§1）：
 
 ```sh
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk}"   # native SDK = $SDK/native
+WS="$(pwd)"                                                 # workspace root (Meowcraft/)
 # A. LWJGL 单代 3.4.3（javac 那步由人跑；见 tools/lwjgl/README.md）
 sh tools/lwjgl/build_libffi.sh --src stuffs/research/libffi/libffi-3.8.0 \
     --sdk-native $SDK/native --out stuffs/research/libffi/out-ohos            # ① libffi 3.8.0（3.4.x natives 用）
@@ -116,11 +128,16 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 # B. 其它随包件
 sh tools/openal/rebuild_for_meowcraft.sh 1.24.3          # libopenal.so（默认 tag）
 sh tools/sdl/rebuild_for_meowcraft.sh                    # libSDL3.so（fork release-3.4.14；需先建 ref/SDL-3.4.14，见 §1）
-sh tools/shaderc/rebuild_for_meowcraft.sh                # libshaderc.so + libspirv-cross.so（自动 clone ref/ 五仓并钉修订）
+sh tools/shaderc/rebuild_for_meowcraft.sh                # libshaderc.so + libspirv-cross.so（自动 clone ref/ 五仓并钉修订；libshaderc 强制导出 68 个 spv*）
 #   随包（均 gen-agnostic，manifest tag `common`）：
 sh tools/lwjgl/install_natives.sh --sdl stuffs/research/sdl/out/libSDL3.so
 sh tools/lwjgl/install_natives.sh --native libshaderc.so=stuffs/research/shaderc/out/libshaderc.so
 sh tools/lwjgl/install_natives.sh --native libspirv-cross.so=stuffs/research/shaderc/out/libspirv-cross.so
+#   JNA native（MC 26.4 启动期硬加载；配方见 tools/jna）：
+sh tools/jna/rebuild_for_meowcraft.sh
+sh tools/lwjgl/install_natives.sh --native libjnidispatch.so=stuffs/research/jna/out/libjnidispatch.so
+#   当前随包件 = 2026-12-15 配方产物（sha b8f4c4e8…）；旧 2026-09-09 PoC 仅用于
+#   26.4 首次验证，换装后的 26.4 复验状态见现状基线 §5 第 13 条。
 sh tools/oshi/build_oshi_meow.sh …                       # oshi-overrides 现代 ×9（+ legacy 1.1，见 tools/oshi/README.md）
 # JRE 集（魔改官方 glibc 件跑 OHOS，零黑箱；完整步骤见 tools/jre26/README.md 的「复现」）
 #   0) 输入：解官方 tar 到 stuffs/research/jdk26/_inspect；clone **更新仓** openjdk/jdk26u → ref/jdk26u，
@@ -188,7 +205,7 @@ python3 tools/jre8/pack_jre_data.py --home stuffs/research/jdk8/out/home \
 - **★ `git -C <repo> …` 里的路径基准是 `<repo>`，不是你的 cwd（2026-09-19 事故）**：`git -C ref/SDL worktree add --detach ref/SDL-3.4.14 …`
   会在 `ref/SDL/` **里面**建出 `ref/SDL/ref/SDL-3.4.14`（文档里多处曾这么写，已改）。⇒ **建/删 worktree 一律用绝对路径**（或相对该 repo 的 `../…`）；
   删错建的树也用绝对路径 + `worktree prune`，并顺手清掉留下的**空父目录**。自证：`git -C <repo> worktree list`。
-- **native 可复现**：同 tag + 同 SDK + **同 `--src`/`--out` 绝对路径** → 逐字节一致（链接器把输出路径写进 `.dynstr`；换路径同功能、哈希不同）。本工具链的新原生已 **3× 干净重建 `cmp` 一致**（对照 2026-09-11 盘上随包件）：`libSDL3.so`(`5fe4d5d4…`；2026-09-21 已并入 Vulkan、失焦暂停、剪贴板写与打开网址，各阶段**从零 3 轮 15 次**逐字节重验；2026-09-23 **输入收尾（最小必需集）轮**：游戏发起的指针移动/归中一律无条件 no-op（`OHOS_WarpMouse`、桥 `meowGrabReset`、`glfwSetCursorPos` 都不写光标槽/不发 motion），出 grab（1→0）边沿强制一次绝对上报（服务「返回游戏」按钮高亮）；同时移除本轮试错/诊断改动（含其共享状态字段，状态块布局回归 HEAD），仅保留一条低频 `WARP ignored` 证明 no-op 生效；1× 重建即 `5f8b551f…`。**2026-09-23 复核修复轮**：出 grab 上报在无事件窗（`win==NULL`）时不再推进 `cLast`（改为可重试，不再退化为 HEAD hover）；`WARP ignored` 加「与 target 无关的硬 1 秒门」（同 1 秒至多一条）；1× 重建即 `5fe4d5d4…`；**2026-09-23 定稿轮：同 tag/SDK/路径 3× 干净重建 `cmp` 逐字节一致（并与随包件一致）**；权威清单见 [`notes/30-supply-chain/assets-digests.txt`](../../notes/30-supply-chain/assets-digests.txt))、`libshaderc.so`(`0cff3465…`)、`libspirv-cross.so`(`93ad9907…`)、`liblwjgl.so`(`df886466…`〔2026-09-11 件〕；**当前随包件 = `b6f9106c…`**〔`nCreate` 契约修正后重编，323,368 B；见 `tools/lwjgl2/README.md` §8〕)；其中 `spirv-cross` 需 `SOURCE_DATE_EPOCH`（`tools/shaderc/build_shaderc_meow.sh` 已内置，取 pinned 提交时间）。`libgl4es.so`(`f96d54a5…`；r16，`SONAME=libGL.so.1`) 同路径下**可复现**（见 `tools/gl4es/README.md`；2026-09-27 r16 **2× 干净重建 `cmp` 一致且与随包件一致**）——⚠️ **此结论仅对 r16 成立**：随包件此后已连续换件 —— **雾兜底版** `5c01567d…`（1,259,800 B，tag `2026-09-29-fogfix-reentrant`；取代 `87fc358b…`〔1,260,408 B，tag `2026-09-29-cleanup`〕）⇒ 再换成**每 EGL 上下文隔离版**（tls `f5c2d61f…` → tls2 `ea15f779…`，1,292,568 B，tag `2026-09-29-ctxiso-tls2`）⇒ **r16 = 历史基准；当前随包件 = `ea15f779…`**（该件已同 SDK + 同路径 3× 干净重建 `cmp` 一致）。**VMA / F2 单件**：`liblwjgl_vma.so` release(`479a619f…`，默认 `WORK=stuffs/research/vulkan/vma_build`) 与随包件 `cmp` 一致、`liblwjgl_343.so` F2(`2a6fcf99…`，`libs/meowlwjgls/libs/arm64-v8a/`) —— 见 §2「单件脚本」；VMA 诊断版(`64cba35f…`)仅存在于 `stuffs/`、**不随包**。
+- **native 可复现**：同 tag + 同 SDK + **同 `--src`/`--out` 绝对路径** → 逐字节一致（链接器把输出路径写进 `.dynstr`；换路径同功能、哈希不同）。本工具链的新原生已 **3× 干净重建 `cmp` 一致**（对照 2026-09-11 盘上随包件）：`libSDL3.so`(`5fe4d5d4…`；2026-09-21 已并入 Vulkan、失焦暂停、剪贴板写与打开网址，各阶段**从零 3 轮 15 次**逐字节重验；2026-09-23 **输入收尾（最小必需集）轮**：游戏发起的指针移动/归中一律无条件 no-op（`OHOS_WarpMouse`、桥 `meowGrabReset`、`glfwSetCursorPos` 都不写光标槽/不发 motion），出 grab（1→0）边沿强制一次绝对上报（服务「返回游戏」按钮高亮）；同时移除本轮试错/诊断改动（含其共享状态字段，状态块布局回归 HEAD），仅保留一条低频 `WARP ignored` 证明 no-op 生效；1× 重建即 `5f8b551f…`。**2026-09-23 复核修复轮**：出 grab 上报在无事件窗（`win==NULL`）时不再推进 `cLast`（改为可重试，不再退化为 HEAD hover）；`WARP ignored` 加「与 target 无关的硬 1 秒门」（同 1 秒至多一条）；1× 重建即 `5fe4d5d4…`；**2026-09-23 定稿轮：同 tag/SDK/路径 3× 干净重建 `cmp` 逐字节一致（并与随包件一致）**；权威清单见 [`notes/30-supply-chain/assets-digests.txt`](../../notes/30-supply-chain/assets-digests.txt))、`libshaderc.so`(`38f301ba…`〔2026-12-15 为 26.4 SPV 校验重编；3× 干净重建一致〕)、`libspirv-cross.so`(`93ad9907…`)、`liblwjgl.so`(`df886466…`〔2026-09-11 件〕；**当前随包件 = `b6f9106c…`**〔`nCreate` 契约修正后重编，323,368 B；见 `tools/lwjgl2/README.md` §8〕)；其中 `spirv-cross` 需 `SOURCE_DATE_EPOCH`（`tools/shaderc/build_shaderc_meow.sh` 已内置，取 pinned 提交时间）。`libgl4es.so`(`f96d54a5…`；r16，`SONAME=libGL.so.1`) 同路径下**可复现**（见 `tools/gl4es/README.md`；2026-09-27 r16 **2× 干净重建 `cmp` 一致且与随包件一致**）——⚠️ **此结论仅对 r16 成立**：随包件此后已连续换件 —— **雾兜底版** `5c01567d…`（1,259,800 B，tag `2026-09-29-fogfix-reentrant`；取代 `87fc358b…`〔1,260,408 B，tag `2026-09-29-cleanup`〕）⇒ 再换成**每 EGL 上下文隔离版**（tls `f5c2d61f…` → tls2 `ea15f779…`，1,292,568 B，tag `2026-09-29-ctxiso-tls2`）⇒ **r16 = 历史基准；当前随包件 = `ea15f779…`**（该件已同 SDK + 同路径 3× 干净重建 `cmp` 一致）。**VMA / F2 单件**：`liblwjgl_vma.so` release(`479a619f…`，默认 `WORK=stuffs/research/vulkan/vma_build`) 与随包件 `cmp` 一致、`liblwjgl_343.so` F2(`2a6fcf99…`，`libs/meowlwjgls/libs/arm64-v8a/`) —— 见 §2「单件脚本」；VMA 诊断版(`64cba35f…`)仅存在于 `stuffs/`、**不随包**。`tools/jna/rebuild_for_meowcraft.sh` 的 `libjnidispatch.so` 配方 **2× 干净重建一致**（`b8f4c4e8…`，145,024 B；JNA 5.15.0 / ABI 7.0.2），**当前随包件已切换为该产物（2026-12-15，已重做 HSP；26.4 待复验）**；旧 PoC（`7f7ce2ea…`，170,264 B）只用于 26.4 首次验证（见 `tools/jna/README.md`）。
 - **构建期断言（缺件在发包时拦下，运行期不加防护）**：`pack_extras.py --require <member>`（断言 tar 成员齐，如 `lwjgl-3.4.3.jar`）；
   `install_natives.sh --verify`（断言 `natives.manifest` 每项在盘且 sha 匹配）。缺件属"我们发包可掌控"→ 只在构建期拦，不在运行时查（省开销）。
 - **javac**：任何 `.jar` 步骤沙箱内不可跑，须人在有 JDK 的 shell 执行。

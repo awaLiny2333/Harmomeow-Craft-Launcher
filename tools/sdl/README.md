@@ -135,7 +135,7 @@ sh Harmomeow-Craft-Launcher/tools/sdl/build_sdl_meow.sh \
 ```
 
 SDK path defaults to `$OHOS_SDK_NATIVE`, else
-`$HOME/devecow/deveco_tools/sdk/default/openharmony/native`.
+`$HOME/.harmonybrew/opt/ohos-sdk/native`.
 
 ### The configure command (what the script runs)
 

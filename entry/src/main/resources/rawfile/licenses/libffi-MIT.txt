@@ -2,14 +2,17 @@
 SPDX-License-Identifier: MIT
 --------------------------------------------------------------------------------
 Upstream:       https://github.com/libffi/libffi
-Copyright:      libffi - Copyright (c) 1996-2026  Anthony Green, Red Hat, Inc and others.
-Bundled:        Yes, statically linked into liblwjgl_343.so (LWJGL core native).
+Copyright:      libffi 3.8.0: Copyright (c) 1996-2026  Anthony Green, Red Hat, Inc and others.
+                libffi 3.4.4 (bundled in JNA native): Copyright (c) 1996-2022  Anthony Green, Red Hat, Inc and others.
+Bundled:        Yes, statically linked into liblwjgl_343.so (LWJGL core native)
+                and into libjnidispatch.so (JNA 5.15.0's bundled libffi 3.4.4).
 Our use:        Unmodified source; cross-compiled for OHOS (aarch64-linux-ohos).
 Redistribution: Retain the copyright notice and permission notice in all copies
                 or substantial portions of the software.
 --------------------------------------------------------------------------------
 
 libffi - Copyright (c) 1996-2026  Anthony Green, Red Hat, Inc and others.
+libffi - Copyright (c) 1996-2022  Anthony Green, Red Hat, Inc and others. (JNA-bundled libffi 3.4.4)
 See source files for details.
 
 Permission is hereby granted, free of charge, to any person obtaining

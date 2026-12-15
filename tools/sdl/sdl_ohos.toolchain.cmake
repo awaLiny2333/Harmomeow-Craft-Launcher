@@ -15,7 +15,7 @@
 
 set(OHOS_SDK_NATIVE "$ENV{OHOS_SDK_NATIVE}" CACHE PATH "OHOS SDK native dir")
 if(NOT OHOS_SDK_NATIVE)
-  set(OHOS_SDK_NATIVE "$ENV{HOME}/devecow/deveco_tools/sdk/default/openharmony/native" CACHE PATH "" FORCE)
+  set(OHOS_SDK_NATIVE "$ENV{HOME}/.harmonybrew/opt/ohos-sdk/native" CACHE PATH "" FORCE)
 endif()
 
 set(OHOS_ARCH "arm64-v8a" CACHE STRING "")

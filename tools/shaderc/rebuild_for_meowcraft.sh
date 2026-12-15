@@ -27,7 +27,7 @@ REF="$WS/ref"
 RES="$WS/stuffs/research/shaderc"
 OUT="$RES/out"
 LOG="$RES/build-meow.log"
-SDK="${OHOS_SDK_NATIVE:-$HOME/devecow/deveco_tools/sdk/default/openharmony/native}"
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"
 
 SHADERC_REV="2c8cae778eec0283b44acbe7ed1a386865d78799"
 GLSLANG_REV="168d452a4f460d24b588fed08477a81c44ee27a1"

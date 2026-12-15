@@ -156,6 +156,25 @@ report() {
 }
 
 if [ "$ONLY" != "spirv-cross" ]; then
+  # LWJGL's org.lwjgl.util.shaderc.SPV class eagerly resolves the SPIRV-Tools C API
+  # (55 function pointers at class initialization). shaderc itself only references a
+  # subset, so a plain static SPIRV-Tools link drops the archive members for the
+  # software-version, reduce-options and fuzzer-options entry points. Minecraft 26.4
+  # now validates every shader through SPV (PipelineValidator), so those entries must
+  # be present or SPV$Functions.<clinit> aborts. Force them with -u; the resulting
+  # libshaderc.so exports the same 68 spv* symbols as the official LWJGL native.
+  SPV_FORCED_SYMBOLS="spvSoftwareVersionString spvSoftwareVersionDetailsString \
+    spvFuzzerOptionsCreate spvFuzzerOptionsDestroy spvFuzzerOptionsEnableAllPasses \
+    spvFuzzerOptionsEnableFuzzerPassValidation spvFuzzerOptionsEnableReplayValidation \
+    spvFuzzerOptionsSetRandomSeed spvFuzzerOptionsSetReplayRange \
+    spvFuzzerOptionsSetShrinkerStepLimit spvReducerOptionsCreate \
+    spvReducerOptionsDestroy spvReducerOptionsSetFailOnValidationError \
+    spvReducerOptionsSetStepLimit spvReducerOptionsSetTargetFunction"
+  SPV_LINK_FLAGS=""
+  for sym in $SPV_FORCED_SYMBOLS; do
+    SPV_LINK_FLAGS="$SPV_LINK_FLAGS -Wl,--undefined=$sym"
+  done
+
   echo "=== shaderc: configure ($ARCH, api $API) ==="
   rm -rf "$BUILD/shaderc"
   cmake -G Ninja -S "$SRC" -B "$BUILD/shaderc" \
@@ -170,7 +189,8 @@ if [ "$ONLY" != "spirv-cross" ]; then
     -DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON \
     -DSHADERC_SKIP_EXECUTABLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
     -DSHADERC_ENABLE_SHARED_CRT=ON -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
-    -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON -DGLSLANG_TESTS=OFF
+    -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON -DGLSLANG_TESTS=OFF \
+    -DCMAKE_SHARED_LINKER_FLAGS="$SPV_LINK_FLAGS"
 
   echo "=== shaderc: build ==="
   ninja -C "$BUILD/shaderc" shaderc_shared
@@ -181,7 +201,7 @@ if [ "$ONLY" != "spirv-cross" ]; then
   cp -L "$SO" "$OUT/libshaderc.so"
   echo "=== shaderc: verify ==="
   check_needed "$OUT/libshaderc.so"
-  report "$OUT/libshaderc.so" shaderc_compiler_initialize shaderc_compile_into_spv shaderc_compile_options_initialize
+  report "$OUT/libshaderc.so" shaderc_compiler_initialize shaderc_compile_into_spv shaderc_compile_options_initialize $SPV_FORCED_SYMBOLS
   echo "OK -> $OUT/libshaderc.so ($(wc -c < "$OUT/libshaderc.so") bytes)"
   sha256sum "$OUT/libshaderc.so"
 fi

@@ -11,7 +11,7 @@
 #       [--sdk-native <SDK/native>] [--out <目录>]
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-SDK="${OHOS_SDK_NATIVE:-$HOME/devecow/deveco_tools/sdk/default/openharmony/native}"
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"
 OFF=""; JDKSRC=""; LIBJVM=""; OUT=""; SLIM=""
 while [ $# -gt 0 ]; do
     case "$1" in

@@ -23,7 +23,7 @@ sh tools/freetype/rebuild_for_meowcraft.sh VER-2-13-3   # 显式
 sh tools/freetype/build_freetype_meow.sh --src <源码树> --sdk-native <SDK>/native --out <目录>
 ```
 
-SDK 不在默认位置时用 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOME/devecow/deveco_tools/sdk/default/openharmony/native`）。
+SDK 不在默认位置时用 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOME/.harmonybrew/opt/ohos-sdk/native`）。
 
 ## 构建配置
 - OHOS clang 15 + sysroot；`BUILD_SHARED_LIBS=ON`。

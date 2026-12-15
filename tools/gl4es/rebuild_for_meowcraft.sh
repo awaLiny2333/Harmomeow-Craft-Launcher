@@ -19,7 +19,7 @@ SRC="$WS/ref/gl4es"
 BUILD="$WS/stuffs/research/gl4es/build-ohos"
 OUT="$WS/stuffs/research/gl4es/out"
 LOG="$WS/stuffs/research/gl4es/build-ohos.log"
-SDK="${OHOS_SDK_NATIVE:-$HOME/devecow/deveco_tools/sdk/default/openharmony/native}"
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"
 
 [ -f "$SRC/CMakeLists.txt" ] || { echo "error: gl4es source not found: $SRC" >&2; exit 2; }
 

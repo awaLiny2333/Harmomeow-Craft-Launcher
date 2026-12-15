@@ -15,7 +15,7 @@
 #   照搬的数据 tar 仅 30.8 MiB（比现役 JRE 26 的 39.3 MiB 还小）⇒ 没有裁剪的必要（见 README §2.4）。
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-SDK="${OHOS_SDK_NATIVE:-$HOME/devecow/deveco_tools/sdk/default/openharmony/native}"
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"
 OFF=""; JDKSRC=""; LIBJVM=""; OUT=""
 while [ $# -gt 0 ]; do
     case "$1" in

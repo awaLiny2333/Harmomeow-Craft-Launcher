@@ -30,7 +30,7 @@ WT="$WS/stuffs/research/lwjgl_natives-$TAG/src"
 BUILD="$WS/stuffs/research/lwjgl_natives-$TAG/build"
 STAGE="$WS/stuffs/research/lwjgl_natives-$TAG/out"
 COMPARE="$PROJ/libs/meowlwjgls/libs/arm64-v8a"
-SDK="${OHOS_SDK_NATIVE:-$HOME/devecow/deveco_tools/sdk/default/openharmony/native}"
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"
 
 [ -d "$REF/.git" ] || {
   echo "error: not a git clone: $REF" >&2

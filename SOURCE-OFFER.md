@@ -102,8 +102,10 @@ our cost of physically performing the distribution.
 ## 5. Other self-built components (not copyleft, no offer required)
 
 The other self-built components (LWJGL native + jar, Legacy LWJGL2, FreeType, the
-SDL3 fork, shaderc, SPIRV-Cross, gl4es, OSHI overrides) are built from their public
-upstream sources; their revisions are recorded in the relevant `tools/*/README.md`
-and in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Their licenses
+SDL3 fork, shaderc, SPIRV-Cross, gl4es, OSHI overrides, and the JNA native dispatch
+library) are built from their public upstream sources; their revisions are recorded
+in the relevant `tools/*/README.md` and in
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Their licenses
 (BSD-3-Clause, FTL, Zlib, Apache-2.0, MIT) do not require a source offer, but the
-sources are publicly available upstream.
+sources are publicly available upstream. For JNA the project relies on the
+Apache-2.0 alternative of its dual LGPL-2.1/Apache-2.0 license.

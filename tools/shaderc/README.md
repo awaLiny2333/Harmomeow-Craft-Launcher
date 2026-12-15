@@ -1,7 +1,8 @@
 # tools/shaderc — self-built OHOS aarch64 `libshaderc.so` + `libspirv-cross.so`
 
 Cross-compiled OHOS/OpenHarmony aarch64 (musl, `libc++_shared`) builds of the two
-native libraries Minecraft 26.3's renderpearl path loads through LWJGL 3.4.3:
+native libraries Minecraft 26.3+'s renderpearl path loads through LWJGL 3.4.3
+(MC 26.4 also initializes the SPIRV-Tools C API via `org.lwjgl.util.shaderc.SPV`):
 
 | Meowcraft artifact | Upstream project / CMake target | LWJGL binding |
 |---|---|---|
@@ -70,7 +71,7 @@ sh Harmomeow-Craft-Launcher/tools/shaderc/build_shaderc_meow.sh \
 ```
 
 SDK path defaults to `$OHOS_SDK_NATIVE`, else
-`$HOME/devecow/deveco_tools/sdk/default/openharmony/native`.
+`$HOME/.harmonybrew/opt/ohos-sdk/native`.
 
 ### The configure commands (what the script runs)
 
@@ -114,21 +115,23 @@ their generic UNIX paths and pass CMake's `try_compile` sanity checks; the real
 compiler stays `aarch64-linux-ohos`, and `OHOS_STL=c++_shared` keeps the
 `libc++_shared.so` runtime dependency.
 
-## Verified build (2026-09-11, SDK clang 15.0.4, api 23)
+## Verified build (libspirv-cross 2026-09-11; libshaderc rebuilt 2026-12-15; SDK clang 15.0.4, api 23)
 
 | Item | `libshaderc.so` | `libspirv-cross.so` |
 |---|---|---|
 | Upstream → product | shaderc `2c8cae7` → `libshaderc_shared.so.1` | SPIRV-Cross `6c09849` → `libspirv-cross-c-shared.so.0.68.0` |
 | Output path | `stuffs/research/shaderc/out/libshaderc.so` | `stuffs/research/shaderc/out/libspirv-cross.so` |
-| Size (stripped) | 7 829 864 bytes | 2 902 376 bytes |
-| sha256 | `0cff346503fc23ccd84e12c56a817a114f0a8cbf9435adc55e12603d8101c6ed` | `93ad99077aad8fa59dfe3b253ea783b2d3484894d0bbf34b195e526d505f71d7` |
+| Size (stripped) | 7 816 960 bytes | 2 902 376 bytes |
+| sha256 | `38f301ba4fe67b687542871a3371d748c6f5bc4ffe5facafccbf4258e21dd2e9` | `93ad99077aad8fa59dfe3b253ea783b2d3484894d0bbf34b195e526d505f71d7` |
 | `DT_NEEDED` | `libc++_shared.so`, `libc.so` | `libc++_shared.so`, `libc.so` |
 | `SONAME` | `libshaderc_shared.so.1` | `libspirv-cross-c-shared.so.0` |
-| Dynamic symbols defined | 7044 (45 `shaderc_*`) | 206 (169 `spvc_*`) |
-| Required exports | `shaderc_compiler_initialize`, `shaderc_compile_into_spv`, `shaderc_compile_options_initialize` ✅ | `spvc_context_create`, `spvc_compiler_create_compiler_options` ✅ |
+| Dynamic symbols defined | 7063 (45 `shaderc_*` + 68 `spv*`) | 206 (169 `spvc_*`) |
+| Required exports | `shaderc_compiler_initialize`, `shaderc_compile_into_spv`, `shaderc_compile_options_initialize`, and all 55 `spv*` required by `SPV$Functions` | `spvc_context_create`, `spvc_compiler_create_compiler_options` ✅ |
 
 Export counts match the official x86-64 LWJGL natives exactly (45 `shaderc_*`,
-169 `spvc_*`). A `--no-undefined` link smoke test against both artifacts
+68 `spv*`, 169 `spvc_*`). The 68 `spv*` set is the 2026-12-15 improvement: 15
+SPIRV-Tools C API objects that the static link dropped are now force-linked
+(see “Why the SPV exports are force-linked” below). A `--no-undefined` link smoke test against both artifacts
 (`stuffs/research/shaderc/check/*.so`) succeeds with
 `aarch64-unknown-linux-ohos-clang`.
 
@@ -140,10 +143,13 @@ upstream (`libshaderc_shared.so.1`, `libspirv-cross-c-shared.so.0`); LWJGL
 ## Reproducibility
 
 **3× clean rebuilds → `cmp` byte-identical** (same `--src`/`--out` paths):
+`libspirv-cross.so` was verified in 2026-09-11; `libshaderc.so` was clean-rebuilt
+three times on 2026-12-15 after the SPV force-export change (all three produced
+sha256 `38f301ba…`; the second and third builds were compared with `cmp`).
 
 | artifact | sha256 |
 |---|---|
-| `libshaderc.so` | `0cff346503fc23ccd84e12c56a817a114f0a8cbf9435adc55e12603d8101c6ed` |
+| `libshaderc.so` | `38f301ba4fe67b687542871a3371d748c6f5bc4ffe5facafccbf4258e21dd2e9` |
 | `libspirv-cross.so` | `93ad99077aad8fa59dfe3b253ea783b2d3484894d0bbf34b195e526d505f71d7` |
 
 `libshaderc.so` is deterministic as-is. **`libspirv-cross.so` needed a fix**:
@@ -168,10 +174,28 @@ independent of `BUILD_SHARED_LIBS`, leaving `BUILD_SHARED_LIBS=OFF` still yields
 the shared `libshaderc_shared.so`, but with glslang/SPIRV-Tools linked in
 statically — matching the official native's symbol set.
 
+## Why the SPV exports are force-linked (MC 26.4)
+
+`org.lwjgl.util.shaderc.SPV` binds the **SPIRV-Tools C API** (`spv*`, not
+SPIRV-Cross's `spvc_*`) and loads it from `libshaderc.so`. `SPV$Functions`
+resolves 55 function pointers at class initialization. The official x86-64
+`libshaderc.so` exports 68 `spv*`, but a plain static `SPIRV-Tools` link only
+pulls the archive members referenced by shaderc itself, dropping 15 of them
+(`spvSoftwareVersionString`, `spvSoftwareVersionDetailsString`, five
+`spvReducerOptions*`, eight `spvFuzzerOptions*`).
+
+MC 26.4 validates shaders through `PipelineValidator` → `SPV`, so a startup
+crash (`NullPointerException: A required function is missing:
+spvSoftwareVersionString`) resulted. The build now passes
+`-Wl,--undefined=<symbol>` for those 15 symbols to the shared link, forcing
+the objects in and exporting the complete 68-symbol set. No upstream source
+is modified. `SPV.java`'s required list is 55 and is fully covered.
+
 ## Risks / unknowns
 
-1. **Runtime on device is unverified.** Build + link + exports are verified; no
-   on-device `shaderc_compile_into_spv` / `spvc` call has been executed yet.
+1. **Runtime coverage.** Build + link + exports are verified. MC 26.4 now exercises
+   `libshaderc.so` on device (Shaderc + the new SPV validation); no separate
+   on-device record of the `libspirv-cross.so` (`Spvc`) path is kept in this tool README.
 2. **`libc++_shared.so` availability at load time.** Both libs `DT_NEEDED`
    `libc++_shared.so`; the packaging must place a matching `libc++_shared.so`
    where the dynamic linker finds it, or the load fails before any symbol use.

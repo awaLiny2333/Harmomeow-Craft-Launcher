@@ -2,7 +2,7 @@
 # 构建 OHOS musl 兼容层 libc6.so（glibc→musl）
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-SDK="${OHOS_SDK_NATIVE:-$HOME/devecow/deveco_tools/sdk/default/openharmony/native}"
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"
 CLANG="$SDK/llvm/bin/clang"
 OUT="${1:-$HERE/libc6.so}"
 

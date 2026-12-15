@@ -18,7 +18,7 @@ TAG="${1:-VER-2-13-3}"
 REF="$WS/ref/freetype"
 WT="$WS/stuffs/research/freetype/$TAG"
 BUILD="$WS/stuffs/research/freetype/build-$TAG"
-SDK="${OHOS_SDK_NATIVE:-$HOME/devecow/deveco_tools/sdk/default/openharmony/native}"
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"
 OUT="$PROJ/libs/meowlwjgls/libs/arm64-v8a"
 
 [ -d "$REF/.git" ] || { echo "error: not a git clone: $REF" >&2; exit 2; }

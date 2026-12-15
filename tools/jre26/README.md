@@ -194,7 +194,7 @@ OHOS 分体 patch（3 处）：
   - **r1 → r2（2026-09-27）**：本次新增 `lib/patch/jdk.zipfs/**`（jdk.zipfs best-effort-chmod 补丁类，见 §6）属"改数据内容" ⇒ 令牌同步升 `-r2`；老 r1 用户端显示「须升级」并重解压。
 - **旧 JRE 数据自动清理**：`Install` 会扫 `filesDir/meow-jres/`，删除**已废弃 id** 的数据目录（`kRetiredJreIds` 白名单，换版本/改名后遗留的孤儿），幂等、失败仅告警不阻断（`PurgeRetiredJreData`）。
   - **UI**：app 区分 **须升级**（有数据但令牌不符 → 显示「升级」+ 令牌 旧→新）vs **未解压**（显示「解压」）；须升级时**禁用所有版本的「启动」**。
-- 模块集 = 原 HOML（已知 MC 1.6.x–26.3 可用）；实机验证见 §校验。
+- 模块集 = 原 HOML（已知 MC 1.6.x–26.4 可用）；实机验证见 §校验。
 
 ### 6) jdk.zipfs 补丁（手机 Fabric remap）
 

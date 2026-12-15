@@ -9,7 +9,7 @@
   <b>Built and run entirely on a HarmonyOS PC.</b>
 </p>
 
-<p align="center"><em>HarmonyOS 2in1 (PC) · ArkTS + self-written C/C++ bridge · Minecraft 1.6.x – 26.3</em></p>
+<p align="center"><em>HarmonyOS 2in1 (PC) · ArkTS + self-written C/C++ bridge · Minecraft 1.6.x – 26.4</em></p>
 
 <p align="center"><b>English</b> | <a href="README.zh.md">中文</a></p>
 
@@ -23,8 +23,8 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 
 ## Supported game versions
 
-**Minecraft: Java Edition 1.6.x – 26.3**
-(Verified on real hardware: 1.6.1 / 1.6.4 / 1.7.10 / 1.8.9 / 1.12.2 / 1.16.5 / 1.21.10 / 26.1.2 / 26.2 / 26.3-rc-1 are all playable)
+**Minecraft: Java Edition 1.6.x – 26.4**
+(Verified on real hardware: 1.6.1 / 1.6.4 / 1.7.10 / 1.8.9 / 1.12.2 / 1.16.5 / 1.21.10 / 26.1.2 / 26.2 / 26.3-rc-1 / 26.4 are all playable; 26.4 verified with Fabric Loader 0.20.1)
 
 | Version range | Rendering path | Status |
 |---|---|---|
@@ -117,14 +117,14 @@ ArkTS (entry HAP)                       :game process (separate UIAbility / proc
 ## Platform & toolchain
 
 - **Target platform**: HarmonyOS 2-in-1, `targetSdkVersion = 6.1.0(23)`, `deviceTypes = ["2in1","tablet","phone"]`; real device **MateBook Fold (Kirin X90)**.
-- **Build toolchain**: **DevEco Studio / DevEco Code** and its CLI **`devecocli`**. **The vast majority of this project's artifacts are built by it** — HAP / HSP / HAR, CMake/NDK cross-compilation of the natives, signing, deployment, device management and static analysis. OHOS SDK at `$HOME/devecow/deveco_tools/sdk/default/openharmony`.
+- **Build toolchain**: **DevEco Studio / DevEco Code** and its CLI **`devecocli`**. **The vast majority of this project's artifacts are built by it** — HAP / HSP / HAR, CMake/NDK cross-compilation of the natives, signing, deployment, device management and static analysis. The app build (`hvigor`/`devecocli`) uses the DevEco-bundled `hmos-clt` SDK; manual native rebuilds under `tools/` use the Homebrew OHOS SDK at `$HOME/.harmonybrew/opt/ohos-sdk` (`OHOS_SDK_NATIVE` overrides the native dir).
 
 ## This machine's environment (dev machine = target device)
 
 - **Device**: HUAWEI MateBook Fold (2-in-1 PC, ARM aarch64, CPU **Kirin X90**)
 - **OS**: **HarmonyOS 7.0.0.105 (SP12C00E100R12P5logpatch09)**
 - **IDE / toolchain**: **DevEco Code 0.3.4** (and the CLI `devecocli`)
-- **SDK**: `targetSdkVersion / compatibleSdkVersion = 6.1.0(23)`, `modelVersion 6.1.0`; SDK path `$HOME/devecow/deveco_tools/sdk/default/openharmony`
+- **SDK**: `targetSdkVersion / compatibleSdkVersion = 6.1.0(23)`, `modelVersion 6.1.0`; manual/tools SDK: Homebrew `$HOME/.harmonybrew/opt/ohos-sdk`; app build: hvigor's `hmos-clt` SDK
 - **How it was made**: developed entirely with **DeepSeek V4 Flash + DeepSeek V4.1 Flash** (AI-assisted)
 - Note: on HarmonyOS 7.0.0.105, DevEco Code inside the hiShell **cannot run a JVM correctly yet** → every `javac` step is run manually by a human in a JDK-equipped shell.
 
@@ -140,7 +140,8 @@ ArkTS (entry HAP)                       :game process (separate UIAbility / proc
 | SDL3 | `release-3.4.14` (fork) | Zlib | ✅ | platform binding for MC ≥ 26.3 |
 | shaderc / SPIRV-Cross | pinned to LWJGL 3.4.3 | Apache-2.0 | ✅ | MC ≥ 26.3 `renderpearl` |
 | gl4es | v1.1.7 | MIT | ✅ | fixed-pipeline translation layer for ≤ 1.16 / legacy |
-| libffi | 3.8.0 | MIT | (linked into lwjgl) | LWJGL ≥ 3.4 dependency |
+| libffi | 3.8.0 / 3.4.4 | MIT | (linked into lwjgl / JNA native) | LWJGL ≥ 3.4 dependency; JNA 5.15.0 bundles 3.4.4 |
+| JNA native | 5.15.0 (native ABI 7.0.2) | Apache-2.0 | ✅ | `libjnidispatch.so` only; the JNA jar comes from the game — MC 26.4 hard-loads JNA at startup |
 | oshi | 5.7–6.9 + 1.1 | MIT | ✅ | CPU-info patch |
 | ASM | 9.9.1 (`org.ow2.asm` ×5) | BSD-3 | ✅ | startup-time ASM override so a Forge generation whose *declared* ASM cannot read the bundled JRE's class files still launches (see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) §7) |
 | gson | 2.13.1 | Apache-2.0 | — | dependency declared by the MC / Fabric / Forge manifests; **no longer shipped in the bundle** |
@@ -160,8 +161,9 @@ ArkTS (entry HAP)                       :game process (separate UIAbility / proc
 | [`tools/jre26/`](tools/jre26/) | bundled JRE 26 set (`libs/*.so` + `java.home` data image) |
 | [`tools/jre8/`](tools/jre8/) | **second** bundled JRE (legacy, Java 8) for Forge ≤ 1.16 |
 | [`tools/jre25/`](tools/jre25/) | — (historical recipe: the JRE 25 era; the bundled JRE is now 26 — do not use for the current bundle) |
-| [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / oshi |
+| [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
 
+- **JNA native**: the shipped `libjnidispatch.so` is now the 2026-12-15 rebuild from [`tools/jna/`](tools/jna/) (JNA 5.15.0 + bundled libffi 3.4.4; sha256 `b8f4c4e8…`, 145,024 B). The earlier 2026-09-09 JNA PoC passed the 26.4 launch test; the rebuilt native has been installed and is awaiting the 26.4 re-check.
 - Index: [`tools/README.md`](tools/README.md)
 - Convention: **`javac` must be run by a human in a JDK-equipped shell** (DevEco Code in the hiShell cannot use a JVM on HarmonyOS 7.0.0.105 yet); native (CMake / cross-compilation) and python packaging are scriptable.
 - **Reproducibility**: same tag + same SDK + same **absolute** build path → **byte-identical** (most artifacts verified with 3× clean rebuilds + `cmp`).

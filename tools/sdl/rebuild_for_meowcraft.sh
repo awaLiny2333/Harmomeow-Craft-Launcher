@@ -21,7 +21,7 @@ SRC="$WS/ref/SDL-3.4.14"
 BUILD="$WS/stuffs/research/sdl/build-ohos"
 OUT="$WS/stuffs/research/sdl/out"
 LOG="$WS/stuffs/research/sdl/build-ohos.log"
-SDK="${OHOS_SDK_NATIVE:-$HOME/devecow/deveco_tools/sdk/default/openharmony/native}"
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"
 
 [ -f "$SRC/CMakeLists.txt" ] || { echo "error: SDL fork worktree not found: $SRC" >&2; exit 2; }
 

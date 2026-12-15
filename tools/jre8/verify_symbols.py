@@ -116,7 +116,7 @@ def main():
     if libc is None:
         import os
         sdk = os.environ.get('OHOS_SDK_NATIVE',
-                             str(Path.home() / 'devecow/deveco_tools/sdk/default/openharmony/native'))
+                             str(Path.home() / '.harmonybrew/opt/ohos-sdk/native'))
         libc = str(Path(sdk) / 'sysroot/usr/lib/aarch64-linux-ohos/libc.so')
 
     libdir = Path(args.libdir)

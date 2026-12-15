@@ -19,7 +19,8 @@ source offer in [`SOURCE-OFFER.md`](SOURCE-OFFER.md).
 | OpenJDK 8 JRE (`meowjrelegacy`, Eclipse Adoptium Temurin) | 8u504-b01 (`1.8.0_504`) | `GPL-2.0-only WITH Classpath-exception-2.0` | Same as above. JRE `legal/` dir not shipped. | [`entry/src/main/resources/rawfile/licenses/OpenJDK-Temurin-JRE-GPL-2.0-with-Classpath-Exception.txt`](entry/src/main/resources/rawfile/licenses/OpenJDK-Temurin-JRE-GPL-2.0-with-Classpath-Exception.txt) | Yes |
 | LWJGL (modern) | 3.4.3 | `BSD-3-Clause` | Keep the copyright notice, conditions and disclaimer; reproduce them in binary docs; **no endorsement** by LWJGL. | [`entry/src/main/resources/rawfile/licenses/LWJGL3-BSD-3-Clause.txt`](entry/src/main/resources/rawfile/licenses/LWJGL3-BSD-3-Clause.txt) | Yes |
 | LWJGL (legacy, `liblwjgl.so`) | 2.9.3 | `BSD-3-Clause` | Same (LWJGL2 copyright line). | [`entry/src/main/resources/rawfile/licenses/LWJGL2-BSD-3-Clause.txt`](entry/src/main/resources/rawfile/licenses/LWJGL2-BSD-3-Clause.txt) | Yes |
-| libffi (static in `liblwjgl_343.so`) | 3.8.0 | `MIT` | Keep the copyright + permission notice. | [`entry/src/main/resources/rawfile/licenses/libffi-MIT.txt`](entry/src/main/resources/rawfile/licenses/libffi-MIT.txt) | Yes |
+| libffi (static in `liblwjgl_343.so` and JNA's `libjnidispatch.so`) | 3.8.0 (LWJGL core) / 3.4.4 (JNA native) | `MIT` | Keep the copyright + permission notice. | [`entry/src/main/resources/rawfile/licenses/libffi-MIT.txt`](entry/src/main/resources/rawfile/licenses/libffi-MIT.txt) | Yes |
+| JNA (native dispatch library) | 5.15.0 native (ABI 7.0.2) | `Apache-2.0` (JNA is dual-licensed `LGPL-2.1-or-later OR Apache-2.0`; this project relies on the Apache-2.0 alternative) | Give a copy of the license; state significant changes; keep attribution. The JNA jar itself comes from the game (MC 26.4 supplies `jna-5.19.1-mojang.jar`). | [`entry/src/main/resources/rawfile/licenses/JNA-Apache-2.0.txt`](entry/src/main/resources/rawfile/licenses/JNA-Apache-2.0.txt) | Yes — `libjnidispatch.so` only; the jar is not bundled |
 | stb / stb_image (static in `liblwjgl_343_stb.so`) | stb_image 2.30 | `MIT` (dual MIT / Unlicense) | Keep the copyright + permission notice; we rely on the MIT alternative. | [`entry/src/main/resources/rawfile/licenses/stb-MIT.txt`](entry/src/main/resources/rawfile/licenses/stb-MIT.txt) | Yes |
 | tinyfiledialogs (in `liblwjgl_tinyfd.so`) | (LWJGL tinyfd) | `Zlib` | Mark altered versions as such; do not remove/alter the notice. | [`entry/src/main/resources/rawfile/licenses/tinyfiledialogs-Zlib.txt`](entry/src/main/resources/rawfile/licenses/tinyfiledialogs-Zlib.txt) | Yes |
 | VulkanMemoryAllocator / VMA (in `liblwjgl_vma.so`) | (LWJGL vma module) | `MIT` | Keep the copyright + permission notice. | [`entry/src/main/resources/rawfile/licenses/VulkanMemoryAllocator-MIT.txt`](entry/src/main/resources/rawfile/licenses/VulkanMemoryAllocator-MIT.txt) | Yes |
@@ -57,6 +58,11 @@ source offer in [`SOURCE-OFFER.md`](SOURCE-OFFER.md).
   `libs/meowlwjgls/libs/arm64-v8a/`. The jar is upstream modules plus this project's
   clean-room overlay (GLFW binding / `GLCapabilities` / `RendererInit`); the overlay
   is a derivative of LWJGL and stays BSD-3-Clause.
+* **JNA.** Only the native dispatch library (`libjnidispatch.so`) is bundled. It is
+  self-built from JNA 5.15.0 source for OHOS (native ABI 7.0.2) and is loaded by
+  Minecraft 26.4's startup path (`NativeLibrariesBootstrap.loadJNA`) through
+  `jna.boot.library.path`. The JNA jar itself is supplied by the game's libraries.
+  JNA is dual-licensed; this project relies on the Apache-2.0 alternative.
 * **OSHI.** The ten patched jars are in
   `entry/src/main/resources/rawfile/oshi-overrides/` (`oshi-core-<v>-meow.jar`); the
   change is a CPU-topology synthesis patch so `/proc/cpuinfo` is not required.
@@ -89,7 +95,7 @@ These are used to build/verify our artifacts or are platform components; they ar
 | Component | Version | License (SPDX) | Why / where used | Bundled |
 |---|---|---|---|---|
 | gson | 2.13.1 | `Apache-2.0` | Declared and downloaded per-instance by Minecraft / Fabric / Forge at runtime; not shipped by us. | No |
-| JNA / jna-platform | — | `LGPL-2.1` / `Apache-2.0` | Compile classpath for the OSHI build only. | No |
+| JNA / jna-platform (jars) | 5.13.0 / 5.19.1-mojang etc. | `LGPL-2.1` / `Apache-2.0` | Compile classpath for the OSHI build; the JNA jar itself is supplied by Minecraft at runtime (not distributed by us). Our bundled native is listed in §1. | No (jars) |
 | slf4j-api | — | `MIT` | Compile classpath for the OSHI build only. | No |
 | AndroidX / AOSP `android/util/*` | — | `Apache-2.0` | Historical vendored code, since removed. | No |
 | OpenHarmony SDK / NDK, `libGLv4` / `libEGL` (Mesa Zink), `libhilog_ndk`, `libace_napi`, `librawfile`, `libz`, `libnative_window*` | — | platform licenses | Platform / toolchain capabilities, not application assets. | No |
