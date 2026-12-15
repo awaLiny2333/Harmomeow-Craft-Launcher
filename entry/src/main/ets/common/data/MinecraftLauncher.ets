@@ -1521,32 +1521,31 @@ function assembleRealTreeClasspath(gameRoot: string, resolved: ResolvedVersion, 
   return unique.join(':');
 }
 
-/** 声明里的 oshi **核心** jar 文件名（如 `oshi-core-6.4.10.jar`）；无则空串。
- *  两个制品组都要认：`com.github.oshi:oshi-core`（MC ≥1.17）与 `oshi-project:oshi-core`（MC ≤1.16.x）。
- *  后者漏认会让 Forge 1.16.x 用上真树里那份**未打补丁**的 oshi（平铺模式下它是被覆盖过的）。 */
-const OSHI_CORE_PREFIXES: string[] = ['com.github.oshi:oshi-core:', 'oshi-project:oshi-core:'];
+/** 声明里的 OSHI 补丁目标 jar 文件名（如 `oshi-core-6.4.10.jar` / `oshi-common-7.7.2.jar`）；无则空串。
+ *  制品组优先级：`com.github.oshi:oshi-common`（OSHI 7.x FFM；26.4 的 CPU 实现在这里）→
+ *  `com.github.oshi:oshi-core`（MC ≥1.17）→ `oshi-project:oshi-core`（MC ≤1.16.x）。
+ *  漏认会让 real-tree（Forge/NeoForge）用上真树里那份**未打补丁**的 oshi（平铺模式下它是被覆盖过的）。 */
+const OSHI_PATCH_PREFIXES: string[] = ['com.github.oshi:oshi-common:',
+  'com.github.oshi:oshi-core:', 'oshi-project:oshi-core:'];
 
 function oshiJarBaseName(json: VersionJson): string {
-  for (const lib of json.libraries ?? []) {
-    // 与 `collectFromJson` 同口径：**规则不允许的条目必须跳过**。否则可能取到被规则排除的
-    // 那条 `oshi-core`（如 Windows-only 条目）⇒ 覆盖件名与真树里实际会进 classpath 的那条不一致，
-    // 覆盖逻辑（ClasspathStager 按名覆盖）就会错位。
-    if (!ruleAllows(lib.rules)) {
-      continue;
-    }
-    const name = lib.name ?? '';
-    let hit = false;
-    for (const pfx of OSHI_CORE_PREFIXES) {
-      if (name.startsWith(pfx)) {
-        hit = true;
+  // 按前缀优先级选择，避免未来 26.x json 同时声明 common/core 时取决于声明顺序。
+  for (const pfx of OSHI_PATCH_PREFIXES) {
+    for (const lib of json.libraries ?? []) {
+      // 与 `collectFromJson` 同口径：**规则不允许的条目必须跳过**。否则可能取到被规则排除的
+      // 那条 oshi（如 Windows-only 条目）⇒ 覆盖件名与真树里实际会进 classpath 的那条不一致，
+      // 覆盖逻辑（ClasspathStager 按名覆盖）就会错位。
+      if (!ruleAllows(lib.rules)) {
+        continue;
       }
+      const name = lib.name ?? '';
+      if (!name.startsWith(pfx)) {
+        continue;
+      }
+      const rel = lib.downloads?.artifact?.path ?? mavenPathFromName(name);
+      const slash = rel.lastIndexOf('/');
+      return slash >= 0 ? rel.substring(slash + 1) : rel;
     }
-    if (!hit) {
-      continue;
-    }
-    const rel = lib.downloads?.artifact?.path ?? mavenPathFromName(name);
-    const slash = rel.lastIndexOf('/');
-    return slash >= 0 ? rel.substring(slash + 1) : rel;
   }
   return '';
 }

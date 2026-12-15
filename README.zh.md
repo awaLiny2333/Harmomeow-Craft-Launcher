@@ -32,7 +32,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es（GLES） | ✅ |
 | 1.17 – 1.21.x | LWJGL 3.4.3 + 系统桌面 GL（Zink） | ✅ |
 | ≥ 1.22（26.x） | LWJGL 3.4.3（26.2 起可选 Vulkan，≥ 26.3 默认） | ✅ |
-| ≥ 26.3 | 自编 SDL3 + `ohos` 驱动（Vulkan 默认，GL 回退） | ✅ |
+| ≥ 26.3 | 自编 SDL3 + `ohos` 驱动（Vulkan 默认；2in1/tablet 可回退 GL） | ✅ |
 
 ## 功能
 
@@ -69,9 +69,9 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 - **鼠标抓取采样 = 显示帧率**：grab（鼠标锁定）时鼠标采样与 UI 帧率同步；非 grab 走原生约 500Hz 绝对坐标直通（跟手一些）。
 - **物理键盘 F 键**：F 行为可能会有一些问题，我们已经尽力优化 🤪。
 - **MC ≥ 26.2 的原生 Vulkan 后端**：KirinX90 的 Vulkan 驱动确实少报了几个 MC 需要的扩展；我们让它走自研 loader shim（`libmeowvulkan.so`），因此原生 Vulkan 后端可用（26.3 / 26.4 已在 2in1 与手机实测；26.4 Fabric 58 mod 约 32 分钟长跑）。
-- **Iris + MC 26.4 原生 Vulkan**：受本机 GPU 缺少 `vertexPipelineStoresAndAtomics` 限制；2in1 会回退 GL，手机在 26.4 没有可用的 GL 回退。
+- **Iris + MC 26.4 原生 Vulkan**：受本机 GPU 缺少 `vertexPipelineStoresAndAtomics` 限制；2in1 会回退 GL，手机在 MC ≥ 26.3 没有可用的 GL 回退。
 - **MC 26.4 验证范围**：Fabric Loader 0.20.1 与未加额外 mod 的 NeoForge 26.4.0.34-beta 已验证；原版 26.4 及 26.4 加 mod 的 NeoForge 尚未单独验证。26.4 的 OIT 已在 Fabric 上短测通过。
-- **Vulkan 后端仍标为实验档，MC ≥ 26.2 可选**：2026-12-16 起在 **MC ≥ 26.3（手机与 2in1 一致）** 上成为推荐（自动）默认档，GL 作为回退；GL4ES 仅供低版本 / 兼容，在 MC ≥ 26.3 的 SDL3 路径下不可用。
+- **Vulkan 后端仍标为实验档，MC ≥ 26.2 可选**：2026-12-16 起在 **MC ≥ 26.3（手机与 2in1 一致）** 上成为推荐（自动）默认档，2in1/tablet 可回退 GL；手机在 MC ≥ 26.3 没有可用的 GL 回退，原生 Vulkan 初始化失败时目前暂不回退。GL4ES 仅供低版本 / 兼容，在 MC ≥ 26.3 的 SDL3 路径下不可用。
 - **1.16.5 首屏无文字** 这个真的不知道为什么了，非常诡异。
 - 平台 `libGLv4` 为 **Mesa Zink**（GL-on-Vulkan），偶发 20–70ms 尖刺，非应用层可解。
 - 更老（1.4.x / 1.5.x）未验证，**不在**支持窗口。

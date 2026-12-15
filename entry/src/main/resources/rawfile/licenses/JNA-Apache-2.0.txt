@@ -3,6 +3,8 @@ SPDX-License-Identifier: Apache-2.0
 --------------------------------------------------------------------------------
 Upstream:       https://github.com/java-native-access/jna
 Copyright:      Copyright (c) 2007-2015 Timothy Wall, All Rights Reserved.
+                Copyright (c) 1998 Sun Microsystems, Inc. All Rights Reserved.
+                Copyright (c) 2007 Wayne Meissner, All Rights Reserved.
 Bundled:        Yes - libjnidispatch.so (libs/meowlwjgls/libs/arm64-v8a/)
 Our use:        Built from JNA 5.15.0 source for OHOS (native ABI 7.0.2).
                 The JNA jar itself is supplied by the game (MC 26.4 uses

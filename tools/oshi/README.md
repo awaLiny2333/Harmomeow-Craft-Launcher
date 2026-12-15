@@ -182,8 +182,7 @@ sh Harmomeow-Craft-Launcher/tools/oshi/rebuild_common_for_meowcraft.sh 7.7.2
 - 脚本会校验输出 class 含 `meow.cpu.chip`；本产物 2026-12-15：1,086,158 B，sha256
   `902abbf163b763c25828c4af4cec394cfa603d3ec8fd5c8e631f2b8b63ace342`，F3 实测 `CPU: 20x KirinX90`。
 
-**范围**：当前覆盖 26.4 Fabric 的 flat staging；原有 10 条 `oshi-core`/legacy 覆盖条目与 jar 一字未改。
-26.4 的 Forge/NeoForge `real-tree` 选件逻辑仍只识别单个 `oshi-core` 前缀，本轮的 common 覆盖件尚未接入那条路。
+**范围**：覆盖 26.4 Fabric 的 flat staging 与 Forge/NeoForge 的 `real-tree`（2026-12-16 接入：`oshiJarBaseName` 优先选 `oshi-common`，再用 staging 的已打补丁 jar 替换；用户 2026-12-16 实机验证未见异常，26.4 NeoForge latest.log 的 classpath 首项为 staging 的 `oshi-common-7.7.2.jar`）。原有 10 条 `oshi-core`/legacy 覆盖条目与 jar 一字未改。
 
 ## 3. 不是我们写的（来源与获取方式）
 

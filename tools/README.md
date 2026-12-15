@@ -90,11 +90,11 @@ tar（`OpenJDK8U-jdk_aarch64_linux_hotspot_8u504b01.tar.gz`，sha256 `57b7ed8af9
 外部 SDK/仓就位后（§1）：
 
 ```sh
-SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk}"   # native SDK = $SDK/native
+SDK="${OHOS_SDK_NATIVE:-$HOME/.harmonybrew/opt/ohos-sdk/native}"   # native SDK dir
 WS="$(pwd)"                                                 # workspace root (Meowcraft/)
 # A. LWJGL 单代 3.4.3（javac 那步由人跑；见 tools/lwjgl/README.md）
 sh tools/lwjgl/build_libffi.sh --src stuffs/research/libffi/libffi-3.8.0 \
-    --sdk-native $SDK/native --out stuffs/research/libffi/out-ohos            # ① libffi 3.8.0（3.4.x natives 用）
+    --sdk-native $SDK --out stuffs/research/libffi/out-ohos            # ① libffi 3.8.0（3.4.x natives 用）
 git -C ref/lwjgl3 worktree add --detach "$WS/ref/lwjgl3-3.4.3" 3.4.3          # ② 3.4.3 源码树（$WS = 工作区根；绝对路径见 §4）
 sh tools/lwjgl/build_lwjgl_jar.sh --version 3.4.3 --work "$WS/stuffs/research/lwjgl_build-3.4.3" \
     --overlay tools/lwjgl/deltas/overlay --overlay tools/lwjgl/deltas/overlay-3.4.3   # ③ 3.4.3 jar（人跑 javac）；≥3.4.x 自动补 sdl/vma/spvc/shaderc 模块（MC 26.3）
@@ -102,11 +102,11 @@ sh tools/lwjgl/rebuild_for_meowcraft.sh 3.4.3                                # �
 # （natives 由 install_natives.sh 统一命名 + 维护 libs/meowlwjgls/libs/natives.manifest；勿手工拷/改名）
 
 # A0. 单件重编 / 诊断脚本（可选；详见 §2 末「单件脚本」）。三者 base 脚本路径全参数化，下为本机（$WS = 工作区根）用法：
-sh tools/lwjgl/build_lwjgl_core_aligned_alloc_fix.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK/native" \
+sh tools/lwjgl/build_lwjgl_core_aligned_alloc_fix.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK" \
     --work "$WS/stuffs/research/lwjgl_f2_align" --libffi-a "$WS/stuffs/research/libffi/out-ohos/libffi.a"  # F2 对齐修复（默认只编；--install 才随包 + 更新 manifest）
-sh tools/lwjgl/build_lwjgl_vma.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK/native" \
+sh tools/lwjgl/build_lwjgl_vma.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK" \
     --work "$WS/stuffs/research/vulkan/vma_build"             # VMA release（应与随包 liblwjgl_vma.so 逐字节一致）
-#   sh tools/lwjgl/build_lwjgl_vma.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK/native" --diagnostic   # 诊断版（带 [vma] 串；勿随包）
+#   sh tools/lwjgl/build_lwjgl_vma.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK" --diagnostic   # 诊断版（带 [vma] 串；勿随包）
 
 python3 tools/lwjgl/pack_extras.py --base-tar entry/.../rawfile/meowcraft_extras.tar.gz \
     --drop-prefix launcher.jar --drop-prefix gson-for-launcher.jar --drop-prefix asm9 \
@@ -119,7 +119,7 @@ python3 tools/lwjgl/pack_extras.py --base-tar entry/.../rawfile/meowcraft_extras
 #   LWJGL2 native：**MC 1.6.x–1.12.2 由 tools/lwjgl2/ 的 liblwjgl.so 支持**（见 tools/lwjgl2/README.md）
 git -C ref/lwjgl apply tools/lwjgl2/patches/0001-generator-filer-bypass.patch   # ① 一次性本地补丁
 sh tools/lwjgl2/generate_sources.sh --src ref/lwjgl                              # ② 生成源码（人跑 javac）
-sh tools/lwjgl2/build_lwjgl2_meow.sh --src ref/lwjgl --sdk-native $SDK/native \
+sh tools/lwjgl2/build_lwjgl2_meow.sh --src ref/lwjgl --sdk-native $SDK \
     --out stuffs/research/lwjgl2/out --with-display                                         # ③ 编 liblwjgl.so（stage 2）
 sh tools/lwjgl/install_natives.sh --native liblwjgl.so=stuffs/research/lwjgl2/out/liblwjgl.so  # ④ 随包（tag common）
 #   gl4es：≤1.16 的 GL→GLES 翻译层（1.6.x–1.12.2 经 LWJGL2 extgl 取址；见 tools/gl4es/README.md）
@@ -207,8 +207,8 @@ python3 tools/jre8/pack_jre_data.py --home stuffs/research/jdk8/out/home \
 - **★ `git -C <repo> …` 里的路径基准是 `<repo>`，不是你的 cwd（2026-09-19 事故）**：`git -C ref/SDL worktree add --detach ref/SDL-3.4.14 …`
   会在 `ref/SDL/` **里面**建出 `ref/SDL/ref/SDL-3.4.14`（文档里多处曾这么写，已改）。⇒ **建/删 worktree 一律用绝对路径**（或相对该 repo 的 `../…`）；
   删错建的树也用绝对路径 + `worktree prune`，并顺手清掉留下的**空父目录**。自证：`git -C <repo> worktree list`。
-- **SDL3 当前件（2026-12-15）**：`libSDL3.so` 为修 26.3/26.4 SDL 启动尺寸与 resize EGL 表面的重编件（sha256 `9d6f5759…`，2,041,728 B；重复构建同哈希；用户 26.4/26.3 实机验收通过）。详见 [`tools/sdl/README.md`](sdl/README.md) §4c 与 [`notes/00-current/现状基线.md`](../../notes/00-current/现状基线.md) §5 第 31 条；下面 `native 可复现` 里的 `5fe4d5d4…` 三连验证属 2026-09-23 历史件。
-- **native 可复现**：同 tag + 同 SDK + **同 `--src`/`--out` 绝对路径** → 逐字节一致（链接器把输出路径写进 `.dynstr`；换路径同功能、哈希不同）。本工具链的新原生已 **3× 干净重建 `cmp` 一致**（对照 2026-09-11 盘上随包件）：`libSDL3.so`(`5fe4d5d4…`（历史件）；2026-09-21 已并入 Vulkan、失焦暂停、剪贴板写与打开网址，各阶段**从零 3 轮 15 次**逐字节重验；2026-09-23 **输入收尾（最小必需集）轮**：游戏发起的指针移动/归中一律无条件 no-op（`OHOS_WarpMouse`、桥 `meowGrabReset`、`glfwSetCursorPos` 都不写光标槽/不发 motion），出 grab（1→0）边沿强制一次绝对上报（服务「返回游戏」按钮高亮）；同时移除本轮试错/诊断改动（含其共享状态字段，状态块布局回归 HEAD），仅保留一条低频 `WARP ignored` 证明 no-op 生效；1× 重建即 `5f8b551f…`。**2026-09-23 复核修复轮**：出 grab 上报在无事件窗（`win==NULL`）时不再推进 `cLast`（改为可重试，不再退化为 HEAD hover）；`WARP ignored` 加「与 target 无关的硬 1 秒门」（同 1 秒至多一条）；1× 重建即 `5fe4d5d4…`；**2026-09-23 定稿轮：同 tag/SDK/路径 3× 干净重建 `cmp` 逐字节一致（并与随包件一致）**；权威清单见 [`notes/30-supply-chain/assets-digests.txt`](../../notes/30-supply-chain/assets-digests.txt))、`libshaderc.so`(`38f301ba…`〔2026-12-15 为 26.4 SPV 校验重编；3× 干净重建一致〕)、`libspirv-cross.so`(`93ad9907…`)、`liblwjgl.so`(`df886466…`〔2026-09-11 件〕；**当前随包件 = `b6f9106c…`**〔`nCreate` 契约修正后重编，323,368 B；见 `tools/lwjgl2/README.md` §8〕)；其中 `spirv-cross` 需 `SOURCE_DATE_EPOCH`（`tools/shaderc/build_shaderc_meow.sh` 已内置，取 pinned 提交时间）。`libgl4es.so`(`f96d54a5…`；r16，`SONAME=libGL.so.1`) 同路径下**可复现**（见 `tools/gl4es/README.md`；2026-09-27 r16 **2× 干净重建 `cmp` 一致且与随包件一致**）——⚠️ **此结论仅对 r16 成立**：随包件此后已连续换件 —— **雾兜底版** `5c01567d…`（1,259,800 B，tag `2026-09-29-fogfix-reentrant`；取代 `87fc358b…`〔1,260,408 B，tag `2026-09-29-cleanup`〕）⇒ 再换成**每 EGL 上下文隔离版**（tls `f5c2d61f…` → tls2 `ea15f779…`，1,292,568 B，tag `2026-09-29-ctxiso-tls2`）⇒ **r16 = 历史基准；当前随包件 = `ea15f779…`**（该件已同 SDK + 同路径 3× 干净重建 `cmp` 一致）。**VMA / F2 单件**：`liblwjgl_vma.so` release(`479a619f…`，默认 `WORK=stuffs/research/vulkan/vma_build`) 与随包件 `cmp` 一致、`liblwjgl_343.so` F2(`2a6fcf99…`，`libs/meowlwjgls/libs/arm64-v8a/`) —— 见 §2「单件脚本」；VMA 诊断版(`64cba35f…`)仅存在于 `stuffs/`、**不随包**。`tools/jna/rebuild_for_meowcraft.sh` 的 `libjnidispatch.so` 配方 **2× 干净重建一致**（`b8f4c4e8…`，145,024 B；JNA 5.15.0 / ABI 7.0.2），**当前随包件已切换为该产物（2026-12-15，已重做 HSP；26.4 待复验）**；旧 PoC（`7f7ce2ea…`，170,264 B）只用于 26.4 首次验证（见 `tools/jna/README.md`）。
+- **SDL3 当前件（2026-12-16）**：`libSDL3.so` 为 26.3/26.4 SDL 启动尺寸、resize EGL 表面与 EGL 重建失败回滚/重试的重编件（另含窗口无 surface 时 context 创建失败的防护；sha256 `0a06065a…`，2,045,824 B；完整 CMake/Ninja 构建通过；用户 2026-12-16 实机目视未见异常，未导出 hilog）。详见 [`tools/sdl/README.md`](sdl/README.md) §4d 与 [`notes/00-current/现状基线.md`](../../notes/00-current/现状基线.md) §5 第 31 条；下面 `native 可复现` 里的 `5fe4d5d4…` 三连验证属 2026-09-23 历史件，2026-12-15 的 `9d6f5759…` 为上一件。
+- **native 可复现**：同 tag + 同 SDK + **同 `--src`/`--out` 绝对路径** → 逐字节一致（链接器把输出路径写进 `.dynstr`；换路径同功能、哈希不同）。本工具链的新原生已 **3× 干净重建 `cmp` 一致**（对照 2026-09-11 盘上随包件）：`libSDL3.so`(`5fe4d5d4…`（历史件）；2026-09-21 已并入 Vulkan、失焦暂停、剪贴板写与打开网址，各阶段**从零 3 轮 15 次**逐字节重验；2026-09-23 **输入收尾（最小必需集）轮**：游戏发起的指针移动/归中一律无条件 no-op（`OHOS_WarpMouse`、桥 `meowGrabReset`、`glfwSetCursorPos` 都不写光标槽/不发 motion），出 grab（1→0）边沿强制一次绝对上报（服务「返回游戏」按钮高亮）；同时移除本轮试错/诊断改动（含其共享状态字段，状态块布局回归 HEAD），仅保留一条低频 `WARP ignored` 证明 no-op 生效；1× 重建即 `5f8b551f…`。**2026-09-23 复核修复轮**：出 grab 上报在无事件窗（`win==NULL`）时不再推进 `cLast`（改为可重试，不再退化为 HEAD hover）；`WARP ignored` 加「与 target 无关的硬 1 秒门」（同 1 秒至多一条）；1× 重建即 `5fe4d5d4…`；**2026-09-23 定稿轮：同 tag/SDK/路径 3× 干净重建 `cmp` 逐字节一致（并与随包件一致）**；权威清单见 [`notes/30-supply-chain/assets-digests.txt`](../../notes/30-supply-chain/assets-digests.txt))、`libshaderc.so`(`38f301ba…`〔2026-12-15 为 26.4 SPV 校验重编；3× 干净重建一致〕)、`libspirv-cross.so`(`93ad9907…`)、`liblwjgl.so`(`df886466…`〔2026-09-11 件〕；**当前随包件 = `b6f9106c…`**〔`nCreate` 契约修正后重编，323,368 B；见 `tools/lwjgl2/README.md` §8〕)；其中 `spirv-cross` 需 `SOURCE_DATE_EPOCH`（`tools/shaderc/build_shaderc_meow.sh` 已内置，取 pinned 提交时间）。`libgl4es.so`(`f96d54a5…`；r16，`SONAME=libGL.so.1`) 同路径下**可复现**（见 `tools/gl4es/README.md`；2026-09-27 r16 **2× 干净重建 `cmp` 一致且与随包件一致**）——⚠️ **此结论仅对 r16 成立**：随包件此后已连续换件 —— **雾兜底版** `5c01567d…`（1,259,800 B，tag `2026-09-29-fogfix-reentrant`；取代 `87fc358b…`〔1,260,408 B，tag `2026-09-29-cleanup`〕）⇒ 再换成**每 EGL 上下文隔离版**（tls `f5c2d61f…` → tls2 `ea15f779…`，1,292,568 B，tag `2026-09-29-ctxiso-tls2`）⇒ **r16 = 历史基准；当前随包件 = `ea15f779…`**（该件已同 SDK + 同路径 3× 干净重建 `cmp` 一致）。**VMA / F2 单件**：`liblwjgl_vma.so` release(`479a619f…`，默认 `WORK=stuffs/research/vulkan/vma_build`) 与随包件 `cmp` 一致、`liblwjgl_343.so` F2(`2a6fcf99…`，`libs/meowlwjgls/libs/arm64-v8a/`) —— 见 §2「单件脚本」；VMA 诊断版(`64cba35f…`)仅存在于 `stuffs/`、**不随包**。`tools/jna/rebuild_for_meowcraft.sh` 的 `libjnidispatch.so` 配方 **2× 干净重建一致**（`b8f4c4e8…`，145,024 B；JNA 5.15.0 / ABI 7.0.2），**当前随包件已切换为该产物（2026-12-15，已重做 HSP；26.4 于 2026-12-16 在 2in1 与手机复验通过）**；旧 PoC（`7f7ce2ea…`，170,264 B）只用于 26.4 首次验证（见 `tools/jna/README.md`）。
 - **构建期断言（缺件在发包时拦下，运行期不加防护）**：`pack_extras.py --require <member>`（断言 tar 成员齐，如 `lwjgl-3.4.3.jar`）；
   `install_natives.sh --verify`（断言 `natives.manifest` 每项在盘且 sha 匹配）。缺件属"我们发包可掌控"→ 只在构建期拦，不在运行时查（省开销）。
 - **javac**：任何 `.jar` 步骤沙箱内不可跑，须人在有 JDK 的 shell 执行。
@@ -231,7 +231,7 @@ python3 tools/jre8/pack_jre_data.py --home stuffs/research/jdk8/out/home \
 | 路径 | 是什么 | 重建方式 |
 |---|---|---|
 | `stuffs/research/**` | 构建/调研临时产物（`lwjgl_build*` / `lwjgl_natives*` / `libffi` / `openal` / `gl4es` / `jdk25` / `jdk26` …） | 按 §3 顺序重跑对应脚本（各 README 有配方） |
-| `stuffs/research/lwjgl2/out/` | LWJGL2 native 构建/复现产物（`build/`、`liblwjgl.so`） | `sh tools/lwjgl2/build_lwjgl2_meow.sh --src ref/lwjgl --sdk-native $SDK/native --out stuffs/research/lwjgl2/out --with-display` |
+| `stuffs/research/lwjgl2/out/` | LWJGL2 native 构建/复现产物（`build/`、`liblwjgl.so`） | `sh tools/lwjgl2/build_lwjgl2_meow.sh --src ref/lwjgl --sdk-native $SDK --out stuffs/research/lwjgl2/out --with-display` |
 | `ref/lwjgl/{bin-meow,src/hdrs-meow,src/generated,src/native/generated}` | LWJGL2 生成物（补丁加入 `.gitignore`，可删可重建） | `sh tools/lwjgl2/generate_sources.sh --src ref/lwjgl`（需先 `git apply` 补丁） |
 | `ref/openal-soft.build/` | OpenAL worktree（tag 1.24.3，已打补丁）+ build 目录 | `sh tools/openal/rebuild_for_meowcraft.sh 1.24.3`（自动建 worktree + 补丁 + 编译） |
 | `ref/lwjgl3-3.4.3/` | LWJGL 3.4.3 tag 的 git worktree（纯 tag，无独特改动） | `git -C ref/lwjgl3 worktree add --detach "$WS/ref/lwjgl3-3.4.3" 3.4.3` |

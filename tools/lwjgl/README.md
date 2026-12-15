@@ -202,11 +202,11 @@ ever added, carry the still-needed ones into its overlay.
 > `${TMPDIR:-/tmp}/…`; we pin them into the workspace so the digests below resolve.
 
 ```sh
-WS=<workspace>; SDK=<OHOS SDK root>      # e.g. SDK=$OHOS_SDK_NATIVE
+WS=<workspace>; SDK=<OHOS SDK native dir>      # e.g. SDK=$OHOS_SDK_NATIVE
 
 # --- 3.4.3 (the ONLY modern generation: serves MC 1.13–1.21.x AND >= 1.22) ---
 sh tools/lwjgl/build_libffi.sh --src "$WS/stuffs/research/libffi/libffi-3.8.0" \
-    --sdk-native "$SDK/native" --out "$WS/stuffs/research/libffi/out-ohos"
+    --sdk-native "$SDK" --out "$WS/stuffs/research/libffi/out-ohos"
 sh tools/lwjgl/build_lwjgl_jar.sh --version 3.4.3 \
     --work "$WS/stuffs/research/lwjgl_build-3.4.3" \
     --overlay tools/lwjgl/deltas/overlay --overlay tools/lwjgl/deltas/overlay-3.4.3
@@ -214,11 +214,11 @@ sh tools/lwjgl/build_lwjgl_jar.sh --version 3.4.3 \
 sh tools/lwjgl/rebuild_for_meowcraft.sh 3.4.3        # build + install -> liblwjgl_343{,_opengl,_stb}.so (+ manifest)
 
 # single-artifact re-builds / diagnostics (see tools/README.md §2 "单件脚本"; all paths are params):
-sh tools/lwjgl/build_lwjgl_vma.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK/native" \
+sh tools/lwjgl/build_lwjgl_vma.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK" \
     --work "$WS/stuffs/research/vulkan/vma_build"       # release (== shipped, byte-identical at this --work)
-sh tools/lwjgl/build_lwjgl_vma.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK/native" \
+sh tools/lwjgl/build_lwjgl_vma.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK" \
     --work "$WS/stuffs/research/vulkan/vma_build_patched" --diagnostic   # [vma] diag -- NEVER ship
-sh tools/lwjgl/build_lwjgl_core_aligned_alloc_fix.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK/native" \
+sh tools/lwjgl/build_lwjgl_core_aligned_alloc_fix.sh --src "$WS/ref/lwjgl3" --sdk-native "$SDK" \
     --work "$WS/stuffs/research/lwjgl_f2_align" --libffi-a "$WS/stuffs/research/libffi/out-ohos/libffi.a"
 ```
 

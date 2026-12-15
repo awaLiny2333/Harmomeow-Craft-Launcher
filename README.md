@@ -32,7 +32,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 | 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es (GLES) | ✅ |
 | 1.17 – 1.21.x | LWJGL 3.4.3 + system desktop GL (Zink) | ✅ |
 | ≥ 1.22 (26.x) | LWJGL 3.4.3 (Vulkan selectable from 26.2, default on ≥ 26.3) | ✅ |
-| ≥ 26.3 | self-built SDL3 + `ohos` driver (Vulkan default, GL fallback) | ✅ |
+| ≥ 26.3 | self-built SDL3 + `ohos` driver (Vulkan default; GL fallback on 2-in-1/tablet) | ✅ |
 
 ## Features
 
@@ -69,9 +69,9 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 - **Mouse grab sampling = display frame rate**: while grabbing (cursor locked) the mouse sampling is tied to the UI frame rate; when not grabbing, native ~500 Hz absolute coordinates pass through (a bit more responsive).
 - **Physical F-keys**: the F row may behave oddly; we've done our best 🤪.
 - **Native Vulkan backend on MC ≥ 26.2**: the stock KirinX90 Vulkan driver under-reports several extensions MC requires; we route it through our own loader shim (`libmeowvulkan.so`), so the native Vulkan backend is usable (verified on 26.3 and 26.4, on both 2-in-1 and phone; 26.4 Fabric was tested with 58 mods for ~32 minutes).
-- **Iris + MC 26.4 native Vulkan**: blocked by this GPU's missing `vertexPipelineStoresAndAtomics`; the 2-in-1 falls back to GL, while phones have no usable GL fallback for 26.4.
+- **Iris + MC 26.4 native Vulkan**: blocked by this GPU's missing `vertexPipelineStoresAndAtomics`; the 2-in-1 falls back to GL, while phones have no usable GL fallback on MC ≥ 26.3.
 - **MC 26.4 verification scope**: Fabric Loader 0.20.1 and NeoForge 26.4.0.34-beta without extra mods are verified; vanilla 26.4 and NeoForge 26.4 with extra mods are not yet separately verified. 26.4 OIT was verified in a short Fabric run.
-- **The Vulkan backend is still marked experimental and is selectable on MC ≥ 26.2**: since 2026-12-16 it is the default auto choice on **MC ≥ 26.3 (phone and 2-in-1)**, with GL as fallback; GL4ES is for low versions / compatibility only and is not usable on MC ≥ 26.3 (SDL3).
+- **The Vulkan backend is still marked experimental and is selectable on MC ≥ 26.2**: since 2026-12-16 it is the default auto choice on **MC ≥ 26.3 (phone and 2-in-1)**, with GL fallback on 2-in-1/tablet; phones have no usable GL fallback on MC ≥ 26.3, so a native-Vulkan initialization failure leaves no fallback for now. GL4ES is for low versions / compatibility only and is not usable on MC ≥ 26.3 (SDL3).
 - **1.16.5 first screen has no text** — honestly no idea why, very bizarre.
 - The platform `libGLv4` is **Mesa Zink** (GL-on-Vulkan); occasional 20–70 ms spikes, not solvable at the app layer.
 - Older versions (1.4.x / 1.5.x) are unverified and **outside** the support window.

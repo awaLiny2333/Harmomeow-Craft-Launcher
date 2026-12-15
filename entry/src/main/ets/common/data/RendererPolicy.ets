@@ -70,7 +70,7 @@ export class RendererChoice {
  * 只在传给 MC 的游戏参数 `--graphicsBackend` 上把关：MC 默认 **GL 优先**，不显式要求就永远不会去试 Vulkan
  * （见 notes/20-design/render/Vulkan后端-绕过可行性-调研与方案.md §5.5）；而更老的版本不认这个参数，
  * 传了会让 MC 的参数解析失败，所以必须按版本放行。传了也有安全垫：VULKAN 模式的候选是
- * {VulkanBackend, GlBackend}，初始化失败会回退 GL。
+ * {VulkanBackend, GlBackend}，初始化失败会尝试回退 GL（手机 ≥26.3 该回退不可用）。
  */
 export function supportsVulkanBackend(mcVersion: string): boolean {
   const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
@@ -114,7 +114,7 @@ function resolveRendererBackend(mcVersion: string, backend: string): string {
  * 2. MC 版本 ≥26.2（`supportsVulkanBackend`）—— 更老的版本不认 `--graphicsBackend`，
  *    传了会让 MC 的参数解析失败。
  *
- * ⚠️ 即便返回 true，Vulkan 初始化失败时 MC 仍会回退 GL，GL 侧走 `RendererChoice.env`
+ * ⚠️ 即便返回 true，Vulkan 初始化失败时 MC 仍会尝试回退 GL（手机 ≥26.3 无可用回退），GL 侧走 `RendererChoice.env`
  * （openglv4 / gl4es）—— 那是回退路径，不是"主选后端"。
  */
 export function vulkanBackendRequested(mcVersion: string, backend: string): boolean {

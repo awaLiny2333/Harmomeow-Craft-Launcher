@@ -23,6 +23,27 @@ const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'GameWindow';
 
 /**
+ * 规范化游戏侧给出的绝对路径，并拒绝任何 `..` 段。
+ * 路径来自 SDL_OpenURL / 游戏或 mod，不能仅用字符串前缀判断 containment ——
+ * `%2e%2e` 解码后会成为 `..`，`root/../outside` 会通过朴素前缀检查。
+ * 同时折叠空段与 `.`，返回以 `/` 开头的规范形式；可疑路径返回空串。
+ */
+function canonicalFilePath(path: string): string {
+  const parts = path.split('/');
+  const kept: string[] = [];
+  for (const part of parts) {
+    if (part.length === 0 || part === '.') {
+      continue;
+    }
+    if (part === '..') {
+      return '';
+    }
+    kept.push(part);
+  }
+  return '/' + kept.join('/');
+}
+
+/**
  * 游戏独立窗口页（GameAbility 加载）——薄壳。
  *
  * 职责：承载 XComponent 画面 + 隐形 IME 客户端 + 采样率 overlay，并把事件转发给
@@ -357,11 +378,11 @@ struct GameWindow {
   /**
    * 把游戏通过 `SDL_OpenURL` 交来的标准 `file:///storage/Users/...` 目录 URL
    * 转成**用户文件 URI + 相对子路径**（`file://docs/...`），供系统文件管理器打开。
-   * 物理路径由游戏侧 `File.toURI()` 生成，不是 Picker 的用户 URI；直接丢给
+   * 物理路径由游戏侧 `Path.toUri()` 生成，不是 Picker 的用户 URI；直接丢给
    * `startAbility(viewData)` 会被系统按普通文件/目录处理，弹出 AppSelector。
    *
-   * 仅处理位于当前游戏根内且确认是**目录**的 URL；其余原样走普通 URL 分支。
-   * 目标 URI 从游戏根的已授权 URI 派生（不手拼 `file://docs` 前缀）。
+   * 仅处理位于当前游戏根内、路径不含 `..` / 中间符号链接且确认是**目录**的 URL；
+   * 其余原样走普通 URL 分支。目标 URI 从游戏根的已授权 URI 派生（不手拼 `file://docs` 前缀）。
    */
   private fileManagerUriForGameFileUrl(url: string): string {
     if (this.gameRootPath.length === 0 || this.gameRootUri.length === 0 ||
@@ -375,10 +396,30 @@ struct GameWindow {
       return '';
     }
     const normalized = (p: string): string => (p.length > 1 && p.endsWith('/')) ? p.slice(0, -1) : p;
-    const root = normalized(this.gameRootPath);
-    const targetPath = normalized(target);
-    if (targetPath !== root && !targetPath.startsWith(root + '/')) {
+    const root = canonicalFilePath(this.gameRootPath);
+    const targetPath = canonicalFilePath(target);
+    if (root.length === 0 || targetPath.length === 0) {
       return '';
+    }
+    if (targetPath !== root && !(root === '/' ? targetPath.startsWith('/') : targetPath.startsWith(root + '/'))) {
+      return '';
+    }
+    const relative = targetPath === root ? '' : (root === '/' ? targetPath.substring(1) :
+      targetPath.substring(root.length + 1));
+    // 只允许游戏根下的非符号链接路径；中间目录是 symlink 时 stat 会跟出根目录，故逐段 lstat。
+    let current = root === '/' ? '' : root;
+    for (const part of relative.split('/')) {
+      if (part.length === 0) {
+        continue;
+      }
+      current = `${current}/${part}`;
+      try {
+        if (fileIo.lstatSync(current).isSymbolicLink()) {
+          return '';
+        }
+      } catch {
+        return '';
+      }
     }
     try {
       if (!fileIo.statSync(targetPath).isDirectory()) {
@@ -387,7 +428,6 @@ struct GameWindow {
     } catch {
       return '';
     }
-    const relative = targetPath === root ? '' : targetPath.substring(root.length + 1);
     const rootUri = normalized(this.gameRootUri);
     if (relative.length === 0) {
       return rootUri;

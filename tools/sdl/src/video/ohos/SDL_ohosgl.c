@@ -43,6 +43,7 @@
  */
 
 static void *ohos_gl_handle = NULL;
+static Uint64 ohos_last_rebuild_fail_log_ms = 0;
 
 bool OHOS_GL_LoadLibrary(SDL_VideoDevice *_this, const char *path)
 {
@@ -75,6 +76,7 @@ SDL_FunctionPointer OHOS_GL_GetProcAddress(SDL_VideoDevice *_this, const char *p
 
 void OHOS_GL_UnloadLibrary(SDL_VideoDevice *_this)
 {
+    OHOS_CancelEGLContextRestore(NULL, NULL);
     OHOS_DestroySharedEGLSurface(_this);
     if (ohos_gl_handle) {
         dlclose(ohos_gl_handle);
@@ -86,21 +88,43 @@ void OHOS_GL_UnloadLibrary(SDL_VideoDevice *_this)
 SDL_GLContext OHOS_GL_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
 {
     EGLSurface surface = EGL_NO_SURFACE;
+    SDL_GLContext context;
 
     if (window) {
         surface = OHOS_EnsureEGLSurface(_this, window);
+        if (surface == EGL_NO_SURFACE) {
+            SDL_SetError("ohos: no EGL surface for window at context creation");
+            return NULL;
+        }
     }
-    return SDL_EGL_CreateContext(_this, surface);
+    context = SDL_EGL_CreateContext(_this, surface);
+    if (context != NULL) {
+        /* A new context supersedes any deferred restore of an older context. */
+        OHOS_CancelEGLContextRestore(NULL, NULL);
+    }
+    return context;
 }
 
 bool OHOS_GL_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context)
 {
     EGLSurface surface = EGL_NO_SURFACE;
+    bool result;
 
     if (window) {
         surface = OHOS_EnsureEGLSurface(_this, window);
+        if (surface == EGL_NO_SURFACE) {
+            /* Report failure instead of falling through to a surfaceless current
+             * context: SDL_GL_MakeCurrent must not claim success when a window
+             * surface is required and absent, or TLS would hide a detached state. */
+            return SDL_SetError("ohos: no EGL surface for window");
+        }
     }
-    return SDL_EGL_MakeCurrent(_this, surface, context);
+    result = SDL_EGL_MakeCurrent(_this, surface, context);
+    if (result) {
+        /* A valid current state supersedes any deferred failure-path restore. */
+        OHOS_CancelEGLContextRestore(NULL, NULL);
+    }
+    return result;
 }
 
 /*
@@ -142,9 +166,20 @@ static void OHOS_GL_RebuildSurfaceIfNeeded(SDL_VideoDevice *_this, SDL_Window *w
     }
     OHOS_GL_DrainThreadedContext();
     if (SDL_EGL_GetSwapInterval(_this, &interval)) {
-        if (!OHOS_RebuildSharedEGLSurface(_this, window, context, interval)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
-                        "ohos: shared EGL surface rebuild failed; will retry");
+        if (OHOS_RebuildSharedEGLSurface(_this, window, context, interval)) {
+            ohos_last_rebuild_fail_log_ms = 0;
+        } else {
+            Uint64 now = SDL_GetTicks();
+
+            /* The rebuild layer already logs details; this is a rate-limited
+             * summary so a persistent failure retried every frame cannot flood
+             * the log. */
+            if (ohos_last_rebuild_fail_log_ms == 0 ||
+                (now - ohos_last_rebuild_fail_log_ms) >= 1000) {
+                ohos_last_rebuild_fail_log_ms = now;
+                SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                            "ohos: shared EGL surface rebuild failed; will retry");
+            }
         }
     }
 }
@@ -162,6 +197,11 @@ bool OHOS_GL_SetSwapInterval(SDL_VideoDevice *_this, int interval)
      */
     if (window) {
         OHOS_GL_RebuildSurfaceIfNeeded(_this, window);
+    }
+    if (!SDL_GL_GetCurrentContext()) {
+        /* A failed rebuild releases the context. Do not call eglSwapInterval
+         * without one; the event pump retries the restore on the next frame. */
+        return SDL_SetError("ohos: GL context is not current after surface rebuild");
     }
     return SDL_EGL_SetSwapInterval(_this, interval);
 }
@@ -187,12 +227,17 @@ bool OHOS_GL_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
          * current frame was presented from the old buffer; rebuild here so the
          * next frame is correct. MC hits the pre-render hook above. */
         OHOS_GL_RebuildSurfaceIfNeeded(_this, window);
+    } else if (OHOS_SharedEGLSurfaceNeedsResize(window)) {
+        /* Present failed while a resize is pending (e.g. after a rebuild
+         * rollback): retry the rebuild now so the next frame can recover. */
+        OHOS_GL_RebuildSurfaceIfNeeded(_this, window);
     }
     return swapped;
 }
 
 bool OHOS_GL_DestroyContext(SDL_VideoDevice *_this, SDL_GLContext context)
 {
+    OHOS_CancelEGLContextRestore(NULL, context);
     return SDL_EGL_DestroyContext(_this, context);
 }
 

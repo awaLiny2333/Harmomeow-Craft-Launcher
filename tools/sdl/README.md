@@ -206,10 +206,11 @@ git -C ref/SDL-3.4.14 checkout -- .     # worktree back to pristine release-3.4.
 
 ## 4. Verified builds
 
-> **Current artifact (2026-12-15):** sha256 `9d6f5759f55d5a2291e9e3b8c28d76323a2632589907c6dd2ee1fd46a39ac72d`, 2,041,728 B,
-> with the per-window startup RESIZED announcement and the shared-EGL-surface resize rebuild
-> (see §4c). Installed into both JRE HSPs and user-verified on 26.4 Fabric and 26.3 Fabric.
-> The 2026-09-23 table below is the **previous** artifact's record and is kept as history.
+> **Current artifact (2026-12-16):** sha256 `0a06065a5afb7ee82be3c4917b0fe1d58ef69176d836a23d56a828a903642dfa`, 2,045,824 B,
+> with the 2026-12-15 per-window startup RESIZED announcement / shared-EGL-surface resize
+> rebuild plus the 2026-12-16 EGL rebuild failure-recovery path (see §4d). Installed into both
+> JRE HSPs; user reports no visible issue after this artifact (2026-12-16, no hilog exported; failure injection not run).
+> §4c and the 2026-09-23 table are kept as the previous artifacts' records and history.
 
 **Previous artifact — 2026-09-23 (3× clean rebuild, historical)**
 
@@ -255,7 +256,7 @@ the shipped `5fe4d5d4…` with the full 3×/`cmp` procedure above.
 Contract checked on the artifact: 1270 `SDL_*` dynamic symbols, `DT_NEEDED` = `libnative_window.so libc.so`
 only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
 
-## 4c. Current artifact (2026-12-15) — startup window-size / EGL resize fix
+## 4c. Previous artifact (2026-12-15) — startup window-size / EGL resize fix
 
 - **Changes.** `SDL_ohoswindow.c/.h`: force one real-size `SDL_EVENT_WINDOW_RESIZED` per SDL
   window on its first pump (`initial_resize_announced`); track the shared EGL surface's
@@ -278,6 +279,33 @@ only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
   regression. Mechanism/root-cause archive:
   `notes/20-design/render/SDL3桥接-设计.md` §7.4 and `notes/00-current/现状基线.md` §5 item 31.
 
+## 4d. Current artifact (2026-12-16) — EGL rebuild failure recovery
+
+- **Changes.** `OHOS_RebuildSharedEGLSurface` now releases/restores through `SDL_GL_MakeCurrent`
+  so SDL TLS follows the actual EGL current state. If new-surface creation or context restore
+  fails, it recreates the previous-size surface and re-binds the context, leaving the resize
+  pending for retry; if rollback also fails, the pump (`OHOS_SyncSurfaceSize`) retries
+  `SDL_GL_MakeCurrent` on the same thread as GL. `OHOS_GL_MakeCurrent` no longer claims success
+  for a windowed context with no window surface; `OHOS_GL_CreateContext` now fails cleanly if a
+  window surface cannot be created (no TLS claiming a current context); `OHOS_GL_SetSwapInterval` refuses to call
+  `eglSwapInterval` when no context is current; `OHOS_GL_SwapWindow` retries a pending resize
+  after a failed present. Failure logs are rate-limited to once per second.
+- **Build/static check.** Clean CMake/Ninja build; 1270 `SDL_*` exports; `DT_NEEDED` unchanged
+  (`libnative_window.so`, `libc.so`); the changed C files compile cleanly in the full build.
+  Build log: `stuffs/research/sdl/build-ohos.log`.
+- **Artifact.** `stuffs/research/sdl/out/libSDL3.so`, sha256
+  `0a06065a5afb7ee82be3c4917b0fe1d58ef69176d836a23d56a828a903642dfa`, 2,045,824 B; installed as
+  `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so`; both JRE HSPs carry stripped copies `755481b7…`
+  / 2,037,352 B. The three packages were installed on the 2-in-1 on 2026-12-16.
+- **Device verification.** User reports no visible issue after this replacement (2026-12-16,
+  no hilog exported; failure-path injection not run). Success still logs
+  `ohos: shared EGL surface rebuilt old -> new`. 26.4 NeoForge and 1.20.6 Fabric runs on the
+  new packages exited normally in their latest.log.
+- **Known residual (not fixed, C21).** On the 26.3 explicit-GL path, SDL's glthread drain may
+  fail to resolve `glFinish` because the GL guard exports only `glXGetProcAddress*` and SDL has
+  no `RTLD_DEFAULT` fallback; default Vulkan and 26.4 GL are unaffected. See notes
+  `已知限制与待解.md` §C21; user decided not to fix for now.
+
 ## 5. Install into the app
 ```sh
 sh Harmomeow-Craft-Launcher/tools/lwjgl/install_natives.sh --sdl stuffs/research/sdl/out/libSDL3.so
@@ -286,9 +314,9 @@ sh Harmomeow-Craft-Launcher/tools/lwjgl/install_natives.sh --sdl stuffs/research
 Then clean the module build and redeploy (`hvigor` does not track `libs/` add/remove):
 
 ```sh
-rm -rf libs/{meowlwjgls,meowjre,meowcraftlib}/build entry/build
-devecocli build --modules entry meowjre
-devecocli run --module entry meowjre --device <serial>
+rm -rf libs/{meowlwjgls,meowjre,meowjrelegacy,meowcraftlib}/build entry/build
+devecocli build --modules entry meowjre meowjrelegacy
+# 部署顺序见 notes/00-current/工程与规范.md §3.1：先装两个 HSP，再装 entry HAP
 ```
 
 ## 6. Limitations / not provided

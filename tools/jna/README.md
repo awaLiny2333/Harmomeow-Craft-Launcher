@@ -17,7 +17,7 @@
 
 JNA 5.19.1 的 native 机制期望 ABI 7.0.4；JNA 的兼容判定只要求 major 相同且 native minor
 不小于期望 minor（7.0.2 满足 7.0），所以 MC 26.4 的 5.19.1 jar 能接受这份 5.15.0 native。
-JNA 6.x（MC ≤1.20.4 的路径）要求 ABI 6.x，会拒绝它；那些版本的 JNA 走非必须路径
+JNA 4.4–5.13（native ABI 6.x；MC 1.16.x–1.20.2 的路径）会拒绝它；那些版本的 JNA 走非必须路径
 （oshi 有合成拓扑，朗读器仍缺 `libflite`）。
 
 ## 2. 文件

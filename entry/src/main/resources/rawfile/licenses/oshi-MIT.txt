@@ -1,10 +1,10 @@
-适用组件: OSHI (oshi-core; patched as oshi-core-*-meow.jar)
+适用组件: OSHI (oshi-core / oshi-common; patched as oshi-core-*-meow.jar or oshi-common-*-meow.jar)
 SPDX-License-Identifier: MIT
 --------------------------------------------------------------------------------
 Upstream:       https://github.com/oshi/oshi
 Copyright:      Copyright (c) 2010-2023 The OSHI Project Contributors
-Bundled:        Yes - entry/src/main/resources/rawfile/oshi-overrides/oshi-core-*-meow.jar
-                (10 patched jars, one per Minecraft-required oshi version).
+Bundled:        Yes - entry/src/main/resources/rawfile/oshi-overrides/
+                (11 patched jars: 9 modern oshi-core-* + oshi-common-7.7.2 + legacy oshi-core-1.1).
 Our use:        Modified. CPU-topology synthesis patch (works around an unreadable
                 /proc/cpuinfo in the sandbox); repackaged deterministically.
 Redistribution: Retain the copyright notice and permission notice in all copies or
