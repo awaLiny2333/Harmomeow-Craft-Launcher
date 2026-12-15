@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Survey which oshi-core version each Minecraft release requires (via BMCLAPI).
+"""Survey which OSHI version each Minecraft release requires (via BMCLAPI).
 
 Usage:  python3 survey_oshi.py [min-version]        # default: 1.17
 
-Output: one line per distinct oshi-core version, listing the MC releases that use it.
-
-Why: MC bundles oshi-core, and each oshi version needs its own patched jar (see
-build_oshi_meow.sh). This maps MC version -> oshi version so we know exactly which
-jars to build. 1.16.5 and older do not depend on oshi.
+Output: one line per distinct OSHI version, listing the MC releases that use it.
+For MC 26.4+ the key has a `-ffm` suffix: those releases use the split
+`oshi-common` + `oshi-core-ffm` jars (see build_oshi_common_meow.sh), not the
+old single oshi-core jar. 1.16.5 and older do not depend on OSHI.
 
 Note: uses `curl` (system CA) rather than urllib, because python's SSL stack fails
 behind the local proxy on this machine.
@@ -42,9 +41,20 @@ def main():
         try:
             data = json.loads(get(BASE + '/version/' + v + '/json'))
             oshi = None
+            common = None
+            ffm = None
             for lib in data.get('libraries', []):
-                if lib.get('name', '').startswith('com.github.oshi:oshi-core:'):
-                    oshi = lib['name'].split(':')[-1]
+                name = lib.get('name', '')
+                if name.startswith('com.github.oshi:oshi-core:'):
+                    oshi = name.split(':')[-1]
+                elif name.startswith('com.github.oshi:oshi-common:'):
+                    common = name.split(':')[-1]
+                elif name.startswith('com.github.oshi:oshi-core-ffm:'):
+                    ffm = name.split(':')[-1]
+            if oshi is None and ffm is not None and common == ffm:
+                oshi = ffm + '-ffm'
+            elif oshi is None and (ffm is not None or common is not None):
+                oshi = 'common=%s,ffm=%s' % (common or '?', ffm or '?')
             groups.setdefault(oshi, []).append(v)
         except Exception as e:  # noqa: BLE001
             groups.setdefault('ERROR:' + str(e), []).append(v)

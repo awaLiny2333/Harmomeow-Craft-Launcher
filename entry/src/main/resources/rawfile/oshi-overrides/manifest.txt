@@ -8,3 +8,4 @@ oshi-core-6.4.10.jar=oshi-core-6.4.10-meow.jar
 oshi-core-6.6.5.jar=oshi-core-6.6.5-meow.jar
 oshi-core-6.9.0.jar=oshi-core-6.9.0-meow.jar
 oshi-core-1.1.jar=oshi-core-1.1-meow.jar
+oshi-common-7.7.2.jar=oshi-common-7.7.2-meow.jar

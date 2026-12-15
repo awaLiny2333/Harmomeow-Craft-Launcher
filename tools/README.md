@@ -55,11 +55,12 @@ tar（`OpenJDK8U-jdk_aarch64_linux_hotspot_8u504b01.tar.gz`，sha256 `57b7ed8af9
 | `sdl/` | `libSDL3.so` | 自编 OHOS **SDL3**（fork tag `release-3.4.14`）+ 自研 **`ohos` 驱动**（窗口/EGL/输入/grab/**Vulkan WSI**）；**MC ≥26.3** 的平台绑定 |
 | `shaderc/` | `libshaderc.so`、`libspirv-cross.so` | 自编（glslang/SPIRV-Tools 静态并入；按官方 natives `.git` 钉修订）；**MC ≥26.3 `renderpearl`** 用；26.4 起强制导出 SPIRV-Tools C API 全量 68 个 `spv*`（SPV 着色器校验） |
 | `jna/` | `libjnidispatch.so` | **JNA 5.15.0 native**（ABI 7.0.2；自带 libffi 3.4.4；JNI 头由 Python 生成，不依赖 JVM）。MC 26.4 启动期硬加载 JNA。当前随包件 = 2026-12-15 本配方产物（`b8f4c4e8…`，145,024 B）；首次 26.4 验证用的是 2026-09-09 PoC，2026-12-15 换装后 26.4 启动/窗口交互已实测通过 |
-| `oshi/` | `oshi-core-<v>-meow.jar` ×10 | CPU 拓扑合成补丁；**现代 9 项 + legacy `oshi-core-1.1`（MC 1.16.x）** |
+| `oshi/` | `oshi-core-<v>-meow.jar` ×10 + `oshi-common-7.7.2-meow.jar` | CPU 拓扑合成补丁；**现代 `oshi-core` 9 项 + OSHI 7.7.2 FFM `oshi-common` 1 项 + legacy `oshi-core-1.1`（MC 1.16.x）** |
 | ~~`meow-launcher/`~~ | ~~`launcher.jar`~~ | **已删除 2026-10-01**（净室 `meow.launcher`/`MeowClassLoader` 退役：老 Forge 只走 Java 8 档、主类一律直启；见 `notes/20-design/launch/` 与 `stuffs/research/launchwrapper-study/REPORT.md`） |
 | ~~`relocate_gson.py`~~ | ~~`gson-for-launcher.jar`~~ | **已删除 2026-10-01**（只服务 launcher.jar 的 gson shade，随其退役） |
 | ~~`slim_jre_data.py`~~ | ~~`meow_jre*.tar.gz`~~ | **已删除 2026-09-18**（旧 JRE 时代工具，代码卫生清理时随废弃项移除）。现用 `tools/jre26/linux_slim_jre.sh`（jlink 裁 modules）+ `tools/jre26/pack_jre_data.py`（确定性打包） |
 | `oshi/pack_jar.py` | — | **确定性** jar 打包器（lwjgl/oshi 共用） |
+| `oshi/pack_overlay_jar.py` | — | 把编译出的 class overlay 到上游 jar（保留 manifest/module-info/services；OSHI 7.x FFM） |
 | `lwjgl/build_lwjgl_core_aligned_alloc_fix.sh` | `liblwjgl_343.so`（F2 对齐修复） | 单件重编 core：把 `posix_memalign` 前的 `alignment` clamp 到 `>= sizeof(void*)`（OHOS musl 对 `alignment < 8` 返 EINVAL）。详见下方「单件脚本」 |
 | `lwjgl/build_lwjgl_vma.sh` | `liblwjgl_vma.so`（`--release` 默认 / `--diagnostic`） | 参数化自编 VMA：release = 随包纯净件（逐字节一致）；diagnostic = 带 `[vma]` 诊断串、**不随包**。详见下方「单件脚本」 |
 
@@ -138,7 +139,8 @@ sh tools/jna/rebuild_for_meowcraft.sh
 sh tools/lwjgl/install_natives.sh --native libjnidispatch.so=stuffs/research/jna/out/libjnidispatch.so
 #   当前随包件 = 2026-12-15 配方产物（sha b8f4c4e8…）；旧 2026-09-09 PoC 仅用于
 #   26.4 首次验证；换装后的 26.4 启动已于 2026-12-15 实测通过（现状基线 §5 第 13 条）。
-sh tools/oshi/build_oshi_meow.sh …                       # oshi-overrides 现代 ×9（+ legacy 1.1，见 tools/oshi/README.md）
+sh tools/oshi/build_oshi_meow.sh …                       # ≤6.x oshi-core 现代 ×9（+ legacy 1.1，见 tools/oshi/README.md）
+sh tools/oshi/rebuild_common_for_meowcraft.sh 7.7.2      # OSHI 7.x FFM（26.4 的 oshi-common）
 # JRE 集（魔改官方 glibc 件跑 OHOS，零黑箱；完整步骤见 tools/jre26/README.md 的「复现」）
 #   0) 输入：解官方 tar 到 stuffs/research/jdk26/_inspect；clone **更新仓** openjdk/jdk26u → ref/jdk26u，
 #      再 worktree jdk26u-src @ `jdk-26.0.2.1-ga`（26.0.x 不在主线 openjdk/jdk）

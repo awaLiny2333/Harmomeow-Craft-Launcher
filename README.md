@@ -142,7 +142,7 @@ ArkTS (entry HAP)                       :game process (separate UIAbility / proc
 | gl4es | v1.1.7 | MIT | ✅ | fixed-pipeline translation layer for ≤ 1.16 / legacy |
 | libffi | 3.8.0 / 3.4.4 | MIT | (linked into lwjgl / JNA native) | LWJGL ≥ 3.4 dependency; JNA 5.15.0 bundles 3.4.4 |
 | JNA native | 5.15.0 (native ABI 7.0.2) | Apache-2.0 | ✅ | `libjnidispatch.so` only; the JNA jar comes from the game — MC 26.4 hard-loads JNA at startup |
-| oshi | 5.7–6.9 + 1.1 | MIT | ✅ | CPU-info patch |
+| oshi | 5.7–6.9 + 7.7.2 FFM + 1.1 | MIT | ✅ | CPU-info patch（7.7.2 FFM 覆盖 `oshi-common`） |
 | ASM | 9.9.1 (`org.ow2.asm` ×5) | BSD-3 | ✅ | startup-time ASM override so a Forge generation whose *declared* ASM cannot read the bundled JRE's class files still launches (see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) §7) |
 | gson | 2.13.1 | Apache-2.0 | — | dependency declared by the MC / Fabric / Forge manifests; **no longer shipped in the bundle** |
 
@@ -163,7 +163,7 @@ ArkTS (entry HAP)                       :game process (separate UIAbility / proc
 | [`tools/jre25/`](tools/jre25/) | — (historical recipe: the JRE 25 era; the bundled JRE is now 26 — do not use for the current bundle) |
 | [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
 
-- **JNA native**: the shipped `libjnidispatch.so` is now the 2026-12-15 rebuild from [`tools/jna/`](tools/jna/) (JNA 5.15.0 + bundled libffi 3.4.4; sha256 `b8f4c4e8…`, 145,024 B). The earlier 2026-09-09 JNA PoC passed the 26.4 launch test; the rebuilt native has been installed and is awaiting the 26.4 re-check.
+- **JNA native**: the shipped `libjnidispatch.so` is now the 2026-12-15 rebuild from [`tools/jna/`](tools/jna/) (JNA 5.15.0 + bundled libffi 3.4.4; sha256 `b8f4c4e8…`, 145,024 B). The earlier 2026-09-09 JNA PoC passed the initial 26.4 launch test; the rebuilt native has been installed and passed the 26.4 launch/window-interaction re-check (2026-12-15).
 - Index: [`tools/README.md`](tools/README.md)
 - Convention: **`javac` must be run by a human in a JDK-equipped shell** (DevEco Code in the hiShell cannot use a JVM on HarmonyOS 7.0.0.105 yet); native (CMake / cross-compilation) and python packaging are scriptable.
 - **Reproducibility**: same tag + same SDK + same **absolute** build path → **byte-identical** (most artifacts verified with 3× clean rebuilds + `cmp`).

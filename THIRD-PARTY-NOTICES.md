@@ -38,7 +38,7 @@ source offer in [`SOURCE-OFFER.md`](SOURCE-OFFER.md).
 | SPIRV-Tools (static in `libshaderc.so`) | commit `b707790a` | `Apache-2.0` | Give a copy of the license; state significant changes; keep attribution; reproduce any NOTICE (**upstream provides no NOTICE file**). | [`entry/src/main/resources/rawfile/licenses/SPIRV-Tools-Apache-2.0.txt`](entry/src/main/resources/rawfile/licenses/SPIRV-Tools-Apache-2.0.txt) | Yes |
 | SPIRV-Headers (static in `libshaderc.so`) | commit `29981f65` | `MIT AND CC-BY-4.0` | Keep the copyright + permission notice (some spec files are CC-BY-4.0). | [`entry/src/main/resources/rawfile/licenses/SPIRV-Headers-MIT-CC-BY-4.0.txt`](entry/src/main/resources/rawfile/licenses/SPIRV-Headers-MIT-CC-BY-4.0.txt) | Yes |
 | SPIRV-Cross | commit `6c09849f` | `Apache-2.0` | Give a copy of the license; state significant changes; keep attribution; reproduce any NOTICE (**upstream provides no NOTICE file**). | [`entry/src/main/resources/rawfile/licenses/SPIRV-Cross-Apache-2.0.txt`](entry/src/main/resources/rawfile/licenses/SPIRV-Cross-Apache-2.0.txt) | Yes |
-| OSHI (`oshi-core-*-meow.jar`) | 5.7.4 / 5.7.5 / 5.8.2 / 5.8.5 / 6.2.2 / 6.4.5 / 6.4.10 / 6.6.5 / 6.9.0, and legacy 1.1 | `MIT` | Keep the copyright + permission notice. | [`entry/src/main/resources/rawfile/licenses/oshi-MIT.txt`](entry/src/main/resources/rawfile/licenses/oshi-MIT.txt) | Yes |
+| OSHI (`oshi-core-*-meow.jar`; `oshi-common-7.7.2-meow.jar`) | 5.7.4 / 5.7.5 / 5.8.2 / 5.8.5 / 6.2.2 / 6.4.5 / 6.4.10 / 6.6.5 / 6.9.0; 7.7.2 FFM split (`oshi-common` + supplied `oshi-core-ffm`); legacy 1.1 | `MIT` | Keep the copyright + permission notice. | [`entry/src/main/resources/rawfile/licenses/oshi-MIT.txt`](entry/src/main/resources/rawfile/licenses/oshi-MIT.txt) | Yes |
 | OW2 ASM (`asm`, `asm-analysis`, `asm-commons`, `asm-tree`, `asm-util`) | 9.9.1 | `BSD-3-Clause` | Keep INRIA/France Telecom copyright + conditions + disclaimer; reproduce in binary docs; **no endorsement** by INRIA / France Telecom / OW2. | [`entry/src/main/resources/rawfile/licenses/ASM-BSD-3-Clause.txt`](entry/src/main/resources/rawfile/licenses/ASM-BSD-3-Clause.txt) | Yes |
 | LLVM libc++ (`libc++_shared.so`) | (OHOS NDK) | `Apache-2.0 WITH LLVM-exception` | Give a copy of the license; keep attribution (the **LLVM exception** text is included in full at the end of the file; it relaxes Apache-2.0 4(a)/4(b)/4(d) for embedded object code); Apache-2.0 §4 NOTICE: **upstream provides no NOTICE file**. | [`…/licenses/libcxx-Apache-2.0-LLVM-exception.txt`](entry/src/main/resources/rawfile/licenses/libcxx-Apache-2.0-LLVM-exception.txt) | Yes (toolchain-injected) |
 
@@ -63,9 +63,12 @@ source offer in [`SOURCE-OFFER.md`](SOURCE-OFFER.md).
   Minecraft 26.4's startup path (`NativeLibrariesBootstrap.loadJNA`) through
   `jna.boot.library.path`. The JNA jar itself is supplied by the game's libraries.
   JNA is dual-licensed; this project relies on the Apache-2.0 alternative.
-* **OSHI.** The ten patched jars are in
-  `entry/src/main/resources/rawfile/oshi-overrides/` (`oshi-core-<v>-meow.jar`); the
-  change is a CPU-topology synthesis patch so `/proc/cpuinfo` is not required.
+* **OSHI.** The eleven patched jars are in
+  `entry/src/main/resources/rawfile/oshi-overrides/` (`oshi-core-<v>-meow.jar` plus
+  `oshi-common-7.7.2-meow.jar` for MC 26.4); the change is a CPU-topology synthesis
+  patch so `/proc/cpuinfo` is not required. For 26.4 the 7.7.2 FFM split supplied by
+  Minecraft (`oshi-common` + `oshi-core-ffm`) is used; only the `oshi-common` jar is
+  patched and overlaid, preserving upstream metadata.
 * **FreeType.** FreeType is dual-licensed (FTL or GPLv2). **This project relies on
   the FTL** and distributes FreeType under the FTL. Both texts are shipped for a
   complete dual-license disclosure: `FreeType-FTL.txt` (the FTL, which quotes

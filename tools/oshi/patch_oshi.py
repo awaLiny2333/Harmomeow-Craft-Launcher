@@ -3,7 +3,7 @@
 
 Usage:  patch_oshi.py <path/to/LinuxCentralProcessor.java>
 
-Two structure-aware edits (tolerant of oshi version differences 5.x..6.9+):
+Two structure-aware edits (tolerant of oshi version differences 5.x..7.7+):
 
   1. queryProcessorId(): prefer -Dmeow.cpu.chip (the app passes ArkTS
      deviceInfo.chipType) for the CPU name, because the HarmonyOS sandbox
@@ -116,6 +116,9 @@ def main():
     if not sig:
         raise SystemExit('ERROR: initProcessorCounts signature not found')
     ret_type = ' '.join(sig.group(1).split())
+    # OSHI 7.x adds type-use annotations (e.g. @Nullable) to the Quartet type arguments.
+    # The runtime type is unchanged; normalize only for choosing the synthesized fallback.
+    ret_key = ' '.join(re.sub(r'@[A-Za-z_][\w.]*(?:\([^)]*\))?\s*', '', ret_type).split())
     open_idx, close_idx = find_method_body(src, 'initProcessorCounts')
     ind = indent_of(src, open_idx)
 
@@ -128,7 +131,7 @@ def main():
         'Quartet<List<LogicalProcessor>, List<PhysicalProcessor>, List<ProcessorCache>, List<String>>':
             'new Quartet<>(fallback, null, java.util.Collections.emptyList(),'
             ' java.util.Collections.emptyList())',
-    }.get(ret_type)
+    }.get(ret_key)
     if fallback is None:
         raise SystemExit('ERROR: unsupported initProcessorCounts return type: %r'
                          % ret_type)

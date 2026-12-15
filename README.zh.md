@@ -142,7 +142,7 @@ ArkTS (entry HAP)                       :game 进程（独立 UIAbility / 进程
 | gl4es | v1.1.7 | MIT | ✅ | ≤ 1.16 / legacy 固定管线翻译层 |
 | libffi | 3.8.0 / 3.4.4 | MIT | （链接进 lwjgl / JNA native） | LWJGL ≥ 3.4 依赖；JNA 5.15.0 自带 3.4.4 |
 | JNA native | 5.15.0（native ABI 7.0.2） | Apache-2.0 | ✅ | 仅 `libjnidispatch.so`；JNA jar 由游戏的 libraries 提供——MC 26.4 启动时硬加载 JNA |
-| oshi | 5.7–6.9 + 1.1 | MIT | ✅ | CPU 信息补丁 |
+| oshi | 5.7–6.9 + 7.7.2 FFM + 1.1 | MIT | ✅ | CPU 信息补丁（7.7.2 FFM 覆盖 `oshi-common`） |
 | ASM | 9.9.1（`org.ow2.asm` ×5） | BSD-3 | ✅ | 启动期 ASM 覆盖：让「声明的 ASM 读不懂随包 JRE 类文件」的 Forge 世代也能启动（见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) §7） |
 | gson | 2.13.1 | Apache-2.0 | — | MC / Fabric / Forge 清单声明的依赖；**不再随包** |
 
