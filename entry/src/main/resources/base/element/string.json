@@ -258,7 +258,7 @@
     },
     {
       "name": "renderer_openglv4",
-      "value": "OpenGLv4（桌面级）"
+      "value": "OpenGLv4（现代 / 桌面级）"
     },
     {
       "name": "renderer_openglv4_short",
@@ -266,7 +266,7 @@
     },
     {
       "name": "renderer_gl4es",
-      "value": "GL4ES（兼容性）"
+      "value": "GL4ES（低版本 / 兼容）"
     },
     {
       "name": "renderer_gl4es_short",
@@ -274,7 +274,7 @@
     },
     {
       "name": "renderer_vulkan",
-      "value": "Vulkan（26.2+，实验）"
+      "value": "Vulkan（26.2+ / 实验）"
     },
     {
       "name": "renderer_vulkan_short",
@@ -302,7 +302,7 @@
     },
     {
       "name": "version_edit_renderer_hint",
-      "value": "推荐 = （≥1.17 GL / ≤1.16 GL4ES；GL 败则 GL4ES）"
+      "value": "推荐 = ≥26.3 Vulkan；其余按版本/设备选 GL 或 GL4ES"
     },
     {
       "name": "version_edit_java_label",

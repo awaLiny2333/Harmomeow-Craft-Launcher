@@ -46,9 +46,10 @@ export const OFFLINE_USERNAME: string = 'Player';
 export const OFFLINE_TOKEN: string = '0';
 
 // ---- 渲染后端（与 native meowjrebridge.cpp / egl_gl.c 的 env 取值同源） ----
-// 现代版（≥1.17）：**GL guard**（`libmeowglguard.so`，B1 纯透传）→ 内部转发到系统桌面 GL
-// `libGLv4.so`（Mesa Zink），env `openglv4`。guard 是后续给少数"客户端内存入口"补同步拷贝、
-// 规避 Mesa glthread UAF 的落点（见 notes 20-design/glthread-B方案-GL-guard.md）。
+// 现代版的 GL 侧（1.17–26.2 自动档；≥26.3 仅作 Vulkan 失败后的回退）：**GL guard**
+// （`libmeowglguard.so`，B1 纯透传）→ 内部转发到系统桌面 GL `libGLv4.so`（Mesa Zink），
+// env `openglv4`。guard 是后续给少数"客户端内存入口"补同步拷贝、规避 Mesa glthread UAF 的落点
+// （见 notes 20-design/glthread-B方案-GL-guard.md）。
 // **回滚 = 把 RENDERER_LIB 改回 RENDERER_LIB_REAL_GL**。
 export const RENDERER_LIB: string = 'libmeowglguard.so';
 export const RENDERER_LIB_REAL_GL: string = 'libGLv4.so';
@@ -68,14 +69,15 @@ export const JAVA_ENV_AUTO: string = 'auto';
 // `--graphicsBackend vulkan`；MC 的候选列表因此变成 {VulkanBackend, GlBackend} ⇒ Vulkan 失败照样回退 GL。
 // 见方案文 §5.5（后端选择）与 §7.5（开关与回退）。
 export const RENDERER_BACKEND_VULKAN: string = 'vulkan';
-// 逐版本「渲染后端」第五档：**GL3 核心后端**（MC 1.17–1.21.x 走 gl4es fork 的 core 后端 → 原生 GLES 3.2；
+// 逐版本「渲染后端」第五档：**GL3 核心后端**（MC 1.17–26.2 走 gl4es fork 的 core 后端 → 原生 GLES 3.2；
 // 用于没有系统桌面 GL 的设备，2in1 上亦作可选档）。复用 gl4es 的 lib/env（桥据此走 GLES 分支），
-// 额外注入 `MEOW_GL3=1` 以启用 core 后端。方案见 notes/20-design/render/GL33到GLES32-后端-方案.md。
+// 额外注入 `MEOW_GL3=1` 以启用 core 后端。≥26.3 的自动档改走 Vulkan（renderpearl/SDL3 路径接不上
+// 旧 gl4es 桥）；显式 GL4ES 仍可选但当前不可用。方案见 notes/20-design/render/GL33到GLES32-后端-方案.md。
 export const RENDERER_BACKEND_GL4ES3: string = 'gl4es3';
 // 26.2 新增 NativeLibrariesBootstrap：一旦探测到 Vulkan loader，就会强载 lwjgl-shaderc/spvc/vma
-// （本工程不随包这些模块）。**未选 Vulkan 时**把 LWJGL 的 Vulkan 库名指向这个不存在的名字 → 探测
-// 失败 → 跳过 Vulkan 组；本工程渲染走 GL/GLES（见 RendererPolicy：≥1.17 桌面 GL，≤1.16 gl4es），
-// 不依赖 LWJGL 的 Vulkan 绑定。
+// （本工程不随包这些模块）。**未选 Vulkan 且 auto 未解析为 Vulkan 时**把 LWJGL 的 Vulkan 库名指向
+// 这个不存在的名字 → 探测失败 → 跳过 Vulkan 组。自动档 ≥26.3 会先试 Vulkan（见 RendererPolicy），
+// 其它版本走 GL/GLES；只有选 Vulkan/自动 Vulkan 时才加载随包 Vulkan shim。
 export const VULKAN_LIB_DISABLED: string = 'libmeow-no-vulkan.so';
 // 自研 Vulkan loader shim（随包 native，见 meowvulkan.c 头注释）：转发到真 loader，并做必要修正
 // （补扩展名 / 补 feature 位 / createDevice 剔名 / KHR→core 名字映射 + 提交与 WSI 的翻译）。

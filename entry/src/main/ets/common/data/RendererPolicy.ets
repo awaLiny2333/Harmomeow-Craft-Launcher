@@ -1,7 +1,7 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { RENDERER_LIB, RENDERER_ENV, RENDERER_LIB_GL4ES,
   RENDERER_ENV_GL4ES, RENDERER_BACKEND_VULKAN,
-  RENDERER_BACKEND_GL4ES3 } from '../constants/LaunchDefaults';
+  RENDERER_BACKEND_GL4ES3, RENDERER_AUTO } from '../constants/LaunchDefaults';
 
 /**
  * 「推荐」是否该用**系统桌面 GL**：**2in1 与 tablet** 预期有；其它设备（如 phone）没有
@@ -27,12 +27,18 @@ export function isDesktopGlExpected(): boolean {
 /**
  * 渲染后端选择（按 MC 版本），单一事实源。
  *
- * 两端的分派是同一个阈值（1.17）：
- * - **≤1.16**：MC 用固定管线 GL → 走 **gl4es**（自编，桌面 GL→原生 GLES 翻译层）。
- *   gl4es 在 GLES context 上仿真固定管线，绕开系统 `libGLv4.so`（Mesa Zink）compat 路径的
- *   渲染错乱。此路径下 `glProfile` 无意义（桥走 GLES 分支），仍传 `compat` 以保持桌面回落行为。
- * - **≥1.17**：MC 用 core-profile 渲染器 → 走 **GL guard**（`libmeowglguard.so`，透传到系统桌面 GL
- *   `libGLv4.so`/Zink；guard 对 `glTexSubImage2D` 加后置同步以规避 Mesa glthread UAF），`glProfile=core`。
+ * 自动（推荐）分派：
+ * - **≥26.3**：默认 **Vulkan**（手机/2in1/tablet 一致）。26.3/26.4 的 renderpearl 改用 SDL3 建 GL
+ *   上下文，现有 gl4es 桥（GLFW/EGL 路径）接不上；GL4ES 在 ≥26.3 仍可选但不可用。Vulkan 失败时
+ *   MC 仍会回退 RendererChoice 的 GL 侧：2in1/tablet → 系统桌面 GL；其它设备 → GL4ES（但同样不可用，
+ *   见 [`已知限制与待解.md`] §A8 / §B11）。
+ * - **1.17–26.2**：有系统桌面 GL 的设备（2in1/tablet）→ **GL guard**（`libmeowglguard.so`，透传到
+ *   `libGLv4.so`/Zink）；其它设备（如 phone）→ **gl4es core**（ES 3.2）。
+ * - **≤1.16**：MC 用固定管线 GL → **gl4es**（自编，桌面 GL→原生 GLES 翻译层）。gl4es 在 GLES
+ *   context 上仿真固定管线，绕开系统 `libGLv4.so`（Mesa Zink）compat 路径的渲染错乱。此路径下
+ *   `glProfile` 无意义（桥走 GLES 分支），仍传 `compat` 以保持桌面回落行为。
+ *
+ * 显式「OpenGLv4 / GL4ES / Vulkan」覆盖不做版本强制改写（除 auto）。
  *
  * ⚠️ 传入的 `mcVersion` 必须是**解析继承/补丁后的真 MC 版本号**（`MinecraftLauncher.readVersionId()` 的产出，
  * 如 `1.16.5`/`1.21.10`/`26.1.2`；Fabric 实例也会解析回基座版本），**不是实例名/目录名**——实例名可被玩家任意取
@@ -77,10 +83,34 @@ export function supportsVulkanBackend(mcVersion: string): boolean {
 }
 
 /**
+ * 「自动（推荐）」是否该先试 Vulkan：**MC ≥26.3**（手机/2in1/tablet 一致）。
+ *
+ * 26.3 起 renderpearl 改用 SDL3 建 GL 上下文，旧 gl4es 桥（GLFW/EGL 路径）接不上；26.4 更是
+ * 直接用 SDL 默认 GL 库，忽略 `-Dorg.lwjgl.opengl.libname`。因此把自动档改为 Vulkan 主选，
+ * 避免自动落到不可用的 GL4ES；显式选择其它后端仍然尊重。
+ */
+function autoPrefersVulkan(mcVersion: string): boolean {
+  const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
+  if (m === null) {
+    return false;
+  }
+  const major = parseInt(m[1]);
+  const minor = parseInt(m[2]);
+  return major > 26 || (major === 26 && minor >= 3);
+}
+
+/** 把 auto 在 ≥26.3 上解析成显式 Vulkan；其它情况原样返回。 */
+function resolveRendererBackend(mcVersion: string, backend: string): string {
+  return backend === RENDERER_AUTO && autoPrefersVulkan(mcVersion)
+    ? RENDERER_BACKEND_VULKAN
+    : backend;
+}
+
+/**
  * 启动时**是否真会要求 MC 去试 Vulkan** —— 唯一门控，`GameLauncher` 与 UI 副行共用。
  *
- * 两道条件都必须满足（历史行为，2026-09-29 抽取，未改变语义）：
- * 1. 后端设置为 `vulkan`（`RendererChoice.graphicsBackend` 只有这一支非空）；
+ * 两个条件：
+ * 1. 生效后端为 `vulkan`：显式选择，或「自动（推荐）」在 ≥26.3 被解析成 Vulkan；
  * 2. MC 版本 ≥26.2（`supportsVulkanBackend`）—— 更老的版本不认 `--graphicsBackend`，
  *    传了会让 MC 的参数解析失败。
  *
@@ -88,7 +118,8 @@ export function supportsVulkanBackend(mcVersion: string): boolean {
  * （openglv4 / gl4es）—— 那是回退路径，不是"主选后端"。
  */
 export function vulkanBackendRequested(mcVersion: string, backend: string): boolean {
-  return backend === RENDERER_BACKEND_VULKAN && supportsVulkanBackend(mcVersion);
+  return resolveRendererBackend(mcVersion, backend) === RENDERER_BACKEND_VULKAN
+    && supportsVulkanBackend(mcVersion);
 }
 
 /** MC 版本（json 内部 id）是否 legacy（<1.17，用固定管线 GL，需 compatibility profile）。 */
@@ -133,9 +164,12 @@ export function rendererForVersion(mcVersion: string, backend: string): Renderer
   // 「后端」覆盖只切换 lib/env，不改变 profile 语义（否则 1.16.5 选 OpenGLv4 会被 core 拒而崩）。
   const legacy = isLegacyVersion(mcVersion);
   const glProfile = legacy ? 'compat' : 'core';
-  if (backend === RENDERER_BACKEND_VULKAN) {
-    // 额外要求 MC 先试 Vulkan；**GL 侧与 auto 同规则**（同一设备门）：2in1/tablet 用桌面 GL，
+  // auto 在 ≥26.3 解析为 Vulkan；显式选择（含 GL4ES）不改写。
+  const effectiveBackend = resolveRendererBackend(mcVersion, backend);
+  if (effectiveBackend === RENDERER_BACKEND_VULKAN) {
+    // 要求 MC 先试 Vulkan；**GL 侧与 auto 同规则**（同一设备门）：2in1/tablet 用桌面 GL，
     // 否则用 GL4ES（core）—— 否则手机上的 GL 回退会落到不存在的桌面 GL（§A8）。
+    // 注意：≥26.3 的 GL4ES 在 SDL3/renderpearl 路径不可用（§B11）；这是失败后的回退，不是主选。
     if (legacy) {
       return new RendererChoice(RENDERER_LIB_GL4ES, RENDERER_ENV_GL4ES, glProfile, RENDERER_BACKEND_VULKAN, '');
     }
@@ -144,22 +178,23 @@ export function rendererForVersion(mcVersion: string, backend: string): Renderer
       : new RendererChoice(RENDERER_LIB_GL4ES, RENDERER_ENV_GL4ES, glProfile, RENDERER_BACKEND_VULKAN,
         'MEOW_GL3=1\nMEOW_STRICT_CAPS=1');
   }
-  if (backend === RENDERER_BACKEND_GL4ES3 || backend === RENDERER_ENV_GL4ES) {
+  if (effectiveBackend === RENDERER_BACKEND_GL4ES3 || effectiveBackend === RENDERER_ENV_GL4ES) {
     // 合并后的「GL4ES」档：**按 MC 版本自动分流**。
     //   ≤1.16 / legacy：固定管线，只有 FPE 一条路（ES 无固定管线）→ 不注入 MEOW_GL3。
     //   ≥1.17：走 gl4es fork 的 core 后端（原生 GLES 3.2）—— MEOW_GL3=1 让桥建 ES 3.2 上下文
     //          并把 gl4es 的 glXGetProcAddress 切到 meowcore_*；MEOW_STRICT_CAPS=1 让能力守卫
     //          用"公布 + 可解析"的诚实口径（否则会误判桌面专属入口可用）。
+    //   ⚠️ ≥26.3 的自动档已不走这里，但用户显式选 GL4ES 时仍会走到（且当前不可用，见 §B11）。
     return legacy
       ? new RendererChoice(RENDERER_LIB_GL4ES, RENDERER_ENV_GL4ES, glProfile, '', '')
       : new RendererChoice(RENDERER_LIB_GL4ES, RENDERER_ENV_GL4ES, glProfile, '',
         'MEOW_GL3=1\nMEOW_STRICT_CAPS=1');
   }
-  if (backend === RENDERER_ENV) {
+  if (effectiveBackend === RENDERER_ENV) {
     return new RendererChoice(RENDERER_LIB, RENDERER_ENV, glProfile, '', '');
   }
-  // auto（推荐）：≤1.16 → gl4es；≥1.17 → 有系统桌面 GL 的设备（2in1）走桌面 GL，
-  // 否则（手机等）落到本地 GLES（gl4es 档）。
+  // auto（推荐，仅剩 <26.3）：≤1.16 → gl4es；1.17–26.2 → 有系统桌面 GL 的设备（2in1/tablet）
+  // 走桌面 GL，否则（手机等）落到本地 GLES（gl4es 档）。
   if (legacy) {
     return new RendererChoice(RENDERER_LIB_GL4ES, RENDERER_ENV_GL4ES, glProfile, '', '');
   }

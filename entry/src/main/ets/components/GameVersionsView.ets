@@ -372,7 +372,7 @@ export struct GameVersionsView {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'deleted version %{public}s', v.id);
   }
 
-  /** 渲染后端 Select 选项：推荐 / OpenGLv4 / GL4ES（兼容性，按版本自动）/ Vulkan（26.2+，实验）。 */
+  /** 渲染后端 Select 选项：推荐 / OpenGLv4（现代 / 桌面级）/ GL4ES（低版本 / 兼容，按版本自动）/ Vulkan（26.2+ / 实验）。 */
   private rendererOptions(): SelectOption[] {
     return [
       { value: $r('app.string.renderer_auto') },
@@ -1188,7 +1188,7 @@ export struct GameVersionsView {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      // 渲染后端（逐版本）：推荐 / OpenGLv4 / GL4ES（兼容）
+      // 渲染后端（逐版本）：推荐 / OpenGLv4 / GL4ES（低版本 / 兼容）
       Row({ space: LAYOUT_SPACE }) {
         Column({ space: LAYOUT_SPACE_SMALL }) {
           Text($r('app.string.version_edit_renderer_label'));

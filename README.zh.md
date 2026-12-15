@@ -42,7 +42,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 **版本管理**
 - **在线下载 / 安装原版**任意版本（BMCLAPI／官方源切换、正式版/快照/其他过滤）。
 - **逐版本「版本隔离」**开关：存档 / 选项 / 日志落版本目录，与其它版本互不干扰（与 HMCL / PCL 同构，所以 `.minecraft` 目录互相兼容！）。
-- 逐版本**渲染后端**选择（根据版本推荐 / 桌面 OpenGL / GL4ES(兼容) / Vulkan（MC ≥ 26.2，实验））。
+- 逐版本**渲染后端**选择（根据版本推荐 / OpenGLv4（现代 / 桌面级） / GL4ES（低版本 / 兼容） / Vulkan（26.2+ / 实验））；**推荐在 MC ≥ 26.3 上默认使用 Vulkan（手机与 2in1 一致）**，GL4ES 仅作低版本 / 兼容。
 
 **Mod loader（模组加载器）**
 - **安装 Fabric**：在原版版本旁选 **Fabric** 并挑 loader 版本（列表实时取自 FabricMC 元数据 —— Fabric 官方提供 loader 的游戏版本都能装）。Fabric 元数据 / 库取自 FabricMC、**支持 BMCLAPI 镜像**；且 **mod loader 下载源与游戏下载源相互独立**。
@@ -68,7 +68,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 - **鼠标抓取采样 = 显示帧率**：grab（鼠标锁定）时鼠标采样与 UI 帧率同步；非 grab 走原生约 500Hz 绝对坐标直通（跟手一些）。
 - **物理键盘 F 键**：F 行为可能会有一些问题，我们已经尽力优化 🤪。
 - **MC ≥ 26.2 的原生 Vulkan 后端**：KirinX90 的 Vulkan 驱动确实少报了几个 MC 需要的扩展；我们让它走自研 loader shim（`libmeowvulkan.so`），因此原生 Vulkan 后端可用（26.3 已实机验证）。
-- **Vulkan 后端仍是实验档**：仅 MC ≥ 26.2、可选；GL 仍是默认档，也是回退档。
+- **Vulkan 后端仍标为实验档，MC ≥ 26.2 可选**：2026-12-16 起在 **MC ≥ 26.3（手机与 2in1 一致）** 上成为推荐（自动）默认档，GL 作为回退；GL4ES 仅供低版本 / 兼容，在 MC ≥ 26.3 的 SDL3 路径下不可用。
 - **1.16.5 首屏无文字** 这个真的不知道为什么了，非常诡异。
 - 平台 `libGLv4` 为 **Mesa Zink**（GL-on-Vulkan），偶发 20–70ms 尖刺，非应用层可解。
 - 更老（1.4.x / 1.5.x）未验证，**不在**支持窗口。

@@ -171,7 +171,8 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
   hilog.info(LOG_DOMAIN, LOG_TAG, 'version %{public}s isolation=%{public}s runDir=%{public}s',
     versionId, isolated ? 'on' : 'off', runDir);
   const cpuChip = readCpuChip();
-  // 渲染后端按**版本 json 的内部 id**（真 MC 版本号）选（≤1.16 → gl4es/GLES；≥1.17 → 桌面 GL）。
+  // 渲染后端按**版本 json 的内部 id**（真 MC 版本号）选：≥26.3 自动档 → Vulkan；
+  // 1.17–26.2 自动档 → 桌面 GL（无桌面 GL 设备 gl4es）；≤1.16 → gl4es/GLES。
   // 注意：versionId 现在是实例名（目录名，玩家可任取），不能拿它判版本。
   const mcVersion = readVersionId(jsonPath);
   const renderer = rendererForVersion(mcVersion, instance.rendererBackend);
@@ -192,9 +193,9 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
       jre.runtime.id, versionId, jre.needsUpgrade ? 'yes' : 'no');
     return;
   }
-  // 【F75 env-cleanup】选了 Vulkan 档（且该 MC 版本支持）时，只需带上游戏参数
-  // `--graphicsBackend vulkan`；"选哪个 Vulkan 库"由 MinecraftLauncher 的
-  // `-Dorg.lwjgl.vulkan.libname` 承载（选 Vulkan = shim，否则 = no-vulkan 占位库）。因此这里
+  // 【F75 env-cleanup】生效为 Vulkan（显式选 Vulkan，或 auto 在 ≥26.3 解析成 Vulkan）时，
+  // 只需带上游戏参数 `--graphicsBackend vulkan`；"选哪个 Vulkan 库"由 MinecraftLauncher 的
+  // `-Dorg.lwjgl.vulkan.libname` 承载（Vulkan = shim，否则 = no-vulkan 占位库）。因此这里
   // **不再注入 MEOW_VK_SHIM**：shim 一经加载即默认挂钩；需要纯透传时由用户「额外渲染环境变量」
   // 显式写 `MEOW_VK_SHIM=0`。
   const vulkanBackendSelected = vulkanBackendRequested(mcVersion, instance.rendererBackend);

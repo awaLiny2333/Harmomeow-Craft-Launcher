@@ -367,7 +367,8 @@ export function buildLaunchArgv(opts: LaunchOptions): string[] {
   //  `Class.forName` 直接 ClassNotFound。Fabric 同理（Knot 要求 loader 类由父加载器持有）。
   // **本段无条件执行**（原 `if (opts.meowcraftLaunch === true || neoForge)` 守卫已随 `meowcraftLaunch`
   //  恒真钩子一并删除，2026-10-01 —— 它从未起过筛选作用；各形态都需要这一段）。
-  // 渲染后端按 MC 版本选（见 RendererPolicy）：≥1.17 → 桌面 GL libGLv4.so(Zink)；
+  // GL 侧渲染库（Vulkan 失败时的回退；见 RendererPolicy）：≥26.3 自动档主选 Vulkan，GL 侧按设备
+  // 选（2in1/tablet 桌面 GL，手机等 gl4es core）；1.17–26.2 自动档按设备选桌面 GL / gl4es；
   // ≤1.16 → gl4es(libgl4es.so，GLES 上的固定管线翻译)。必须与 startJvm 传的 rendererLib 一致；
   // glfwstub 不自建 EGL，交给渲染后端（桥按 MEOWCRAFT_RENDERER 决定 GL/GLES）。
   const rendererLib = (opts.rendererLib !== undefined && opts.rendererLib.length > 0)
