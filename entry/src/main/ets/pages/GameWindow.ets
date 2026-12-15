@@ -8,7 +8,7 @@ import { JreLibModule, FullscreenRequest, currentBridge, selectBridge } from '..
 import { resolveLaunchRuntime } from '../common/data/GameLauncher';
 import { gameLaunchParams } from '../common/state/GameLaunchParams';
 import { isLegacyLwjgl, setWindowDisplaySize } from '../common/data/MinecraftLauncher';
-import { readAppGlobalSettings } from '../common/data/AppSettings';
+import { loadAppSettings, readAppGlobalSettings } from '../common/data/AppSettings';
 import { SettingsTools } from '../common/data/SettingsTools';
 import { LAYOUT_SPACE, OVERLAY_BG, LAUNCH_FALLBACK_MS, FULLSCREEN_POLL_MS,
   OPEN_URL_POLL_MS } from '../common/constants/Constants';
@@ -16,6 +16,8 @@ import { OPEN_URL_REQUEST_FILE } from '../common/constants/Paths';
 import { WINDOW_DEFAULT_W, WINDOW_DEFAULT_H } from '../common/constants/LaunchDefaults';
 import { GameInputController } from '../common/input/GameInputController';
 import { TouchControlsView } from '../components/TouchControlsView';
+import { showInFiles } from '../common/access/FileAccess';
+import { resolveGameRoot } from '../common/data/VersionScanner';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'GameWindow';
@@ -75,6 +77,9 @@ struct GameWindow {
   /** 全屏请求轮询定时器（-1 = 未启动）。 */
   private fsTimer: number = -1;
   private urlTimer: number = -1;
+  /** 当前游戏根物理路径与其在应用目录表中的用户文件 URI（文件 URL → 文件管理器用）。 */
+  private gameRootPath: string = '';
+  private gameRootUri: string = '';
 
   /** 右下角 overlay：当前鼠标有效采样率（Hz）。 */
   @Local mouseRate: number = 0;
@@ -101,8 +106,11 @@ struct GameWindow {
   aboutToAppear(): void {
     const ctx = this.context();
     const param = gameLaunchParams;
+    this.gameRootPath = param.gameRoot;
+    this.gameRootUri = this.findGameRootUri(param.gameRoot);
     hilog.info(LOG_DOMAIN, LOG_TAG, 'aboutToAppear gameRoot=%{public}s id=%{public}s',
       param.gameRoot, param.versionId);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'gameRootUri=%{public}s', this.gameRootUri);
     // 控制器与页面通过 4 个回调解耦：焦点请求 / IME 文本回写 / 采样率回写 / grab 变化回写。
     this.input = new GameInputController(ctx,
       (id: string) => {
@@ -324,9 +332,75 @@ struct GameWindow {
   }
 
   /**
-   * 取走一次"打开链接"请求（MC 26.3：Blaze3D → SDL_OpenURL → 我们的 ohos sysurl 写请求文件）
-   * 并以隐式 Want 拉起浏览器。文件由 native 以「临时文件 + rename」写入，故不会读到半截 URL。
-   * OHOS 没有原生的"打开 URL"入口，只能由持有 Ability 的 ArkTS 侧 startAbility。
+   * 在应用的目录表中找当前游戏根的**已授权用户文件 URI**。游戏根来自 Picker，URI 也是
+   * Picker 授权过的命名空间；用它拼子目录，才能被系统文件管理器识别（见 FileAccess.showInFiles）。
+   */
+  private findGameRootUri(gameRoot: string): string {
+    if (gameRoot.length === 0) {
+      return '';
+    }
+    const normalized = (p: string): string => (p.length > 1 && p.endsWith('/')) ? p.slice(0, -1) : p;
+    const target = normalized(gameRoot);
+    const settings = loadAppSettings(this.context());
+    if (settings === null) {
+      return '';
+    }
+    for (const dir of settings.dirs) {
+      const path = normalized(resolveGameRoot(dir.uri));
+      if (path.length > 0 && path === target) {
+        return dir.uri;
+      }
+    }
+    return '';
+  }
+
+  /**
+   * 把游戏通过 `SDL_OpenURL` 交来的标准 `file:///storage/Users/...` 目录 URL
+   * 转成**用户文件 URI + 相对子路径**（`file://docs/...`），供系统文件管理器打开。
+   * 物理路径由游戏侧 `File.toURI()` 生成，不是 Picker 的用户 URI；直接丢给
+   * `startAbility(viewData)` 会被系统按普通文件/目录处理，弹出 AppSelector。
+   *
+   * 仅处理位于当前游戏根内且确认是**目录**的 URL；其余原样走普通 URL 分支。
+   * 目标 URI 从游戏根的已授权 URI 派生（不手拼 `file://docs` 前缀）。
+   */
+  private fileManagerUriForGameFileUrl(url: string): string {
+    if (this.gameRootPath.length === 0 || this.gameRootUri.length === 0 ||
+      !url.startsWith('file:///')) {
+      return '';
+    }
+    let target = '';
+    try {
+      target = decodeURIComponent('/' + url.substring('file:///'.length));
+    } catch {
+      return '';
+    }
+    const normalized = (p: string): string => (p.length > 1 && p.endsWith('/')) ? p.slice(0, -1) : p;
+    const root = normalized(this.gameRootPath);
+    const targetPath = normalized(target);
+    if (targetPath !== root && !targetPath.startsWith(root + '/')) {
+      return '';
+    }
+    try {
+      if (!fileIo.statSync(targetPath).isDirectory()) {
+        return '';
+      }
+    } catch {
+      return '';
+    }
+    const relative = targetPath === root ? '' : targetPath.substring(root.length + 1);
+    const rootUri = normalized(this.gameRootUri);
+    if (relative.length === 0) {
+      return rootUri;
+    }
+    const encoded = relative.split('/').map((part: string) => encodeURIComponent(part)).join('/');
+    return `${rootUri}/${encoded}`;
+  }
+
+  /**
+   * 取走一次"打开链接"请求（MC 26.3：Blaze3D → SDL_OpenURL → 我们的 ohos sysurl 写请求文件）。
+   * 网页/普通 URL 以隐式 Want 拉起浏览器；**游戏目录 URL**（如 NeoForge 的"打开 mods 文件夹"）
+   * 改走 `filemanager://openDirectory`，否则系统会弹 AppSelector 让用户选打开方式。
+   * 文件由 native 以「临时文件 + rename」写入，故不会读到半截 URL。
    */
   private pollOpenUrl(): void {
     const path: string = `${this.context().filesDir}/${OPEN_URL_REQUEST_FILE}`;
@@ -343,6 +417,16 @@ struct GameWindow {
     }
     if (url.length === 0) {
       return;
+    }
+    const fileManagerUri = this.fileManagerUriForGameFileUrl(url);
+    if (fileManagerUri.length > 0) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'pollOpenUrl: directory -> filemanager %{public}s',
+        fileManagerUri);
+      showInFiles(fileManagerUri, this.context());
+      return;
+    }
+    if (url.startsWith('file://')) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'pollOpenUrl: file URL not mapped to filemanager');
     }
     const want: Want = { action: 'ohos.want.action.viewData', uri: url };
     this.context().startAbility(want).catch((e: BusinessError) => {
