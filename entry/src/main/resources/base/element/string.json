@@ -310,7 +310,7 @@
     },
     {
       "name": "versions_jre_major",
-      "value": "清单 JRE %d"
+      "value": "声明要求 JRE %d"
     },
     {
       "name": "java_env_auto",
