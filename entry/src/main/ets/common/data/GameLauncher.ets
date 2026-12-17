@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError, commonEventManager, deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { buildLaunchArgv, readVersionId } from './MinecraftLauncher';
@@ -10,6 +10,7 @@ import { readAppGlobalSettings } from './AppSettings';
 import { readInstanceSettings, ensureInstanceLogsDir, ensureDirUsable } from './InstanceSettings';
 import { MEOW_HOME_DIR, NATIVES_DIR, versionDir, mcRunDir, mcRunLogsFallbackDir } from '../constants/Paths';
 import { WINDOW_DEFAULT_W, WINDOW_DEFAULT_H, RENDERER_ENV, RENDERER_ENV_GL4ES } from '../constants/LaunchDefaults';
+import { COMMON_EVENT_ACCOUNTS_CHANGED } from '../constants/Constants';
 import { rendererForVersion, guardNeedsSync, vulkanBackendRequested } from './RendererPolicy';
 import { resolveVersionByPath } from './VersionResolver';
 import { resolveJavaRuntime, JavaChoice } from './JavaPolicy';
@@ -138,16 +139,25 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     return;
   }
   let launchAccount: Account = account;
+  let tokensRefreshed = false;
   if (account.type === ACCOUNT_TYPE_MICROSOFT) {
     // 微软账户：启动前确保 token 新鲜（过期则用 refresh_token 续期）；
     // 续不动 → 与主进程门控一致：中止启动，不拿坏 token 硬启。
     try {
-      launchAccount = await accounts.ensureMicrosoftFresh(account);
+      const fresh = await accounts.ensureMicrosoftFresh(account);
+      launchAccount = fresh.account;
+      tokensRefreshed = fresh.refreshed;
     } catch (e) {
       hilog.error(LOG_DOMAIN, LOG_TAG, 'launch abort: microsoft refresh failed: %{public}s',
         (e as Error).message);
       return;
     }
+  }
+  if (tokensRefreshed) {
+    // 主进程已在开窗前的预检中同步过一次；若本进程又发生了兜底续期（两个进程各有一套
+    // AppStorageV2/AccountState），主进程看不到文件变化，需要发跨进程事件让它重读。
+    // best-effort：事件失败绝不能反过来让本次续期/启动失败。
+    notifyAccountsChanged(ctx);
   }
   // 逐版本设置（隔离 / 渲染后端 / 线程化渲染）从**实例目录内**的 .hmmcraft 文件读
   // （不是 Preferences）：随实例目录跨机迁移，且按"目录 + 实例名"区分，同名实例不串。
@@ -366,5 +376,27 @@ function readCpuChip(): string {
   } catch (e) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, 'chipType unavailable: %{public}s', (e as Error).message);
     return '';
+  }
+}
+
+/**
+ * 通知主进程：本（:game）进程刚在启动前续期并写回 accounts.json，请重新装载 AccountState。
+ * 事件只发给本应用；负载为空（token 不离开账户文件）。事件是 UI 同步的 best-effort 通道：
+ * 发布失败只告警，不影响游戏启动（主进程下次启动预检/卡片重挂载还会以磁盘为准 reload）。
+ */
+function notifyAccountsChanged(ctx: common.UIAbilityContext): void {
+  try {
+    const data: commonEventManager.CommonEventPublishData = {
+      bundleName: ctx.abilityInfo.bundleName,
+    };
+    commonEventManager.publish(COMMON_EVENT_ACCOUNTS_CHANGED, data, (err: BusinessError) => {
+      if (err) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'accounts-changed event publish failed: %{public}s',
+          JSON.stringify(err));
+      }
+    });
+  } catch (e) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'accounts-changed event publish failed: %{public}s',
+      (e as Error).message);
   }
 }

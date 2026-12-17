@@ -79,6 +79,10 @@ export enum MsAuthErrorCode {
   XSTS_GENERIC,
   OAUTH_GENERIC,
   OAUTH_HTTP,
+  ACCOUNTS_WRITE_FAILED,
+  ACCOUNT_NOT_FOUND,
+  PROFILE_CHANGED,
+  ACCOUNT_CHANGED,
 }
 
 /** 登录错误：携带错误码（+ 可选 HTTP 状态 / 原始细节），供 UI 层选文案、日志留证。 */
@@ -401,10 +405,27 @@ export async function fetchMcProfile(mcToken: string): Promise<McProfile> {
     throw new MsAuthError(MsAuthErrorCode.MC_PROFILE_HTTP, r.code);
   }
   const body = JSON.parse(r.text) as McProfileResp;
-  if (body.id === undefined || body.name === undefined) {
+  if (body.id === undefined || body.name === undefined ||
+    !isValidProfileId(body.id) || body.name.length === 0) {
     throw new MsAuthError(MsAuthErrorCode.PROFILE_BAD, r.code);
   }
   return { id: body.id, name: body.name };
+}
+
+/** profile id 必须是 32 位十六进制 UUID（允许带横线）；对齐 HMCL 的 UUID 反序列化校验。 */
+function isValidProfileId(id: string): boolean {
+  const compact = id.split('-').join('');
+  if (compact.length !== 32) {
+    return false;
+  }
+  for (let i = 0; i < compact.length; i++) {
+    const c = compact.charCodeAt(i);
+    const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+    if (!ok) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** 校验 MC token 是否仍有效（调 /minecraft/profile；200=有效）。网络异常会抛出，由调用方区分。 */
@@ -429,12 +450,19 @@ export interface McProfile {
 }
 
 /** 由 MSA token 走完整链得到最终产物（新登与刷新共用）。 */
-async function finishWithMsa(msa: TokenResp): Promise<MicrosoftResult> {
-  if (msa.access_token === undefined || msa.refresh_token === undefined) {
+async function finishWithMsa(msa: TokenResp, fallbackRefreshToken: string = ''): Promise<MicrosoftResult> {
+  // 刷新时微软可能不返回新的 refresh_token（此时沿用旧值）；新登必须以响应里的 refresh_token 为准。
+  const refreshToken = (msa.refresh_token !== undefined && msa.refresh_token.length > 0)
+    ? msa.refresh_token : fallbackRefreshToken;
+  if (msa.access_token === undefined || refreshToken.length === 0) {
     throw new MsAuthError(MsAuthErrorCode.MSA_MISSING);
   }
   const xbl = await authenticateXbl(msa.access_token);
   const xsts = await authorizeXsts(xbl.token);
+  if (xsts.uhs !== xbl.uhs) {
+    // XSTS 的 user hash 必须与 XBL 授权返回的一致（HMCL 同等校验）；否则视为响应异常。
+    throw new MsAuthError(MsAuthErrorCode.XSTS_BAD_RESPONSE, 0, 'uhs mismatch');
+  }
   const login = await loginWithXbox(xsts.uhs, xsts.token);
   if (!(await hasMcEntitlement(login.accessToken))) {
     throw new MsAuthError(MsAuthErrorCode.NO_ENTITLEMENT);
@@ -444,7 +472,7 @@ async function finishWithMsa(msa: TokenResp): Promise<MicrosoftResult> {
     name: profile.name,
     uuid: profile.id,
     accessToken: login.accessToken,
-    refreshToken: msa.refresh_token,
+    refreshToken: refreshToken,
     xuid: xsts.uhs,
     notAfter: login.notAfter,
   };
@@ -459,11 +487,21 @@ export async function loginMicrosoft(onDevice: (d: DeviceCode) => void,
   return await finishWithMsa(msa);
 }
 
-/** 续期：refresh_token → 新 MSA token → 完整链（返回含轮换后的 refreshToken）。 */
-export async function refreshMicrosoft(refreshToken: string,
-  clientId: string): Promise<MicrosoftResult> {
+/**
+ * 续期：refresh_token → 新 MSA token → 完整链（返回含轮换后的 refreshToken）。
+ *
+ * refresh_token 会在换取 MSA token 时轮换；若后续 XBL/XSTS/MC 任一步失败，新 token 仍可能
+ * 是唯一有效的 refresh_token（旧值已失效）。因此提供可选回调：在后续链开始前先让调用方
+ * 把新 refresh_token 落盘。回调抛错会中止续期（宁可不启动，也不继续使用未保存的新凭证）。
+ */
+export async function refreshMicrosoft(refreshToken: string, clientId: string,
+  onRotatedRefreshToken?: (refreshToken: string) => void): Promise<MicrosoftResult> {
   const msa = await refreshMsaToken(refreshToken, clientId);
-  return await finishWithMsa(msa);
+  const rotated = msa.refresh_token;
+  if (rotated !== undefined && rotated.length > 0 && onRotatedRefreshToken !== undefined) {
+    onRotatedRefreshToken(rotated);
+  }
+  return await finishWithMsa(msa, refreshToken);
 }
 
 // ---- 错误信息 ----

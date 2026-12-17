@@ -31,6 +31,8 @@ export class AccountState {
   @Trace msDeviceUserCode: string = '';
   @Trace msDeviceUri: string = '';
   @Trace msError: MsAuthError | null = null;
+  /** 账户管理操作（离线增删、退登、补算 UUID 等）的存储类错误；与微软登录错误分开。 */
+  @Trace accountsError: MsAuthError | null = null;
   /** 未配置 client_id 的专用提示（UI 走 resource，避免在逻辑里硬编码文案）。 */
   @Trace msNoClientId: boolean = false;
 

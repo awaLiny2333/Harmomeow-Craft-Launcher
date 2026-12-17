@@ -37,8 +37,13 @@ export struct AccountView {
   }
 
   aboutToAppear(): void {
+    this.state.accountsError = null;
     const tools = new AccountsTools(this.context());
-    tools.backfillOfflineUuids();
+    try {
+      tools.backfillOfflineUuids();
+    } catch (e) {
+      this.state.accountsError = asMsAuthError(e as Error);
+    }
     this.state.reload(this.context());
   }
 
@@ -90,18 +95,25 @@ export struct AccountView {
   private addOffline(): void {
     const name = this.newName.trim();
     const tools = new AccountsTools(this.context());
+    this.state.accountsError = null;
     if (!isValidPlayerName(name) || tools.list().some((a: Account) => a.name === name)) {
       this.invalid = true;
       return;
     }
     this.invalid = false;
-    tools.createOffline(name);
+    try {
+      tools.createOffline(name);
+    } catch (e) {
+      this.state.accountsError = asMsAuthError(e as Error);
+      return;
+    }
     this.newName = '';
     this.state.reload(this.context());
   }
 
   private select(id: string): void {
     // 单选：已选中则不动（保证"点当前卡片"是真正的 no-op，不会触发重载/取消）。
+    this.state.accountsError = null;
     if (this.state.isSelected(id)) {
       return;
     }
@@ -110,12 +122,19 @@ export struct AccountView {
   }
 
   private remove(id: string): void {
-    new AccountsTools(this.context()).remove(id);
+    this.state.accountsError = null;
+    try {
+      new AccountsTools(this.context()).remove(id);
+    } catch (e) {
+      this.state.accountsError = asMsAuthError(e as Error);
+      return;
+    }
     this.state.reload(this.context());
   }
 
   /** 发起微软登录（Device Code Flow）；updateId 非空 = 对已存在账户就地重新登录。 */
   private async doMicrosoftLogin(updateId: string): Promise<void> {
+    this.state.accountsError = null;
     this.state.msError = null;
     this.state.msNoClientId = false;
     this.state.msDeviceUserCode = '';
@@ -153,6 +172,7 @@ export struct AccountView {
 
   /** 刷新微软账户 token（强制续期）；失败（含 refresh 失效）显示错误。 */
   private async refreshMs(account: Account): Promise<void> {
+    this.state.accountsError = null;
     this.state.msError = null;
     this.state.msNoClientId = false;
     this.state.msLoggingIn = true;
@@ -168,7 +188,13 @@ export struct AccountView {
 
   /** 退出登录：清 token，保留账户条目（可重新登录）。 */
   private logoutMs(account: Account): void {
-    new AccountsTools(this.context()).logoutMicrosoft(account.id);
+    this.state.accountsError = null;
+    try {
+      new AccountsTools(this.context()).logoutMicrosoft(account.id);
+    } catch (e) {
+      this.state.accountsError = asMsAuthError(e as Error);
+      return;
+    }
     this.state.reload(this.context());
   }
 
@@ -327,6 +353,10 @@ export struct AccountView {
           .opacity(OPACITY_SECONDARY);
       } else if (this.state.msError !== null) {
         Text(msAuthErrorText(this.state.msError))
+          .opacity(OPACITY_SECONDARY);
+      }
+      if (this.state.accountsError !== null) {
+        Text(msAuthErrorText(this.state.accountsError))
           .opacity(OPACITY_SECONDARY);
       }
     }

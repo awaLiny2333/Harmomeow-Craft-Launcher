@@ -55,7 +55,27 @@ export function msAuthErrorText(e: MsAuthError | null): Resource {
       return $r('app.string.ms_err_oauth_generic', e.detail);
     case MsAuthErrorCode.OAUTH_HTTP:
       return $r('app.string.ms_err_oauth_http', e.status);
+    case MsAuthErrorCode.ACCOUNTS_WRITE_FAILED:
+      return $r('app.string.ms_err_accounts_write_failed');
+    case MsAuthErrorCode.ACCOUNT_NOT_FOUND:
+      return $r('app.string.ms_err_account_not_found');
+    case MsAuthErrorCode.PROFILE_CHANGED:
+      return $r('app.string.ms_err_profile_changed');
+    case MsAuthErrorCode.ACCOUNT_CHANGED:
+      return $r('app.string.ms_err_account_changed');
     default:
       return $r('app.string.ms_err_unknown');
   }
+}
+
+/**
+ * 启动失败对话框标题：只有凭据类错误才显示"登录已过期"；网络、存储、身份不一致等错误
+ * 用通用标题，避免正文与标题矛盾。
+ */
+export function msAuthErrorTitle(e: MsAuthError | null): Resource {
+  if (e !== null &&
+    (e.code === MsAuthErrorCode.CREDENTIAL_EXPIRED || e.code === MsAuthErrorCode.NO_REFRESH_TOKEN)) {
+    return $r('app.string.accounts_status_login_expired');
+  }
+  return $r('app.string.ms_err_title');
 }

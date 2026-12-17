@@ -10,7 +10,7 @@ import {
 } from '../common/data/VersionLaunch';
 import { SettingsTools } from '../common/data/SettingsTools';
 import { AccountView } from '../components/AccountView';
-import { msAuthErrorText } from '../components/MsAuthErrorText';
+import { msAuthErrorText, msAuthErrorTitle } from '../components/MsAuthErrorText';
 import { promptJreNotReady } from '../components/LaunchJrePrompt';
 import { AdvancedOptionsView } from '../components/AdvancedOptionsView';
 import { GameDirsView } from '../components/GameDirsView';
@@ -115,7 +115,7 @@ struct Index {
     }
     if (out.code === LAUNCH_ERR_MS_EXPIRED) {
       this.getUIContext().showAlertDialog({
-        title: $r('app.string.accounts_status_login_expired'),
+        title: msAuthErrorTitle(out.msError),
         message: msAuthErrorText(out.msError),
       });
       return;

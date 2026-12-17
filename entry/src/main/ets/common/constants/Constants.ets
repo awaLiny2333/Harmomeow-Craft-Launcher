@@ -9,6 +9,11 @@
 // 能力（Ability）文件也从这里取 LOG_DOMAIN，避免各处手写不一致。
 export const LOG_DOMAIN: number = 0x0001;
 
+// 跨进程账户变更事件：:game 进程启动前静默续期并写回 accounts.json 后发布，主进程据此
+// 重新装载 AccountState（AppStorageV2 只在进程内共享，不能跨 :game 进程感知写盘）。
+// 只在本应用内发布/订阅（发布方与订阅方都按 bundleName 限定）。
+export const COMMON_EVENT_ACCOUNTS_CHANGED: string = 'meow.liny.craft.awa.event.accounts_changed';
+
 // 路由：loadContent 使用的页面路径。路径与 main_pages.json 中注册的页面一一对应，
 // 修改页面结构时需同步此处与资源文件。
 export const ROUTE_INDEX: string = 'pages/Index';

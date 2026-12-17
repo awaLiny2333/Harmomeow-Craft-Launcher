@@ -35,7 +35,7 @@ import {
   LAUNCH_ERR_JRE_NOT_READY
 } from '../common/data/VersionLaunch';
 import { getInstallerState, InstallerState, INSTALL_ERR_FORGE_NO_INSTALLER, INSTALL_ERR_INSTALL, INSTALL_ERR_LOADER, INSTALL_ERR_MANIFEST, INSTALL_ERR_NO_WRITE, INSTALL_ERR_NONE, LOADER_KIND_FABRIC, LOADER_KIND_FORGE, LOADER_KIND_NEO_FORGE, LOADER_KIND_VANILLA } from '../common/state/InstallerState';
-import { msAuthErrorText } from './MsAuthErrorText';
+import { msAuthErrorText, msAuthErrorTitle } from './MsAuthErrorText';
 import { promptJreNotReady, JRE_ACTION_INSTALL } from './LaunchJrePrompt';
 import { getLauncherState, LauncherState } from '../common/state/LauncherState';
 import { AccountState, getAccountState } from '../common/state/AccountState';
@@ -599,7 +599,7 @@ export struct GameVersionsView {
     }
     if (out.code === LAUNCH_ERR_MS_EXPIRED) {
       this.getUIContext().showAlertDialog({
-        title: $r('app.string.accounts_status_login_expired'),
+        title: msAuthErrorTitle(out.msError),
         message: msAuthErrorText(out.msError),
       });
       return;

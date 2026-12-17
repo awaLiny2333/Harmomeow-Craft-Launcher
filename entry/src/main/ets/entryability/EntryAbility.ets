@@ -15,11 +15,14 @@
 
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { window, ThemeControl } from '@kit.ArkUI';
-import { IMMERSIVE_STATE, LOG_DOMAIN, ROUTE_INDEX, WINDOW_DECOR_HEIGHT } from '../common/constants/Constants';
+import {
+  COMMON_EVENT_ACCOUNTS_CHANGED, IMMERSIVE_STATE, LOG_DOMAIN, ROUTE_INDEX, WINDOW_DECOR_HEIGHT
+} from '../common/constants/Constants';
 import { MEOW_THEME } from '../common/theme/AppTheme';
 import { windowHolder } from '../common/state/WindowHolder';
+import { getAccountState } from '../common/state/AccountState';
 
 const LOG_TAG = 'EntryAbility';
 
@@ -30,6 +33,11 @@ const LOG_TAG = 'EntryAbility';
  * 窗口相关约定见各生命周期方法内的注释；日志统一走 LOG_DOMAIN/LOG_TAG。
  */
 export default class EntryAbility extends UIAbility {
+  /** :game 兜底续期后的跨进程账户变更订阅者（主进程 AccountState 的同步入口）。 */
+  private accountEventSubscriber: commonEventManager.CommonEventSubscriber | null = null;
+  /** 首屏内容已完成加载（AppStorageV2 可用）；作为前台 reload 的独立门，不依赖事件订阅是否成功。 */
+  private accountsUiReady: boolean = false;
+
   /**
    * Ability 创建：设置应用级配色模式跟随系统（不强制浅/深色）。
    * want / launchParam 是生命周期框架入参（可能为空场景由框架保证），这里暂不使用。
@@ -46,6 +54,16 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.accountsUiReady = false;
+    if (this.accountEventSubscriber !== null) {
+      try {
+        commonEventManager.unsubscribe(this.accountEventSubscriber);
+      } catch (e) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'account event unsubscribe failed: %{public}s',
+          (e as Error).message);
+      }
+      this.accountEventSubscriber = null;
+    }
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s', 'Ability onDestroy');
   }
 
@@ -86,7 +104,49 @@ export default class EntryAbility extends UIAbility {
       }
 
       hilog.info(LOG_DOMAIN, LOG_TAG, 'Succeeded in loading the content.');
+      // 首页内容已加载（AppStorageV2 已可用）后再订阅；游戏窗口只能从首页启动，订阅必然先于事件。
+      this.accountsUiReady = true;
+      this.subscribeAccountsChanged();
     });
+  }
+
+  /**
+   * 订阅 :game 进程的账户变更事件。
+   * 触发源只有 GameLauncher：它在启动前兜底续期（正常情况下主进程预检已经续期，走不到）成功后发布。
+   * 主进程收到后以 accounts.json 为唯一事实源重新装载 AccountState，卡片/下拉随之刷新。
+   */
+  private subscribeAccountsChanged(): void {
+    if (this.accountEventSubscriber !== null) {
+      return;
+    }
+    try {
+      const info: commonEventManager.CommonEventSubscribeInfo = {
+        events: [COMMON_EVENT_ACCOUNTS_CHANGED],
+        publisherBundleName: this.context.abilityInfo.bundleName
+      };
+      const subscriber = commonEventManager.createSubscriberSync(info);
+      this.accountEventSubscriber = subscriber;
+      commonEventManager.subscribe(subscriber,
+        (err: BusinessError, data: commonEventManager.CommonEventData) => {
+          if (err) {
+            hilog.warn(LOG_DOMAIN, LOG_TAG, 'account event subscribe error: %{public}s',
+              JSON.stringify(err));
+            return;
+          }
+          hilog.info(LOG_DOMAIN, LOG_TAG, 'account event %{public}s received',
+            data.event);
+          try {
+            getAccountState().reload(this.context);
+          } catch (e) {
+            hilog.warn(LOG_DOMAIN, LOG_TAG, 'account state reload on event failed: %{public}s',
+              (e as Error).message);
+          }
+        });
+    } catch (e) {
+      this.accountEventSubscriber = null;
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'create account event subscriber failed: %{public}s',
+        (e as Error).message);
+    }
   }
 
   /** 窗口销毁：释放 UI 相关资源。 */
@@ -96,6 +156,16 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s', 'Ability onForeground');
+    // 兜底收敛：事件可能在主进程不可订阅时丢失（或将来出现其它写盘方）；回到前台时以磁盘为准重读。
+    // 门用 accountsUiReady 而不是订阅者是否创建成功 —— 事件通道失效时这条兜底仍然有效。
+    if (this.accountsUiReady) {
+      try {
+        getAccountState().reload(this.context);
+      } catch (e) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'account state reload on foreground failed: %{public}s',
+          (e as Error).message);
+      }
+    }
   }
 
   onBackground(): void {

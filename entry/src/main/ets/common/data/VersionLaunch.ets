@@ -1,11 +1,16 @@
 import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Account, AccountsTools, ACCOUNT_TYPE_MICROSOFT } from './AccountsTools';
 import { asMsAuthError, MsAuthError } from './MicrosoftAuth';
 import { GameVersion } from './VersionScanner';
 import { checkLaunchJre } from './GameLauncher';
 import { GameLaunchParams } from '../state/GameLaunchParams';
 import { windowHolder } from '../state/WindowHolder';
+import { getAccountState } from '../state/AccountState';
 import { WINDOW_DEFAULT_H, WINDOW_DEFAULT_W, WINDOW_DEFAULT_X, WINDOW_DEFAULT_Y } from '../constants/LaunchDefaults';
+
+const LOG_DOMAIN = 0x0001;
+const LOG_TAG = 'VersionLaunch';
 
 /**
  * 主进程侧"启动一个已安装版本"的共享编排（与具体 UI 组件解耦）。
@@ -88,6 +93,15 @@ export async function launchInMainProcess(ctx: common.UIAbilityContext,
       out.code = LAUNCH_ERR_MS_EXPIRED;
       out.msError = asMsAuthError(e as Error);
       return out;
+    }
+    // 续期可能已在上面写回 accounts.json（refreshToken 会轮换）；AccountState 是主进程里的内存镜像，
+    // 不会自己感知文件变化 —— 打开游戏窗口前必须从磁盘重新装载，否则账户卡片仍显示旧 notAfter，
+    // 且卡片上的“刷新”会拿旧 refreshToken 去续期。即使本次没有实际续期也 reload：以磁盘为准消除漂移。
+    try {
+      getAccountState().reload(ctx);
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'account state reload after preflight failed: %{public}s',
+        (e as Error).message);
     }
   }
   const params: GameLaunchParams = {

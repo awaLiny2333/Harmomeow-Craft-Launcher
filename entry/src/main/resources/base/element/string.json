@@ -573,6 +573,26 @@
       "value": "微软登录失败（HTTP %d）"
     },
     {
+      "name": "ms_err_accounts_write_failed",
+      "value": "保存账户凭证失败，请检查可用存储空间"
+    },
+    {
+      "name": "ms_err_account_not_found",
+      "value": "账户不存在或已被移除"
+    },
+    {
+      "name": "ms_err_profile_changed",
+      "value": "返回的账户身份与当前账户不一致，请重新登录"
+    },
+    {
+      "name": "ms_err_account_changed",
+      "value": "账户状态已发生变化，请重试"
+    },
+    {
+      "name": "ms_err_title",
+      "value": "Microsoft 账户认证失败"
+    },
+    {
       "name": "advanced_title",
       "value": "高级选项"
     },
