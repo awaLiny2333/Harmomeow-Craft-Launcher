@@ -1,3 +1,17 @@
+/* ============================================================================
+ * Meowcraft delta overlay of upstream ref/gl4es/src/gl/texture.c (v1.1.6-91-g81547d98 / 1.1.7).
+ * Full-file overlay, not a patch -> merge upstream changes by hand.
+ *
+ * WHY: MC 1.16.5's main FBO creates its depth attachment with unsized
+ * GL_DEPTH_COMPONENT + GL_FLOAT; upstream forces GL_UNSIGNED_SHORT (16-bit), which
+ * causes cloud z-fighting. Select GL_UNSIGNED_INT (24-bit) when GL_OES_depth24 is
+ * present; also size the attached-depth renderbuffer resize by hardext.depth24 and
+ * log the first depth texture allocation once ([meow-gl4es] depth-tex ...).
+ *
+ * Scope: GL_DEPTH_COMPONENT16 stays 16-bit only when type==GL_UNSIGNED_SHORT;
+ * internalformat=GL_DEPTH_COMPONENT24 still has no swizzle_internalformat() mapping
+ * (upstream gap). Line-number shifts change the binary -> rebuild + update digests.
+ * ============================================================================ */
 #include "texture.h"
 
 #include "../glx/hardext.h"
@@ -380,13 +394,16 @@ static void *swizzle_texture(GLsizei width, GLsizei height,
             case GL_DEPTH_COMPONENT32:
                 if(hardext.depthtex) {
                     if(dest_type==GL_UNSIGNED_BYTE) {
-                        /* Meowcraft: line above initializes dest_type=GL_UNSIGNED_BYTE, ignoring *type.
-                         * Preserve 24-bit depth (via GL_UNSIGNED_INT when GL_OES_depth24 is present) for
-                         * unsized GL_DEPTH_COMPONENT + GL_FLOAT/GL_UNSIGNED_INT (e.g. MC 1.16.5 main FBO)
-                         * instead of silently downgrading to 16-bit (which causes severe cloud z-fighting). */
-                        if(*format==GL_DEPTH_COMPONENT32 || *format==GL_DEPTH_COMPONENT24)
-                            dest_type = GL_UNSIGNED_INT;
-                        else if(*format==GL_DEPTH_COMPONENT16 || *type==GL_UNSIGNED_SHORT)
+                        /* Meowcraft: dest_type is initialized to GL_UNSIGNED_BYTE, ignoring the caller's
+                         * *type. Depth requests reach here normalized to *format==GL_DEPTH_COMPONENT
+                         * (swizzle_internalformat maps 16/32 to GL_DEPTH_COMPONENT; 24 is not mapped),
+                         * so *type is the only caller signal we can honor:
+                         *   GL_UNSIGNED_SHORT -> keep 16-bit;
+                         *   anything else (e.g. MC 1.16.5 main FBO's GL_FLOAT) -> GL_UNSIGNED_INT
+                         *   (24-bit) when GL_OES_depth24 is present, else fall back to 16-bit.
+                         * Explicit GL_DEPTH_COMPONENT16 is therefore only kept 16-bit with
+                         * type==GL_UNSIGNED_SHORT; see README v50 for the exact scope. */
+                        if(*type==GL_UNSIGNED_SHORT)
                             dest_type = GL_UNSIGNED_SHORT;
                         else
                             dest_type = (hardext.depth24)?GL_UNSIGNED_INT:GL_UNSIGNED_SHORT;

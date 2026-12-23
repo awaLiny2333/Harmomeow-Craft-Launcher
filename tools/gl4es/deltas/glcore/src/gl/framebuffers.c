@@ -1,3 +1,15 @@
+/* ============================================================================
+ * Meowcraft delta overlay of upstream ref/gl4es/src/gl/framebuffers.c (v1.1.6-91-g81547d98 / 1.1.7).
+ * Full-file overlay, not a patch -> merge upstream changes by hand.
+ *
+ * WHY: when GL_OES_depth_texture is unavailable (or a depth/stencil fallback is
+ * taken), the attached RBO and glRenderbufferStorage(GL_DEPTH_COMPONENT/32) used to
+ * hardcode GL_DEPTH_COMPONENT16. Prefer GL_DEPTH_COMPONENT24 when GL_OES_depth24 is
+ * present, report the real 24/16 depth size, and log the first RBO fallback once
+ * ([meow-gl4es] depth-rbo fallback ...).
+ *
+ * Line-number shifts change the binary -> rebuild + update the delta/artifact digests.
+ * ============================================================================ */
 #include "framebuffers.h"
 
 #include "../glx/hardext.h"
@@ -23,6 +35,9 @@ KHASH_MAP_IMPL_INT(framebufferlist_t, glframebuffer_t *);
 
 int npot(int n);
 int wrap_npot(GLenum wrap);
+
+/* Meowcraft: one-shot log shared by both !hardext.depthtex RBO fallback sites. */
+static int s_meowDepthRboLogged = 0;
 
 glframebuffer_t* find_framebuffer(GLuint framebuffer) {
     // Get a framebuffer based on ID
@@ -623,13 +638,10 @@ void APIENTRY_GL4ES gl4es_glFramebufferTexture2D(GLenum target, GLenum attachmen
                 gl4es_glGenRenderbuffers(1, &tex->renderdepth);
                 gl4es_glBindRenderbuffer(GL_RENDERBUFFER, tex->renderdepth);
                 GLenum depth_fmt = (hardext.depth24)?GL_DEPTH_COMPONENT24:GL_DEPTH_COMPONENT16;
-                {
-                    static int s_meowDepthRboLogged = 0;
-                    if(!s_meowDepthRboLogged) {
-                        s_meowDepthRboLogged = 1;
-                        fprintf(stderr, "[meow-gl4es] depth-rbo fallback depthtex=%d depth24=%d -> ifmt=0x%X\n",
-                            hardext.depthtex, hardext.depth24, (unsigned)depth_fmt);
-                    }
+                if(!s_meowDepthRboLogged) {
+                    s_meowDepthRboLogged = 1;
+                    fprintf(stderr, "[meow-gl4es] depth-rbo fallback depthtex=%d depth24=%d -> ifmt=0x%X\n",
+                        hardext.depthtex, hardext.depth24, (unsigned)depth_fmt);
                 }
                 gl4es_glRenderbufferStorage(GL_RENDERBUFFER, depth_fmt, twidth, theight);
                 gl4es_glBindRenderbuffer(GL_RENDERBUFFER, 0);
@@ -770,13 +782,10 @@ void APIENTRY_GL4ES gl4es_glFramebufferTexture2D(GLenum target, GLenum attachmen
                     gl4es_glGenRenderbuffers(1, &tex->renderdepth);
                     gl4es_glBindRenderbuffer(GL_RENDERBUFFER, tex->renderdepth);
                     GLenum depth_fmt = (hardext.depth24)?GL_DEPTH_COMPONENT24:GL_DEPTH_COMPONENT16;
-                    {
-                        static int s_meowDepthRboLogged = 0;
-                        if(!s_meowDepthRboLogged) {
-                            s_meowDepthRboLogged = 1;
-                            fprintf(stderr, "[meow-gl4es] depth-rbo fallback depthtex=%d depth24=%d -> ifmt=0x%X\n",
-                                hardext.depthtex, hardext.depth24, (unsigned)depth_fmt);
-                        }
+                    if(!s_meowDepthRboLogged) {
+                        s_meowDepthRboLogged = 1;
+                        fprintf(stderr, "[meow-gl4es] depth-rbo fallback depthtex=%d depth24=%d -> ifmt=0x%X\n",
+                            hardext.depthtex, hardext.depth24, (unsigned)depth_fmt);
                     }
                     gl4es_glRenderbufferStorage(GL_RENDERBUFFER, depth_fmt, twidth, theight);
                     gl4es_glBindRenderbuffer(GL_RENDERBUFFER, 0);
@@ -1193,7 +1202,7 @@ void APIENTRY_GL4ES gl4es_glGetFramebufferAttachmentParameteriv(GLenum target, G
             *params = GetAttachment(fb, attachment);
             //TODO: Check all this?!
             if (*params)
-                *params = 16;   //Depth buffer is 16 on GLES. No check for 24 bits here...
+                *params = (hardext.depth24)?24:16;   // Meowcraft: mirror the RBO fallback format (24 when GL_OES_depth24, else 16).
             return;
         }
         // check if it's depth/stencil 16/8, in that case, lie by spoofing 24/8 or some FNA game will fail
