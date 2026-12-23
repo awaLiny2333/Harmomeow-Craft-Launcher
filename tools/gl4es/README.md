@@ -218,4 +218,30 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
   - `[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`
   - 无 `LIBGL:` / 帧缓冲错误；云层底面阶梯状亮白伪影与缝隙消失，用户已实机确认修复生效。
 
+## Meowcraft delta：Sodium 0.2.0 `gl4es3` 进世界崩溃与错绘修复（2026-12-23）
+
+**触发场景**：MC 1.16.5 Fabric + Sodium 0.2.0（`gl4es3` 后端）进入世界即触发主渲染线程 `SIGSEGV`（`use_compact_vertex_format: true`）；关闭紧凑顶点格式后虽不崩溃，但每个区块仅渲染出首格 1 个面。
+
+**根因**：
+1. `drawing.c` 的 `should_intercept_render()` 调用 `valid_vertex_type(ATT_VERTEX.type)`；上游 `enum_info.h` 未包含 `GL_UNSIGNED_SHORT`（Sodium 0.2.0 紧凑顶点格式 `HFPModelVertexType` 将 `a_Pos` 绑在 attrib `0` 且类型为 `GL_UNSIGNED_SHORT`），即使 `hardext.esversion > 1`（GLES 2/3 原生支持）也会误判为需要拦截，走入 `arrays_to_renderlist()` → `copy_gl_pointer_*()`，将 VBO 偏移直接当作 CPU 指针解引用导致 `SIGSEGV`；
+2. `drawing.c` 的 `gl4es_glMultiDrawArrays(GL_QUADS)` 存在上游笔误 `for (int k=0, j=indfirst; k+3<indcnt; k+=4, k+=4)`（未递增 `j`），导致每个区块只画出 `indfirst` 处的 1 个面且 `indices` 尾部为未初始化堆内存；此外 `GLushort` 索引在 `first + count > 65535` 时会溢出。
+
+**改法**（覆盖式 delta，更新 `drawing.c` 与 `fog.c` tag）：
+- `deltas/glcore/src/gl/drawing.c`：
+  - `should_intercept_render()` 在 `hardext.esversion > 1` 时放行 `GL_UNSIGNED_SHORT`；
+  - `gl4es_glMultiDrawArrays(GL_QUADS)` 修复 `k+=4, k+=4` → `k+=4, j+=4`，并在 `first + count > 65535` 且 `hardext.elementuint` 时回退到 `GLuint` 索引缓冲；首次调用输出一行自证日志 `[meow-gl4es] mda(QUADS) ...`。
+- `deltas/glcore/src/gl/fog.c`：`MEOW_GL4ES_BUILD_TAG` 更新为 `2026-12-23-sodium-fix`。
+
+**产物 / 校验**：
+- tag = `2026-12-23-sodium-fix`
+- sha256 = `f8c27e9919318962c781c7b3fc2c54fb69386f18d65741b16c436bc52c758ade`，**1,276,880 B**（与 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` 及 `natives.manifest` 一致）
+- `delta-content-sha256` = `63989b0cf689dd864981d746edd024b8bdb6de1056c88a3a012f52fe1d8473c0`
+- 同 SDK + 同路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-12-23 实测）。
+- MatePad Edge（`1.16.5-fabric-0194`，`gl4es3`，`glthread=0`，Iris `enableShaders=false`，Sodium 全部性能选项开启含 `use_compact_vertex_format: true` / `use_chunk_multidraw: true` / `use_vertex_array_objects: true` / `allow_direct_memory_access: true`）实机日志：
+  - `[meow-gl4es] build=2026-12-23-sodium-fix force_radial=1`
+  - `[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`
+  - `[meow-gl4es] mda(QUADS) first=0 count=152 primcount=7 uint=1`
+  - 进世界稳定无崩溃，画面完整无伪影。
+
+
 

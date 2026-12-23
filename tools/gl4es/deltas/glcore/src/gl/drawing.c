@@ -279,8 +279,15 @@ static inline bool should_intercept_render(GLenum mode) {
         return true;
     //if (glstate->vao->vertex || glstate->vao->elements)
     //    return false;   // don't try to intercept VAO
+    const GLenum vtype = glstate->vao->vertexattrib[ATT_VERTEX].type;
+    /* Meowcraft delta: GLES 2/3 glVertexAttribPointer natively accepts GL_UNSIGNED_SHORT
+     * (used by Sodium 0.2.0 compact vertex format HFPModelVertexType); letting it fall into
+     * valid_vertex_type()==false intercepted VBO-backed draws into arrays_to_renderlist(),
+     * where copy_gl_pointer_* dereferenced raw VBO offsets as CPU pointers -> SIGSEGV. */
+    const bool vtype_ok = valid_vertex_type(vtype) ||
+        (hardext.esversion > 1 && vtype == GL_UNSIGNED_SHORT);
     return (
-        (glstate->vao->vertexattrib[ATT_VERTEX].enabled && ! valid_vertex_type(glstate->vao->vertexattrib[ATT_VERTEX].type)) ||
+        (glstate->vao->vertexattrib[ATT_VERTEX].enabled && !vtype_ok) ||
         (mode == GL_LINES && glstate->enable.line_stipple) ||
         /*(mode == GL_QUADS) ||*/ (glstate->list.active && !glstate->list.pending)
     );
@@ -869,12 +876,60 @@ void APIENTRY_GL4ES gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, co
                 static GLushort *indices = NULL;
                 static int indcnt = 0;
                 static int indfirst = 0;
+                static int mda_logged = 0;
+                static int mda_u32_logged = 0;
                 /* Meowcraft delta (candidate #3): the THIRD process-global GL_QUADS index cache
                  * (glDrawArrays and glDrawArraysInstanced are already locked).  Same leaf lock --
                  * no gl4es call under it re-enters this file.  This branch's only exit is the loop
-                 * `continue` below, so the unlock sits immediately before it (no early return). */
+                 * `continue` below, so the unlock sits immediately before it (no early return).
+                 * Also fix upstream typo `k+=4, k+=4` -> `k+=4, j+=4` (which drew only 1 quad per
+                 * batch and left the tail of `indices` uninitialized) and use GLuint when
+                 * first+count exceeds GLushort range. */
                 static pthread_mutex_t quads_lock = PTHREAD_MUTEX_INITIALIZER;
                 pthread_mutex_lock(&quads_lock);
+                if (!mda_logged) {
+                    mda_logged = 1;
+                    fprintf(stderr, "[meow-gl4es] mda(QUADS) first=%d count=%d primcount=%d uint=%d\n",
+                            first, count, primcount, hardext.elementuint);
+                }
+                if (first < 0 || (long long)first + (long long)count > 65535LL) {
+                    if (hardext.elementuint && first >= 0) {
+                        static GLuint *uindices = NULL;
+                        static int uindcnt = 0;
+                        static int uindfirst = -1;
+                        if (!mda_u32_logged) {
+                            mda_u32_logged = 1;
+                            fprintf(stderr, "[meow-gl4es] mda(QUADS) u32 fallback first=%d count=%d\n",
+                                    first, count);
+                        }
+                        if ((uindcnt < count) || (uindfirst != first)) {
+                            if (uindcnt < count) {
+                                uindcnt = count;
+                                if (uindices) free(uindices);
+                                uindices = (GLuint*)malloc(sizeof(GLuint)*((size_t)uindcnt*3/2));
+                            }
+                            uindfirst = first;
+                            GLuint *p = uindices;
+                            for (int k=0; k+3<uindcnt; k+=4) {
+                                GLuint j = (GLuint)uindfirst + (GLuint)k;
+                                *(p++) = j + 0;
+                                *(p++) = j + 1;
+                                *(p++) = j + 2;
+
+                                *(p++) = j + 0;
+                                *(p++) = j + 2;
+                                *(p++) = j + 3;
+                            }
+                        }
+                        GLuint old_index = wantBufferIndex(0);
+                        glDrawElementsCommon(GL_TRIANGLES, 0, count*3/2, count, NULL, uindices, 1);
+                        wantBufferIndex(old_index);
+                        pthread_mutex_unlock(&quads_lock);
+                        continue;
+                    }
+                    pthread_mutex_unlock(&quads_lock);
+                    continue;
+                }
                 int realfirst = ((first%4)==0)?0:first;
                 int realcount = count + (first-realfirst);
                 if((indcnt < realcount) || (indfirst!=realfirst)) {
@@ -885,7 +940,7 @@ void APIENTRY_GL4ES gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, co
                     }
                     indfirst = realfirst;
                     GLushort *p = indices;
-                    for (int k=0, j=indfirst; k+3<indcnt; k+=4, k+=4) {
+                    for (int k=0, j=indfirst; k+3<indcnt; k+=4, j+=4) {
                             *(p++) = j + 0;
                             *(p++) = j + 1;
                             *(p++) = j + 2;
