@@ -3,15 +3,14 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   BORDER_RADIUS, LAYOUT_MARGIN_HAIRLINE, LAYOUT_PADDING_SMALL, LAYOUT_SPACE, LAYOUT_SPACE_SMALL,
-  OPACITY_SECONDARY
+  LOG_DOMAIN, OPACITY_SECONDARY
 } from '../common/constants/Constants';
 import { Account, AccountsTools, ACCOUNT_TYPE_MICROSOFT, formatExpiry, isValidPlayerName } from '../common/data/AccountsTools';
 import { AccountState, getAccountState } from '../common/state/AccountState';
-import { asMsAuthError, DeviceCode, loginMicrosoft } from '../common/data/MicrosoftAuth';
+import { asMsAuthError, DeviceCode, loginMicrosoft, MsAuthErrorCode } from '../common/data/MicrosoftAuth';
 import { msAuthErrorText } from './MsAuthErrorText';
 import { SettingsTools } from '../common/data/SettingsTools';
 
-const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'AccountView';
 
 /**
@@ -173,8 +172,8 @@ export struct AccountView {
       const err = asMsAuthError(e as Error);
       this.state.msError = err;
       hilog.error(LOG_DOMAIN, LOG_TAG,
-        'ms-login: failed code=%{public}s status=%{public}d detail=%{public}s',
-        err.code.toString(), err.status, err.detail);
+        'ms-login: failed account=%{public}s code=%{public}s status=%{public}d',
+        updateId.length > 0 ? updateId : '(new)', MsAuthErrorCode[err.code], err.status);
     } finally {
       this.state.msLoggingIn = false;
       this.state.msDeviceUserCode = '';
@@ -201,8 +200,8 @@ export struct AccountView {
       const err = asMsAuthError(e as Error);
       this.state.msError = err;
       hilog.error(LOG_DOMAIN, LOG_TAG,
-        'ms-refresh: failed account=%{public}s code=%{public}s status=%{public}d detail=%{public}s',
-        account.id, err.code.toString(), err.status, err.detail);
+        'ms-refresh: failed account=%{public}s code=%{public}s status=%{public}d',
+        account.id, MsAuthErrorCode[err.code], err.status);
     } finally {
       this.state.msLoggingIn = false;
     }
@@ -215,7 +214,11 @@ export struct AccountView {
     try {
       new AccountsTools(this.context()).logoutMicrosoft(account.id);
     } catch (e) {
-      this.state.accountsError = asMsAuthError(e as Error);
+      const err = asMsAuthError(e as Error);
+      this.state.accountsError = err;
+      hilog.error(LOG_DOMAIN, LOG_TAG,
+        'ms-logout: failed account=%{public}s code=%{public}s status=%{public}d',
+        account.id, MsAuthErrorCode[err.code], err.status);
       return;
     }
     this.state.reload(this.context());

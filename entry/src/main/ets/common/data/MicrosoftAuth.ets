@@ -1,22 +1,29 @@
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { LOG_DOMAIN } from '../constants/Constants';
 
-const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'MicrosoftAuth';
+// 日志脱敏/摘要上限（集中常量，避免散落 magic number）。
+const LOG_TOKEN_PREFIX_LEN: number = 4;
+const LOG_CLIENT_ID_PREFIX_LEN: number = 8;
+const LOG_FIELD_MAX_LEN: number = 64;
+const LOG_MAX_ERROR_CODES: number = 8;
+const LOG_MAX_AADSTS_CODES: number = 4;
 
 /**
  * ⚠️ 日志铁律：**绝不打印 token / device_code / refresh_token 本身**。
- * 只打"有没有、多长、前 6 位"这种可用于区分但不可复用的信息。
+ * 只打"有没有、前 4 位"这种可用于区分但不可复用的信息（与 GameLauncher.maskCredentials 同口径，
+ * 不记录长度）。
  * 账户凭据一旦进 hilog 就等于泄露（hilog 落盘、可被其它调试工具读）。
  */
-function maskToken(t: string | undefined): string {
-  if (t === undefined || t.length === 0) {
+function maskToken(t: string | undefined | null): string {
+  if (t === undefined || t === null || t.length === 0) {
     return '(none)';
   }
-  if (t.length <= 6) {
+  if (t.length <= LOG_TOKEN_PREFIX_LEN) {
     return '***';
   }
-  return `${t.substring(0, 6)}…(len=${t.length})`;
+  return `${t.substring(0, LOG_TOKEN_PREFIX_LEN)}(masked)`;
 }
 
 /**
@@ -224,15 +231,124 @@ function formBody(pairs: string[][]): string {
   return parts.join('&');
 }
 
-/** 日志用端点短名：只保留 host + path，丢掉 query（query 里可能有 code/token）。 */
+/** 日志用端点短名：只保留 scheme + host + path，丢掉 query 与 fragment（其中可能有 code/token）。 */
 function endpointOf(url: string): string {
+  let end = url.length;
   const q = url.indexOf('?');
-  return q >= 0 ? url.substring(0, q) : url;
+  if (q >= 0 && q < end) {
+    end = q;
+  }
+  const h = url.indexOf('#');
+  if (h >= 0 && h < end) {
+    end = h;
+  }
+  return end === url.length ? url : url.substring(0, end);
 }
 
-/** 截断过长的响应体（错误时用；600 字符够看清 error/error_description）。 */
-function clip(s: string): string {
-  return s.length > 600 ? `${s.substring(0, 600)}…(truncated)` : s;
+/** 错误响应体里可安全进日志的字段（上游 error_description 等自由文本不整体输出）。 */
+interface ErrorBody {
+  error?: string;
+  error_codes?: number[];
+  error_description?: string;
+  trace_id?: string;
+  correlation_id?: string;
+  XErr?: number;
+}
+
+/** 解析错误响应 JSON；非 JSON / 非对象返回 null。 */
+function parseErrorBody(text: string): ErrorBody | null {
+  let raw: ErrorBody;
+  try {
+    raw = JSON.parse(text) as ErrorBody;
+  } catch {
+    return null;
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  return raw;
+}
+
+/** 清洗上游自由文本：折叠空白并截断，避免超长/多行。 */
+function safeFieldValue(v: string, max: number): string {
+  const oneLine = v.replace(/\s+/g, ' ');
+  return oneLine.length > max ? `${oneLine.substring(0, max)}…` : oneLine;
+}
+
+/** 从 error_description 提取 AADSTS 错误码（去重，最多 max 个）。 */
+function extractAadstsCodes(desc: string, max: number): string[] {
+  const out: string[] = [];
+  const matches: RegExpMatchArray | null = desc.match(/AADSTS\d+/g);
+  if (matches === null) {
+    return out;
+  }
+  for (const code of matches) {
+    if (out.indexOf(code) < 0) {
+      out.push(code);
+    }
+    if (out.length >= max) {
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * 把 HTTP>=400 响应体压成安全摘要：只留结构化错误标识与追踪 id，
+ * 不输出 error_description 原文（可能含账号 PII）。非 JSON 只记类型与长度。
+ */
+function safeErrorSummary(text: string): string {
+  if (text.length === 0) {
+    return '(empty)';
+  }
+  const body = parseErrorBody(text);
+  if (body === null) {
+    const kind = text.startsWith('<') ? 'html' : 'text';
+    return `non-JSON ${kind} body (chars=${text.length})`;
+  }
+  const parts: string[] = [];
+  if (typeof body.error === 'string' && body.error.length > 0) {
+    parts.push(`error=${safeFieldValue(body.error, LOG_FIELD_MAX_LEN)}`);
+  }
+  if (Array.isArray(body.error_codes)) {
+    const codes: string[] = [];
+    for (const n of body.error_codes) {
+      if (typeof n === 'number') {
+        codes.push(`${n}`);
+      }
+      if (codes.length >= LOG_MAX_ERROR_CODES) {
+        break;
+      }
+    }
+    if (codes.length > 0) {
+      parts.push(`codes=${codes.join(',')}`);
+    }
+  }
+  if (typeof body.trace_id === 'string' && body.trace_id.length > 0) {
+    parts.push(`trace=${safeFieldValue(body.trace_id, LOG_FIELD_MAX_LEN)}`);
+  }
+  if (typeof body.correlation_id === 'string' && body.correlation_id.length > 0) {
+    parts.push(`corr=${safeFieldValue(body.correlation_id, LOG_FIELD_MAX_LEN)}`);
+  }
+  if (typeof body.XErr === 'number' && body.XErr !== 0) {
+    parts.push(`xerr=${body.XErr}`);
+  }
+  if (typeof body.error_description === 'string' && body.error_description.length > 0) {
+    const aadsts = extractAadstsCodes(body.error_description, LOG_MAX_AADSTS_CODES);
+    if (aadsts.length > 0) {
+      parts.push(`aadsts=${aadsts.join(',')}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(' ') : `json body (chars=${text.length}, no error fields)`;
+}
+
+/** 设备码轮询的正常等待态（HTTP 400 属预期，不按 error 记录响应体）。 */
+function isExpectedDeviceFlowWait(text: string): boolean {
+  const body = parseErrorBody(text);
+  if (body === null) {
+    return false;
+  }
+  return body.error === 'authorization_pending' || body.error === 'slow_down';
 }
 
 async function httpSend(url: string, method: http.RequestMethod, header: Record<string, string>,
@@ -255,9 +371,10 @@ async function httpSend(url: string, method: http.RequestMethod, header: Record<
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s %{public}s -> %{public}d (%{public}dms, %{public}dB)',
       method === http.RequestMethod.POST ? 'POST' : 'GET', endpointOf(url),
       resp.responseCode, Date.now() - t0, text.length);
-    if (resp.responseCode >= 400) {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, '%{public}s %{public}s body: %{public}s',
-        method === http.RequestMethod.POST ? 'POST' : 'GET', endpointOf(url), clip(text));
+    if (resp.responseCode >= 400 && !isExpectedDeviceFlowWait(text)) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '%{public}s %{public}s http=%{public}d error: %{public}s',
+        method === http.RequestMethod.POST ? 'POST' : 'GET', endpointOf(url), resp.responseCode,
+        safeErrorSummary(text));
     }
     return { code: resp.responseCode, text: text };
   } catch (e) {
@@ -310,7 +427,7 @@ function requireClientId(clientId: string): void {
 export async function requestDeviceCode(clientId: string): Promise<DeviceCode> {
   requireClientId(clientId);
   hilog.info(LOG_DOMAIN, LOG_TAG, 'device code: requesting (client_id=%{public}s)',
-    clientId.substring(0, 8) + '…');
+    clientId.substring(0, LOG_CLIENT_ID_PREFIX_LEN) + '…');
   const r = await postForm(DEVICE_CODE_URL, [['client_id', clientId], ['scope', SCOPE]]);
   const body = JSON.parse(r.text) as DeviceCodeResp;
   if (r.code !== 200 || body.device_code === undefined || body.user_code === undefined) {
@@ -457,8 +574,10 @@ export async function loginWithXbox(uhs: string, xstsToken: string): Promise<McL
   const r = await postJson(MC_LOGIN_URL, json, '');
   const body = JSON.parse(r.text) as McLoginResp;
   if (r.code !== 200 || body.access_token === undefined) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, 'mc-login: failed code=%{public}d err=%{public}s',
-      r.code, body.errorMessage ?? body.error ?? '(none)');
+    const errTag = (typeof body.error === 'string' && body.error.length > 0)
+      ? safeFieldValue(body.error, LOG_FIELD_MAX_LEN) : '(none)';
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'mc-login: failed code=%{public}d error=%{public}s',
+      r.code, errTag);
     throw new MsAuthError(MsAuthErrorCode.MC_LOGIN_HTTP, r.code);
   }
   const expiresIn = body.expires_in ?? 86400;
@@ -550,6 +669,7 @@ async function finishWithMsa(msa: TokenResp, fallbackRefreshToken: string = ''):
   const xsts = await authorizeXsts(xbl.token);
   if (xsts.uhs !== xbl.uhs) {
     // XSTS 的 user hash 必须与 XBL 授权返回的一致（HMCL 同等校验）；否则视为响应异常。
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'xsts: uhs mismatch');
     throw new MsAuthError(MsAuthErrorCode.XSTS_BAD_RESPONSE, 0, 'uhs mismatch');
   }
   const login = await loginWithXbox(xsts.uhs, xsts.token);

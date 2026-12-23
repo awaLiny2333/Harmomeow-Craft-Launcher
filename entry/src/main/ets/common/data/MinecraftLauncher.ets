@@ -431,7 +431,7 @@ export function buildLaunchArgv(opts: LaunchOptions): string[] {
   argv.push(`-Duser.language=${LOCALE_LANGUAGE}`);
   argv.push(`-Duser.country=${LOCALE_COUNTRY}`);
   argv.push(`-Duser.timezone=${LOCALE_TIMEZONE}`);
-  // 控制台/日志编码（详见 LaunchDefaults.JVM_ENCODING_ARGS；不改变 sun.jnu.encoding 文件名编码）。
+  // 默认字符集 / 控制台 / 日志编码（详见 LaunchDefaults.JVM_ENCODING_ARGS；不改变 sun.jnu.encoding 文件名编码）。
   argv.push(...JVM_ENCODING_ARGS);
   argv.push('-Dlog4j2.formatMsgNoLookups=true');
   // Tools.getMinecraftArgs 会读 Server_Ip 属性并 isBlank() 判空（历史启动器 JVMLauncher 同款）；
