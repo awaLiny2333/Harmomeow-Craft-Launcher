@@ -14,9 +14,9 @@ static void *mock_current_ctx(void) { return mock_ctx; }
 enum { LOG_APP, LOG_INFO, LOG_DOMAIN };
 static const char LOG_TAG[]="MeowGlGuard";
 static int logs;
-static void OH_LOG_Print(int app,int level,int domain,const char *tag,const char *text) {
+static void OH_LOG_Print(int app,int level,int domain,const char *tag,const char *text, ...) {
     CHECK(app==LOG_APP && level==LOG_INFO && domain==LOG_DOMAIN && tag==LOG_TAG);
-    CHECK(strstr(text,"QUADS enabled for 1.16.5")); ++logs;
+    if (strstr(text,"QUADS enabled for 1.16.5")) ++logs;
 }
 #include "../../../libs/meowcraftlib/src/main/cpp/meowcraftbridge/meowglquads.h"
 
@@ -70,11 +70,14 @@ static void useProg(unsigned p) { state[0x8b8d]=(int)p; }
 static void enableCap(unsigned c) { if (c<65536 && state[c]!=-1234) state[c]=1; }
 static void disableCap(unsigned c) { if (c<65536 && state[c]!=-1234) state[c]=0; }
 
-static int orig, converted, expectedFirst, expectedN, expectEbo;
+static int orig, multiOrig, converted, expectedFirst, expectedN, expectEbo;
 static unsigned expectedMode;
 static const void *held16[2], *held32[2];
 static void draw(unsigned mode,int first,int n) {
     CHECK(mode==expectedMode && first==expectedFirst && n==expectedN); ++orig;
+}
+static void multiDraw(unsigned mode,const int *first,const int *count,int drawcount) {
+    (void)mode; (void)first; (void)count; (void)drawcount; ++multiOrig;
 }
 static void other(void) {}
 static void range(unsigned mode,unsigned start,unsigned end,int n,unsigned type,const void *data,int base) {
@@ -227,6 +230,35 @@ int main(int argc,char **argv) {
     /* 切换上下文时重建缓存与 EBO；EBO 分配失败时回退到客户端索引表。 */
     mock_ctx=&ctx2; eboFailSize=1; expectEbo=0;
     call(7,0,16,1); CHECK(eboUploads==4);
+
+    /* glMultiDrawArrays(GL_QUADS) 允许着色器程序绑定并复用脏追踪缓存。 */
+    eboFailSize=0; mock_ctx=&ctx1; expectEbo=1;
+    QuadsMultiDrawArrays hMulti=(QuadsMultiDrawArrays)quads_wrap("glMultiDrawArrays",(GlProc)multiDraw);
+    CHECK(hMulti==quads_multi_draw_arrays);
+    hUse(17);
+    {
+        /* glDrawArrays 在 prog!=0 时仍须回退。 */
+        call(7,0,8,0);
+        int fs[3]={12,99,12}, cs[3]={8,0,8};
+        int c0=converted, m0=multiOrig, q0=queries;
+        expectedFirst=12; expectedN=8;
+        hMulti(7,fs,cs,3);
+        CHECK(converted==c0+2 && multiOrig==m0 && boundEbo==0);
+        /* 连续调用不得重复查询 GL 状态；count==0 切片跳过。 */
+        int q1=queries;
+        hMulti(7,fs,cs,3);
+        CHECK(converted==c0+4 && queries==q1 && queries>=q0);
+        /* 非法切片必须整批回退原函数。 */
+        int badCs[2]={8,5};
+        hMulti(7,fs,badCs,2);
+        CHECK(multiOrig==m0+1 && converted==c0+4);
+        /* 绑定 EBO 时必须回退原函数。 */
+        hBind(0x8893,42);
+        hMulti(7,fs,cs,3);
+        CHECK(multiOrig==m0+2 && boundEbo==42);
+        hBind(0x8893,0);
+        hUse(0);
+    }
     mock_ctx=NULL;
     CHECK(logs==1);
     puts("QUADS target-on PASS"); return 0;

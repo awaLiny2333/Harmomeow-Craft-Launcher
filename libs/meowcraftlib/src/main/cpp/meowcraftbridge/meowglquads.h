@@ -19,6 +19,7 @@ enum { MEOW_QUADS_TARGET = 0 };
 
 /* 不依赖桌面 GL 头。真实入口与 guard 其余函数共用 libGLv4 的解析路径。 */
 typedef void (*QuadsDrawArrays)(unsigned, int, int);
+typedef void (*QuadsMultiDrawArrays)(unsigned, const int *, const int *, int);
 typedef void (*QuadsDrawRange)(unsigned, unsigned, unsigned, int, unsigned, const void *, int);
 typedef void (*QuadsGetInteger)(unsigned, int *);
 typedef const unsigned char *(*QuadsGetString)(unsigned);
@@ -35,7 +36,9 @@ typedef void (*QuadsCallListsFn)(int, unsigned, const void *);
 typedef int (*QuadsRenderModeFn)(unsigned);
 
 static QuadsDrawArrays quads_original;
+static QuadsMultiDrawArrays quads_multi_original;
 static QuadsDrawRange quads_range;
+static int quads_multi_logged;
 static QuadsGetInteger quads_get;
 static QuadsGetString quads_string;
 static QuadsGenBuffers quads_gen_buffers;
@@ -92,6 +95,7 @@ typedef struct {
     unsigned char ctx_quads_follow_pv;
     unsigned char dirty;
     unsigned char safe;
+    unsigned char safe_prog;
     unsigned char pv_first;
     unsigned ebo16[2];
     unsigned ebo32[2];
@@ -143,12 +147,13 @@ static int quads_probe_context(unsigned char *has_fixed_restart, unsigned char *
     return 1;
 }
 
-static int quads_probe_mutable(unsigned char has_fixed_restart, unsigned char quads_follow_pv,
-                               int *out_pv_first) {
+static int quads_probe_mutable_ex(unsigned char has_fixed_restart, unsigned char quads_follow_pv,
+                                  int *out_prog, int *out_pv_first) {
+    int prog = quads_integer(0x8B8D); /* CURRENT_PROGRAM */
+    if (out_prog) *out_prog = prog;
     if (quads_integer(0x0B33) != 0 ||      /* LIST_INDEX */
         quads_integer(0x0C40) != 0x1C00 || /* RENDER_MODE != RENDER */
         quads_integer(0x8E24) != 0 ||      /* TRANSFORM_FEEDBACK_ACTIVE */
-        quads_integer(0x8B8D) != 0 ||      /* CURRENT_PROGRAM */
         quads_integer(0x825A) != 0) {      /* PROGRAM_PIPELINE_BINDING */
         return 0;
     }
@@ -220,8 +225,12 @@ static int quads_select_mode(int first, int count, void **out_ctx) {
     }
     if (!c->ctx_ok) return -1;
     if (c->dirty) {
+        int prog = -1;
         int pv_first = 0;
-        c->safe = (unsigned char)quads_probe_mutable(c->ctx_has_fixed_restart, c->ctx_quads_follow_pv, &pv_first);
+        int ok_prog = quads_probe_mutable_ex(c->ctx_has_fixed_restart, c->ctx_quads_follow_pv,
+                                             &prog, &pv_first);
+        c->safe_prog = (unsigned char)ok_prog;
+        c->safe = (unsigned char)(ok_prog && prog == 0);
         c->pv_first = (unsigned char)pv_first;
         c->dirty = 0;
     }
@@ -453,10 +462,97 @@ static void quads_init(void) {
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "guard: GLv4 compatibility QUADS enabled for 1.16.5");
 }
 
+static void quads_multi_draw_arrays(unsigned mode, const int *first, const int *count,
+                                    int drawcount) {
+    if (mode != 7 || !first || !count || drawcount <= 0) {
+        quads_multi_original(mode, first, count, drawcount);
+        return;
+    }
+    int max_count = 0;
+    for (int i = 0; i < drawcount; ++i) {
+        int f = first[i];
+        int n = count[i];
+        if (n == 0) continue;
+        if (f < 0 || n < 0 || n > QUADS_MAX_VERTICES || (n & 3) || f > INT_MAX - (n - 1)) {
+            quads_multi_original(mode, first, count, drawcount);
+            return;
+        }
+        if (n > max_count) max_count = n;
+    }
+    if (max_count == 0) return;
+
+    void *ctx = quads_current_context();
+    int pv_first = 0;
+    int ok = 0;
+    int prog = -1;
+    if (ctx) {
+        QuadsThreadCache *c = &quads_tls;
+        if (c->ctx != ctx) {
+            memset(c, 0, sizeof(*c));
+            c->ctx = ctx;
+            c->ctx_ok = (unsigned char)quads_probe_context(&c->ctx_has_fixed_restart,
+                                                           &c->ctx_quads_follow_pv);
+            c->dirty = 1;
+        }
+        if (c->ctx_ok) {
+            if (c->dirty) {
+                int ok_prog = quads_probe_mutable_ex(c->ctx_has_fixed_restart,
+                                                     c->ctx_quads_follow_pv, &prog, &pv_first);
+                c->safe_prog = (unsigned char)ok_prog;
+                c->safe = (unsigned char)(ok_prog && prog == 0);
+                c->pv_first = (unsigned char)pv_first;
+                c->dirty = 0;
+            }
+            ok = c->safe_prog;
+            pv_first = c->pv_first;
+        }
+    } else {
+        unsigned char has_fixed = 0, follow_pv = 0;
+        if (quads_probe_context(&has_fixed, &follow_pv)) {
+            ok = quads_probe_mutable_ex(has_fixed, follow_pv, &prog, &pv_first);
+        }
+    }
+    if (!quads_multi_logged) {
+        quads_multi_logged = 1;
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "guard: multiDrawArrays(QUADS) dc=%{public}d max=%{public}d ok=%{public}d pv=%{public}d prog=%{public}d",
+                     drawcount, max_count, ok, pv_first, prog >= 0 ? prog : quads_integer(0x8B8D));
+    }
+    if (!ok) {
+        quads_multi_original(mode, first, count, drawcount);
+        return;
+    }
+
+    int use_short = max_count <= QUADS_SHORT_MAX_VERTICES;
+    unsigned index_type = use_short ? 0x1403u : 0x1405u;
+    unsigned ebo = ctx ? quads_ensure_ebo(&quads_tls, pv_first, use_short) : 0;
+    const void *client_indices = use_short ? (const void *)quads_indices_u16[pv_first]
+                                           : (const void *)quads_indices[pv_first];
+    if (ebo) {
+        quads_bind_buffer(0x8893, ebo);
+        for (int i = 0; i < drawcount; ++i) {
+            int n = count[i];
+            if (n == 0) continue;
+            quads_range(4, 0, (unsigned)n - 1, n / 4 * 6, index_type, (const void *)0, first[i]);
+        }
+        quads_bind_buffer(0x8893, 0);
+        return;
+    }
+    for (int i = 0; i < drawcount; ++i) {
+        int n = count[i];
+        if (n == 0) continue;
+        quads_range(4, 0, (unsigned)n - 1, n / 4 * 6, index_type, client_indices, first[i]);
+    }
+}
+
 static GlProc quads_wrap(const char *name, GlProc real) {
     if (!quads_original || !name || !real) return real;
     if (real == (GlProc)quads_original && !strcmp(name, "glDrawArrays")) {
         return (GlProc)quads_draw;
+    }
+    if (!strcmp(name, "glMultiDrawArrays")) {
+        quads_multi_original = (QuadsMultiDrawArrays)real;
+        return (GlProc)quads_multi_draw_arrays;
     }
     if (!strcmp(name, "glBindBuffer")) {
         if (!quads_bind_buffer) quads_bind_buffer = (QuadsBindBuffer)real;
