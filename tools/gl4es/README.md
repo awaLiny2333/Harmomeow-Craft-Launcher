@@ -193,4 +193,29 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 **注（归因）**：PR 原述"驱动没把 struct uniform 的 density 传给 GPU"与"未设置的 uniform = 0 ⇒ `FogF=1` ⇒ 恒等"自相矛盾；本修**不依赖该解释**（恒等即可省略）。notes 里按"实测该批绘制 `FogF` 被判为 0、机制未定、已规避"记录，别把可能错误的归因写成定论。
 
+## v50：保留 24-bit 深度缓冲，修复 MC 1.16.5 Fancy 云层 Z-fighting（2026-12-23）
+
+**症状**：GL4ES 下运行 MC 1.16.5（`graphicsMode` / Fancy 3D 云）时，远处云层底面出现大块阶梯状亮白条纹与细胞缝隙（底面 `(168,175,193)` 被内部侧壁 `(209,216,234)` / `(189,196,214)` 大面积穿出）。
+
+**根因**：
+1. MC 1.16.5 `Framebuffer`（`deg.class`）用 `glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, w, h, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL)` 创建主 FBO 深度纹理，再用 `glFramebufferTexture2D(..., GL_DEPTH_ATTACHMENT, ...)` 绑定；
+2. 上游 gl4es（`v1.1.6-91-g81547d98`）`src/gl/texture.c` 的 `swizzle_texture()` 把 `dest_type` 硬编码初始化为 `GL_UNSIGNED_BYTE`（忽略调用方 `*type`），导致 `GL_DEPTH_COMPONENT` 分支总是落入 `(*format==GL_DEPTH_COMPONENT32 || *format==GL_DEPTH_COMPONENT24) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT` → 静默降级为 **`GL_UNSIGNED_SHORT`（16-bit 深度）**，且随后 `internal2format_type()` 见 `*type == GL_UNSIGNED_SHORT` 也不再检查 `hardext.depth24`；
+3. 在 `near=0.05` / `far=832`（`renderDistance=13`）下，16-bit 深度在 `z≈200–250` 处的单步量化误差达 **12–19 格**，使 `RenderSystem.disableCull()` 下相交的 3D 云底面与侧壁产生严重阶梯状 Z-fighting；
+4. 同时，`framebuffers.c`（`!hardext.depthtex` 回退与 `glRenderbufferStorage` 的 `GL_DEPTH_COMPONENT`/`GL_DEPTH_COMPONENT32` 映射）及 `texture.c`（`renderdepth` resize）也无条件硬编码了 `GL_DEPTH_COMPONENT16`。
+
+**改法**（覆盖式 delta，新增 `texture.c` / `framebuffers.c`，更新 `fog.c` tag）：
+- `deltas/glcore/src/gl/texture.c`：`swizzle_texture()` 中保留 `GL_DEPTH_COMPONENT16` 或显式 `GL_UNSIGNED_SHORT` 请求，其余未指定位宽的 `GL_DEPTH_COMPONENT`（含 `GL_FLOAT` / `GL_UNSIGNED_INT`）及 `GL_DEPTH_COMPONENT24/32` 在 `hardext.depth24` 为真时选用 `GL_UNSIGNED_INT`；`renderdepth` RBO resize 同步按 `hardext.depth24` 选 `GL_DEPTH_COMPONENT24` / `GL_DEPTH_COMPONENT16`；首次深度纹理分配打一行自证日志 `[meow-gl4es] depth-tex ...`。
+- `deltas/glcore/src/gl/framebuffers.c`：`!hardext.depthtex` 的 RBO 回退与 `glRenderbufferStorage()` 的 `GL_DEPTH_COMPONENT`/`GL_DEPTH_COMPONENT32` 分支按 `hardext.depth24` 选 `GL_DEPTH_COMPONENT24` / `GL_DEPTH_COMPONENT16`；首次回退打一行自证日志 `[meow-gl4es] depth-rbo fallback ...`。
+- `deltas/glcore/src/gl/fog.c`：`MEOW_GL4ES_BUILD_TAG` 更新为 `2026-12-23-depth24`。
+
+**产物 / 校验**：
+- tag = `2026-12-23-depth24`
+- sha256 = `195f38990faa693e061f69f54603a51337cfde8c5667ece7581aa6b2e8727b22`，**1,276,040 B**（Windows OHOS SDK 26.0.0 / Clang 15.0.4 构建，与 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` 及 `natives.manifest` 逐字节一致）
+- `delta-content-sha256` = `ce2e6fb81af00a345eb96e21341b14a0aa9066e8b55cad62bbb03fcb71b6346a`
+- 同 SDK + 同路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-12-23 实测）；最终 LF/缩进整理版与设备实测件（`cdb124e0…`）的 `.text` 段逐字节一致。
+- MatePad Edge（`1.16.5-fabric-0194`，Maleoon 916B Zink）实机日志：
+  - `[meow-gl4es] build=2026-12-23-depth24 force_radial=1`
+  - `[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`
+  - 无 `LIBGL:` / 帧缓冲错误；云层底面阶梯状亮白伪影与缝隙消失，用户已实机确认修复生效。
+
 
