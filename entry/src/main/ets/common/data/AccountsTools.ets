@@ -6,8 +6,8 @@ import { loadAppSettings, loadAppSettingsOrDefault, loadAccounts, writeAccounts,
   writeAppSettings, tryReadAccounts, accountsFileExists } from './AppSettings';
 import { MicrosoftResult, MsAuthError, MsAuthErrorCode, refreshMicrosoft, validateMcToken } from './MicrosoftAuth';
 import { SettingsTools } from './SettingsTools';
+import { LOG_DOMAIN } from '../constants/Constants';
 
-const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'AccountsTools';
 
 /** 账户类型。 */
