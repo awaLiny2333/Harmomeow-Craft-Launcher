@@ -11,8 +11,11 @@
  * Scope: GL_DEPTH_COMPONENT16 stays 16-bit only when type==GL_UNSIGNED_SHORT;
  * internalformat=GL_DEPTH_COMPONENT24 still has no swizzle_internalformat() mapping
  * (upstream gap). Also honors GL_TEXTURE_MAX_LEVEL (via texture_params.c): skips
- * synthesizing cross-sprite mip levels > max_level when GLES supports max_level,
- * marks mipmap_done once max_level is uploaded, and guards base_level<=0 && max_level==0.
+ * synthesizing cross-sprite mip levels > max_level only when GLES can actually
+ * clamp LOD (meow_tex_max_level_target(target) != 0), marks mipmap_done once
+ * max_level is uploaded, and guards base_level<=0 && max_level==0. On pure ES2
+ * without GL_APPLE_texture_max_level the upstream synthesis/glGenerateMipmap
+ * fallback is preserved (levels > max_level stay populated).
  * Line-number shifts change the binary -> rebuild + update digests.
  * ============================================================================ */
 #include "texture.h"
@@ -32,10 +35,13 @@
 #include "matrix.h"
 #include "pixel.h"
 #include "raster.h"
+#include "meowtexmax.h"
 
 /* Meowcraft (texture_params.c): GL_TEXTURE_MAX_LEVEL support & toggle. */
 extern int meow_tex_max_level_enabled(void);
-extern int meow_gles_has_tex_max_level(void);
+/* 0 = cannot clamp this target (no GL_TEXTURE_MAX_LEVEL support / target not
+ * forwardable); else the GLES target on which MAX_LEVEL is (or will be) set. */
+extern GLenum meow_tex_max_level_target(GLenum target);
 
 //#define DEBUG
 #ifdef DEBUG
@@ -1424,8 +1430,12 @@ void APIENTRY_GL4ES gl4es_glTexImage2D(GLenum target, GLint level, GLint interna
             bound->mipmap_auto = 0;
 
         if (level == 0) {
-            if (!bound->valid || bound->width != width || bound->height != height
-                || (meow_tex_max_level_enabled() && bound->max_level == 0)) {
+            /* Part of the MAX_LEVEL fix set: reset done-state on (re)allocation
+             * when max_level may change the generated chain. Gated so
+             * MEOW_TEX_MAX_LEVEL=0 restores literal upstream state handling. */
+            if (meow_tex_reset_mipmap_done(meow_tex_max_level_enabled(), bound->valid,
+                                           bound->width, bound->height, width, height,
+                                           bound->max_level)) {
                 bound->mipmap_done = 0;
             }
             bound->width = width;
@@ -1520,11 +1530,13 @@ void APIENTRY_GL4ES gl4es_glTexImage2D(GLenum target, GLint level, GLint interna
             if(globals4es.automipmap==5 && !level)
                 bound->mipmap_done = 0;
             // check if max_level is set... and calculate higher level mipmap
-            int has_max_level = meow_gles_has_tex_max_level();
+            /* Only clamp >max_level when MAX_LEVEL is really forwarded to GLES;
+             * otherwise (pure ES2) keep upstream behaviour and fill the chain. */
+            int has_max_level = (meow_tex_max_level_target(target) != 0);
             int max_level_enabled = meow_tex_max_level_enabled();
-            int suppress_zero_max = max_level_enabled
-                ? (bound->base_level <= 0 && bound->max_level == 0)
-                : (bound->max_level == bound->base_level && bound->max_level == 0);
+            int suppress_zero_max = meow_tex_suppress_zero_max(max_level_enabled,
+                                                               bound->max_level,
+                                                               bound->base_level);
             if((((!has_max_level && bound->max_level == level && (level || bound->mipmap_need))
                  || (callgeneratemipmap && level==0)
                  || (globals4es.automipmap==5 && level && !bound->mipmap_done))
@@ -1567,9 +1579,14 @@ void APIENTRY_GL4ES gl4es_glTexImage2D(GLenum target, GLint level, GLint interna
             if(level == maxlevel(bound->width, bound->height))
                 bound->mipmap_done = 1;
         }
-        if (meow_tex_max_level_enabled() && !bound->mipmap_done && level > 0
-            && ((bound->max_level > 0 && level >= bound->max_level)
-                || level == maxlevel(bound->width, bound->height))) {
+        /* Mark the chain as "explicitly established" only when we also forwarded
+         * MAX_LEVEL (so realize_textures may skip glGenerateMipmap without
+         * leaving >max levels undefined). On pure ES2 has_max_level is 0 and
+         * the upstream realize_textures->glGenerateMipmap fallback still runs. */
+        if (meow_tex_mark_mipmap_done(meow_tex_max_level_enabled(),
+                                      meow_tex_max_level_target(target) != 0,
+                                      bound->mipmap_done, level, bound->max_level,
+                                      bound->width, bound->height)) {
             bound->mipmap_done = 1;
         }
     }
@@ -1787,7 +1804,7 @@ void APIENTRY_GL4ES gl4es_glTexSubImage2D(GLenum target, GLint level, GLint xoff
                 free(ndata);
         }
         // check if max_level is set... and calculate higher level mipmap
-        int has_max_level = meow_gles_has_tex_max_level();
+        int has_max_level = (meow_tex_max_level_target(target) != 0);
         int max_level_enabled = meow_tex_max_level_enabled();
         int genmipmap = 0;
         if(!has_max_level && ((bound->max_level == level) && (level || bound->mipmap_need)))
@@ -1919,13 +1936,16 @@ void APIENTRY_GL4ES gl4es_glTexStorage2D(GLenum target, GLsizei levels, GLenum i
     // no more compressed format here...
     if(mlevel>levels-1) {
         bound->max_level = levels-1;
-        if(meow_gles_has_tex_max_level()) {
-            GLenum rtarget = map_tex_target(target);
-            if(rtarget == GL_TEXTURE_2D || rtarget == GL_TEXTURE_CUBE_MAP) {
-                void gles_glTexParameteri(glTexParameteri_ARG_EXPAND);
-                realize_bound(glstate->texture.active, target);
-                gles_glTexParameteri(rtarget, GL_TEXTURE_MAX_LEVEL, bound->max_level);
+        GLenum ml_target = meow_tex_max_level_target(target);
+        if(ml_target != 0) {
+            void gles_glTexParameteri(glTexParameteri_ARG_EXPAND);
+            realize_bound(glstate->texture.active, target);
+            if(ml_target == GL_TEXTURE_CUBE_MAP) {
+                LOAD_GLES(glBindTexture);
+                gles_glBindTexture(GL_TEXTURE_CUBE_MAP, bound->glname);
             }
+            gles_glTexParameteri(ml_target, GL_TEXTURE_MAX_LEVEL, bound->max_level);
+            errorGL();
         }
         if(levels>1 && globals4es.automipmap!=3)
             bound->mipmap_need = 1;

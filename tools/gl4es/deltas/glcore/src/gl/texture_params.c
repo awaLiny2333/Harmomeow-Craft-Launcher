@@ -5,15 +5,25 @@
  * WHY: Desktop OpenGL apps like MC 1.16.5 bound texture-atlas mipmaps with
  * GL_TEXTURE_MAX_LEVEL (0 when mipmaps off, 4 for 16x16 sprites) so grazing
  * angles never sample cross-sprite mip levels 5..10 (which turn distant snow
- * tan/pink) and mm=0 stays crisp GL_NEAREST even when RenderPhase sets
- * GL_NEAREST_MIPMAP_LINEAR. Upstream swallows GL_TEXTURE_MAX_LEVEL, generates
- * levels 5..10 on CPU, and calls glGenerateMipmap() in realize_textures(1).
+ * tan/pink) and mm=0 stays crisp GL_NEAREST even when the block render state
+ * shard (RenderStateShard.MIPMAP_BLOCK_SHEET in 1.16.5; RenderPhase from 1.17)
+ * sets GL_NEAREST_MIPMAP_LINEAR. Upstream swallows GL_TEXTURE_MAX_LEVEL,
+ * generates levels 5..10 on CPU, and calls glGenerateMipmap() in
+ * realize_textures(1).
  *
  * FIX: Forward GL_TEXTURE_MAX_LEVEL when underlying GLES supports it (GLES 3.x
  * core or GL_APPLE_texture_max_level); strip *_MIPMAP_* and skip auto-mipmap
  * when max_level==0 && base_level<=0; bump bound_changed on sampler/max_level
- * updates; ensure active TMU before glGenerateMipmap(). Disable with
- * MEOW_TEX_MAX_LEVEL=0 for A/B rollback.
+ * updates; ensure active TMU before glGenerateMipmap().
+ *
+ * IMPORTANT: clamping/skipping >max_level is only valid when MAX_LEVEL is
+ * actually forwarded. meow_tex_max_level_target() is the single decision point:
+ * it returns 0 for pure ES2 drivers without GL_APPLE_texture_max_level (or
+ * targets that cannot be forwarded), and texture.c then keeps the upstream
+ * CPU-synthesis / glGenerateMipmap fallback instead of leaving levels >max
+ * undefined. MEOW_TEX_MAX_LEVEL=0 disables this whole mechanism (probe,
+ * forwarding, min-filter folding, mipmap_done reset/gating, target-aware TMU
+ * sync) for a strict A/B rollback to upstream behaviour.
  * ============================================================================ */
 #include "texture.h"
 
@@ -36,6 +46,7 @@
 #include "matrix.h"
 #include "pixel.h"
 #include "raster.h"
+#include "meowtexmax.h"
 
 KHASH_MAP_IMPL_INT(tex, gltexture_t *);
 
@@ -72,19 +83,6 @@ int meow_tex_max_level_enabled(void) {
     return v;
 }
 
-static int meow_has_gl_ext(const char *exts, const char *name) {
-    if (!exts || !name) return 0;
-    size_t len = strlen(name);
-    const char *p = exts;
-    while ((p = strstr(p, name)) != NULL) {
-        int left_ok = (p == exts || p[-1] == ' ');
-        int right_ok = (p[len] == '\0' || p[len] == ' ');
-        if (left_ok && right_ok) return 1;
-        p += len;
-    }
-    return 0;
-}
-
 int meow_gles_has_tex_max_level(void) {
     static int s_has = -1;
     int cached = __atomic_load_n(&s_has, __ATOMIC_ACQUIRE);
@@ -94,23 +92,41 @@ int meow_gles_has_tex_max_level(void) {
         __atomic_store_n(&s_has, 0, __ATOMIC_RELEASE);
         return 0;
     }
+    /* FPE mode sets LIBGL_ES=2, so hardext.esversion can be 2 even when the
+     * native HarmonyOS EGL/GLES returns an ES 3.x context (an ES2 context
+     * request was observed to report "OpenGL ES 3.2" here). GL_VERSION and
+     * GL_EXTENSIONS are therefore the authoritative probes; do not reduce this
+     * to hardext.esversion alone. */
     int es3 = (hardext.esversion >= 3) ? 1 : 0;
     int apple_ext = 0;
     const char *ver = NULL;
+    const char *exts = NULL;
     LOAD_GLES(glGetString);
     if (gles_glGetString) {
         ver = (const char *)gles_glGetString(GL_VERSION);
-        const char *exts = (const char *)gles_glGetString(GL_EXTENSIONS);
+        exts = (const char *)gles_glGetString(GL_EXTENSIONS);
         if (!es3 && ver && strstr(ver, "OpenGL ES 3.") != NULL)
             es3 = 1;
-        if (exts && meow_has_gl_ext(exts, "GL_APPLE_texture_max_level"))
+        if (exts && meow_tex_ext_token(exts, "GL_APPLE_texture_max_level"))
             apple_ext = 1;
     }
-    int has = (es3 || apple_ext) ? 1 : 0;
+    /* Single decision point (host-tested in tools/gl4es/tests/test_max_level.c). */
+    int has = meow_tex_max_level_supported(hardext.esversion, ver, exts);
     fprintf(stderr, "[meow-gl4es] tex-max-level=%d (es3=%d apple_ext=%d ver=%s)\n",
             has, es3, apple_ext, ver ? ver : "(null)");
     __atomic_store_n(&s_has, has, __ATOMIC_RELEASE);
     return has;
+}
+
+/* GLES target on which GL_TEXTURE_MAX_LEVEL must be set for a desktop target,
+ * or 0 when this texture cannot be clamped. 1D/3D/RECT are emulated on 2D by
+ * gl4es; cube faces set parameters on the cube-map object. Returning 0 makes
+ * texture.c keep the upstream fallback (synthesise >max levels and/or let
+ * realize_textures call glGenerateMipmap) so ES2 drivers never skip it. */
+GLenum meow_tex_max_level_target(GLenum target) {
+    if (!meow_gles_has_tex_max_level())
+        return 0;
+    return meow_tex_max_level_target_for(target);
 }
 
 // conversions for GL_ARB_texture_rectangle
@@ -379,14 +395,22 @@ void APIENTRY_GL4ES gl4es_glTexParameterfv(GLenum target, GLenum pname, const GL
                 if (texture)
                     texture->max_level = param;
                 if (meow_tex_max_level_enabled()) {
+                    GLenum ml_target = meow_tex_max_level_target(target);
                     if (glstate->bound_changed < glstate->texture.active+1)
                         glstate->bound_changed = glstate->texture.active+1;
-                    if (param >= 0 && meow_gles_has_tex_max_level()
-                        && (rtarget == GL_TEXTURE_2D || rtarget == GL_TEXTURE_CUBE_MAP)) {
+                    if (param >= 0 && ml_target != 0) {
                         void gles_glTexParameteri(glTexParameteri_ARG_EXPAND);
                         FLUSH_BEGINEND;
                         realize_bound(glstate->texture.active, target);
-                        gles_glTexParameteri(rtarget, GL_TEXTURE_MAX_LEVEL, param);
+                        if (ml_target == GL_TEXTURE_CUBE_MAP) {
+                            /* realize_bound() only binds 1D/2D/3D/RECT; cube maps
+                             * are normally bound eagerly in gl4es_glBindTexture,
+                             * but that may have happened on another TMU. Bind the
+                             * object here before setting its parameter. */
+                            LOAD_GLES(glBindTexture);
+                            gles_glBindTexture(GL_TEXTURE_CUBE_MAP, texture ? texture->glname : 0);
+                        }
+                        gles_glTexParameteri(ml_target, GL_TEXTURE_MAX_LEVEL, param);
                         errorGL();
                     }
                 }
@@ -1020,12 +1044,20 @@ void realize_textures(int drawing) {
             if(tex->mipmap_need && !tex->mipmap_done) {
                 if(!tex->mipmap_auto) {
                     // should check if glGenerateMipmap exist, and fall back to no mipmap if not
-                    if(glstate->gleshard->active!=i) {
-                        glstate->gleshard->active = i;
-                        gles_glActiveTexture(GL_TEXTURE0+i);
-                    }
                     LOAD_GLES2_OR_OES(glGenerateMipmap);
-                    gles_glGenerateMipmap(target);
+                    if (meow_tex_max_level_enabled()) {
+                        /* Make sure the TMU carrying this texture is active and pass
+                         * the actual target (upstream hardcodes GL_TEXTURE_2D). Both
+                         * are part of the MAX_LEVEL fix set, so the A/B escape keeps
+                         * the literal upstream call. */
+                        if(glstate->gleshard->active!=i) {
+                            glstate->gleshard->active = i;
+                            gles_glActiveTexture(GL_TEXTURE0+i);
+                        }
+                        gles_glGenerateMipmap(target);
+                    } else {
+                        gles_glGenerateMipmap(GL_TEXTURE_2D);
+                    }
                 }
                 tex->mipmap_done = 1;
             }

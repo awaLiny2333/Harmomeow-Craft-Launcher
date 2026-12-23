@@ -77,8 +77,11 @@ static QuadsInvalidateBufferData quads_real_invalidate_buffer_data;
 static QuadsInvalidateBufferSubData quads_real_invalidate_buffer_sub_data;
 static QuadsFlushMappedBufferRange quads_real_flush_mapped_buffer_range;
 static QuadsFlushMappedBufferRange quads_real_flush_mapped_named_buffer_range;
+static QuadsFlushMappedBufferRange quads_real_flush_mapped_named_buffer_range_ext;
 static QuadsUnmapBuffer quads_real_unmap_buffer;
+static QuadsUnmapBuffer quads_real_unmap_buffer_arb;
 static QuadsUnmapBuffer quads_real_unmap_named_buffer;
+static QuadsUnmapBuffer quads_real_unmap_named_buffer_ext;
 static QuadsBindBufferBase quads_real_bind_buffer_base;
 static QuadsBindBufferRange quads_real_bind_buffer_range;
 static QuadsBufferStorage quads_real_buffer_storage_ext;
@@ -608,14 +611,30 @@ static void quads_hook_flush_mapped_named_buffer_range(unsigned buffer, ptrdiff_
     quads_real_flush_mapped_named_buffer_range(buffer, offset, length);
 }
 
+static void quads_hook_flush_mapped_named_buffer_range_ext(unsigned buffer, ptrdiff_t offset,
+                                                           ptrdiff_t length) {
+    quads_mdi_invalidate_buf(buffer);
+    quads_real_flush_mapped_named_buffer_range_ext(buffer, offset, length);
+}
+
 static unsigned char quads_hook_unmap_buffer(unsigned target) {
     quads_mdi_invalidate_target(target);
     return quads_real_unmap_buffer(target);
 }
 
+static unsigned char quads_hook_unmap_buffer_arb(unsigned target) {
+    quads_mdi_invalidate_target(target);
+    return quads_real_unmap_buffer_arb(target);
+}
+
 static unsigned char quads_hook_unmap_named_buffer(unsigned buffer) {
     quads_mdi_invalidate_buf(buffer);
     return quads_real_unmap_named_buffer(buffer);
+}
+
+static unsigned char quads_hook_unmap_named_buffer_ext(unsigned buffer) {
+    quads_mdi_invalidate_buf(buffer);
+    return quads_real_unmap_named_buffer_ext(buffer);
 }
 
 static int quads_is_writable_buffer_target(unsigned target) {
@@ -1191,8 +1210,11 @@ static GlProc quads_wrap(const char *name, GlProc real) {
     if (!strcmp(name, "glInvalidateBufferSubData")) { quads_real_invalidate_buffer_sub_data = (QuadsInvalidateBufferSubData)real; return (GlProc)quads_hook_invalidate_buffer_sub_data; }
     if (!strcmp(name, "glFlushMappedBufferRange")) { quads_real_flush_mapped_buffer_range = (QuadsFlushMappedBufferRange)real; return (GlProc)quads_hook_flush_mapped_buffer_range; }
     if (!strcmp(name, "glFlushMappedNamedBufferRange")) { quads_real_flush_mapped_named_buffer_range = (QuadsFlushMappedBufferRange)real; return (GlProc)quads_hook_flush_mapped_named_buffer_range; }
+    if (!strcmp(name, "glFlushMappedNamedBufferRangeEXT")) { quads_real_flush_mapped_named_buffer_range_ext = (QuadsFlushMappedBufferRange)real; return (GlProc)quads_hook_flush_mapped_named_buffer_range_ext; }
     if (!strcmp(name, "glUnmapBuffer")) { quads_real_unmap_buffer = (QuadsUnmapBuffer)real; return (GlProc)quads_hook_unmap_buffer; }
+    if (!strcmp(name, "glUnmapBufferARB")) { quads_real_unmap_buffer_arb = (QuadsUnmapBuffer)real; return (GlProc)quads_hook_unmap_buffer_arb; }
     if (!strcmp(name, "glUnmapNamedBuffer")) { quads_real_unmap_named_buffer = (QuadsUnmapBuffer)real; return (GlProc)quads_hook_unmap_named_buffer; }
+    if (!strcmp(name, "glUnmapNamedBufferEXT")) { quads_real_unmap_named_buffer_ext = (QuadsUnmapBuffer)real; return (GlProc)quads_hook_unmap_named_buffer_ext; }
     if (!strcmp(name, "glBindBufferBase")) { quads_real_bind_buffer_base = (QuadsBindBufferBase)real; return (GlProc)quads_hook_bind_buffer_base; }
     if (!strcmp(name, "glBindBufferRange")) { quads_real_bind_buffer_range = (QuadsBindBufferRange)real; return (GlProc)quads_hook_bind_buffer_range; }
     if (!strcmp(name, "glMapBuffer")) { quads_real_map_buffer = (QuadsMapBuffer)real; return (GlProc)quads_hook_map_buffer; }

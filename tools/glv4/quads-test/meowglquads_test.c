@@ -74,6 +74,15 @@ static void bufSubDataFn(unsigned target,ptrdiff_t off,ptrdiff_t size,const void
 static void namedBufDataFn(unsigned buf,ptrdiff_t size,const void *data,unsigned usage) {
     (void)buf; (void)size; (void)data; (void)usage;
 }
+static void namedBufSubDataFn(unsigned buf,ptrdiff_t offset,ptrdiff_t size,const void *data) {
+    (void)buf; (void)offset; (void)size; (void)data;
+}
+static void bufferStorageFn(unsigned target,ptrdiff_t size,const void *data,unsigned flags) {
+    (void)target; (void)size; (void)data; (void)flags;
+}
+static void namedBufStorageFn(unsigned buf,ptrdiff_t size,const void *data,unsigned flags) {
+    (void)buf; (void)size; (void)data; (void)flags;
+}
 static void copyBufSubDataFn(unsigned rt,unsigned wt,ptrdiff_t ro,ptrdiff_t wo,ptrdiff_t sz) {
     (void)rt; (void)wt; (void)ro; (void)wo; (void)sz;
 }
@@ -103,6 +112,9 @@ static void bindBufRangeFn(unsigned t,unsigned idx,unsigned b,ptrdiff_t off,ptrd
     (void)t; (void)idx; (void)b; (void)off; (void)sz;
 }
 static void *mapBufFn(unsigned target,unsigned access) { (void)target; (void)access; return NULL; }
+static void *mapRangeBufFn(unsigned buffer,ptrdiff_t offset,ptrdiff_t length,unsigned access) {
+    (void)buffer; (void)offset; (void)length; (void)access; return NULL;
+}
 static void mdiOrigFn(unsigned mode,const void *indirect,int dc,int stride) {
     (void)mode; (void)indirect; (void)dc; (void)stride; ++mdiOrig;
 }
@@ -400,8 +412,18 @@ int main(int argc,char **argv) {
         QuadsBindBufferRange hBindRange=(QuadsBindBufferRange)quads_wrap("glBindBufferRange",(GlProc)bindBufRangeFn);
         QuadsMapBuffer hMapArb=(QuadsMapBuffer)quads_wrap("glMapBufferARB",(GlProc)mapBufFn);
         QuadsNamedBufferData hNamedDataExt=(QuadsNamedBufferData)quads_wrap("glNamedBufferDataEXT",(GlProc)namedBufDataFn);
+        QuadsBufferStorage hBufStorageExt=(QuadsBufferStorage)quads_wrap("glBufferStorageEXT",(GlProc)bufferStorageFn);
+        QuadsNamedBufferSubData hNamedSubDataExt=(QuadsNamedBufferSubData)quads_wrap("glNamedBufferSubDataEXT",(GlProc)namedBufSubDataFn);
+        QuadsNamedBufferData hNamedStorageExt=(QuadsNamedBufferData)quads_wrap("glNamedBufferStorageEXT",(GlProc)namedBufStorageFn);
+        QuadsMapBuffer hMapNamedExt=(QuadsMapBuffer)quads_wrap("glMapNamedBufferEXT",(GlProc)mapBufFn);
+        QuadsMapBufferRange hMapNamedRangeExt=(QuadsMapBufferRange)quads_wrap("glMapNamedBufferRangeEXT",(GlProc)mapRangeBufFn);
+        QuadsUnmapBuffer hUnmapArb=(QuadsUnmapBuffer)quads_wrap("glUnmapBufferARB",(GlProc)unmapBufFn);
+        QuadsUnmapBuffer hUnmapNamedExt=(QuadsUnmapBuffer)quads_wrap("glUnmapNamedBufferEXT",(GlProc)unmapBufFn);
+        QuadsFlushMappedBufferRange hFlushNamedMapExt=(QuadsFlushMappedBufferRange)quads_wrap("glFlushMappedNamedBufferRangeEXT",(GlProc)flushMapRangeFn);
         CHECK(hBufDataArb && hClear && hClearSub && hClearNamed && hClearNamedSub && hCopyNamed && hInv && hInvSub &&
-              hFlushMap && hFlushNamedMap && hUnmap && hUnmapNamed && hBindBase && hBindRange && hMapArb && hNamedDataExt);
+              hFlushMap && hFlushNamedMap && hUnmap && hUnmapNamed && hBindBase && hBindRange && hMapArb && hNamedDataExt &&
+              hBufStorageExt && hNamedSubDataExt && hNamedStorageExt && hMapNamedExt && hMapNamedRangeExt &&
+              hUnmapArb && hUnmapNamedExt && hFlushNamedMapExt);
         QuadsMultiDrawArraysIndirect hMdi=(QuadsMultiDrawArraysIndirect)quads_wrap("glMultiDrawArraysIndirect",(GlProc)mdiOrigFn);
         CHECK(hMdi==quads_multi_draw_arrays_indirect);
         int ctx3=3, ctx4=4;
@@ -469,12 +491,34 @@ int main(int argc,char **argv) {
         hMapArb(0x8892,0x88B9); CHECK(!quads_mdi.shadow_valid);
         hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
         hNamedDataExt(90u,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0); CHECK(!quads_mdi.shadow_valid);
+        /* 其余 EXT / paired 写入口：逐项重新上传影子后断言失效。 */
         hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
-        /* 只读 UBO 绑定不应失效影子；SSBO/XFB/AC 写目标绑定必须失效。 */
+        hBufStorageExt(0x8F3F,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hNamedSubDataExt(90u,0,(ptrdiff_t)sizeof(cmds1),cmds1); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hNamedStorageExt(90u,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hMapNamedExt(90u,0x88B9); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hMapNamedRangeExt(90u,0,16,0x88B9); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hFlushNamedMapExt(90u,0,16); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hUnmapArb(0x8F3F); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hUnmapNamedExt(90u); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        /* 只读 UBO 绑定（base/range）不应失效影子；SSBO/XFB/AC 写目标绑定必须失效。 */
         hBindBase(0x8A11u,0,90u); CHECK(quads_mdi.shadow_valid);
+        hBindRange(0x8A11u,0,90u,0,16); CHECK(quads_mdi.shadow_valid);
         hBindBase(0x90D2u,0,90u); CHECK(!quads_mdi.shadow_valid);
         hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hBindBase(0x92C0u,0,90u); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
         hBindRange(0x8C8Eu,0,90u,0,16); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hBindRange(0x92C0u,0,90u,0,16); CHECK(!quads_mdi.shadow_valid);
         /* 上下文探测返回 NULL 时仍应转换：走临时 EBO/命令缓冲，绘制后删除。 */
         mock_ctx=NULL;
         hBind(0x8F3F,91);
