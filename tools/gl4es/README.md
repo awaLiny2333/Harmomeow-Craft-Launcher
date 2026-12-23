@@ -221,7 +221,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 - sha256 = `9ef67483b1410c684b3d9040b130befafa6576b2298d24897c08b0d7de8416f6`，**1,283,776 B**（本机 OHOS SDK 26.0.0.38 / Clang 15.0.4 / LLD 15.0.4 构建；构建源码副本路径为 `stuffs/prs/pr-8/tmp/fix-build/meow-gl4es-src`，源路径会编入产物 ⇒ 跨路径/跨 SDK hash 不同；已装到 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` + `natives.manifest`，哈希一致，`install_natives.sh --verify` 通过）
 - `delta-content-sha256` = `c7f1095498f9082ad96d9f5e2766c4fa73801abd02156fe5d5e22ea08aa443af`
 - 同 SDK + 同路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-12-23 本机实测；两次产物均 `9ef67483…`；日志 `stuffs/prs/pr-8/tmp/fix-build/build{1,2}.log`）
-- **实机状态**：初版 **r1**（tag `2026-12-23-depth24`，sha256 `195f3899…`，1,276,040 B，Windows OHOS SDK 构建）已在 MatePad Edge（`1.16.5-fabric-0194`，Maleoon 916B Zink）实测：`[meow-gl4es] build=2026-12-23-depth24 force_radial=1`、`[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`，无 `LIBGL:`/帧缓冲错误，云层阶梯状亮白伪影与缝隙消失。**r2** 已被下节合并件 `2026-12-23-depth24-r2-sodium` 替代（后经 `-sodium-ebo`/`-sodium-ebo2`）；`-sodium-ebo` 的 1.16.5 实测见对应节，**`-sodium-ebo2` 尚未实机复测**；1.7.10 冒烟仍待做。
+- **实机状态**：初版 **r1**（tag `2026-12-23-depth24`，sha256 `195f3899…`，1,276,040 B，Windows OHOS SDK 构建）已在 MatePad Edge（`1.16.5-fabric-0194`，Maleoon 916B Zink）实测：`[meow-gl4es] build=2026-12-23-depth24 force_radial=1`、`[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`，无 `LIBGL:`/帧缓冲错误，云层阶梯状亮白伪影与缝隙消失。**r2** 已被下节合并件 `2026-12-23-depth24-r2-sodium` 替代（后经 `-sodium-ebo`/`-sodium-ebo2`）；**`-sodium-ebo2` 已于 2026-12-24 在 MatePad Edge 1.16.5 复测通过**，见对应节；1.7.10 冒烟与 1.20.6 抽测仍待做。
 - 备注：`delta-content-sha256` 口径见上节 v49 的说明（已按 `build_gl4es_meow.sh` 实现修正）；r1 的 Windows 构建件（`195f3899…`）与 r2 的 Linux 构建件（`9ef67483…`）不可互比；notes 侧（`现状基线` §5 第 26 条、`per-so-catalog`、`assets-digests`）仍待同步；评审/修复记录见工作区根 `stuffs/prs/pr-8/{review.md,fix.md,fix.patch,fix/}`。
 
 ## Meowcraft delta：Sodium 0.2.0 `gl4es3` 进世界崩溃与错绘修复（2026-12-23；基于 v50 r2）
@@ -268,7 +268,17 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 - sha256 = `247e01df2d94e88347aad649b86cc228236ac4caf1467ebbc077f59b7633e891`，**1,287,872 B**（Linux OHOS SDK 26.0.0.38 / Clang 15.0.4 / LLD 15.0.4 构建；构建路径 `stuffs/prs/pr-4/tmp/fix-build/meow-gl4es-src`，`--build stuffs/prs/pr-4/tmp/fix-build/build`、`--out stuffs/prs/pr-4/tmp/fix-build/out`；`DT_NEEDED: libc.so`，无 RPATH/RUNPATH；`1235` 个导出 `gl*` 符号；与 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so`、`stuffs/prs/pr-4/fix/libgl4es.so` 及 `natives.manifest` 一致；`install_natives.sh --verify` 13/13 通过）
 - `delta-content-sha256` = `3a62820e62c4589441467d1200cbb0c6c249a13107032c7b79efdb40772ba85b`
 - 同 SDK + 同路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-12-23 本机实测；日志 `stuffs/prs/pr-4/tmp/fix-build/build{1,2}.log`，两次产物均 `247e01df…`）。仅在**同 SDK + 同 `--src`/`--build`/`--out` 路径 + 同 delta** 下可逐字节复现本 hash。
-- **实机状态**：本件为新源码重建件（`drawing.c`/`fog.c` 相对 `-sodium-ebo` 有上述行为改动，tag 已变），**尚未设备实测**。`-sodium-ebo` 的 56–57 FPS / `Alt+F3` 帧时间等实测只属于旧件 `04d1a5c2…`，**不能直接套用到本件**。需重做：1.16.5 + Sodium `0.2.0`（Oneshot + Multidraw，`glthread=on`）实机复测，确认 `[meow-gl4es] build=2026-12-23-depth24-r2-sodium-ebo2 force_radial=1`、`[meow-gl4es] mda(QUADS) ebo=1 …`、无 `LIBGL:`/帧缓冲错误、地形/水体/UI 正常；并补 1.7.10 冒烟与 1.20.6 抽测（`should_intercept_render` 与 EBO 快速路径作用于全部 `esversion>1` gl4es 路径）。
+- **实机状态（2026-12-24 MatePad Edge 实测通过）**：
+  - `gl4es3 + glthread=on`（`1.16.5-fabric-0194`，`3120x1843`，`D=13`，`C: 496/10000`，`E: 46/135`，Sodium `0.2.0+rev.f42b4ca` `Oneshot`，Iris `1.4.5` `enableShaders=false`，Fancy 3D 云开启）：
+    - `[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`
+    - `[meow-gl4es] build=2026-12-23-depth24-r2-sodium-ebo2 force_radial=1`
+    - `[meow-gl4es] mda(QUADS) ebo=1 primcount=7 raw=6 merged=1 u16=4 u32=0 max16=956 max32=0`
+    - **55 FPS**（`Alt+F3` 帧时间：`13 ms min / 18 ms avg / 27 ms max`，TPS `4/11/35 ms`），地形/水体/树叶/箱子/UI/Fancy 3D 云正常且无 Z-fighting，无非 `GL_PIXEL_UNPACK_BUFFER` 的 `LIBGL:` 错误，无 `quad EBO slots full`，无崩溃。
+  - `openglv4 + glthread=on`（同世界，`Chunk Renderer: Multidraw`，`Active Buffers: 16`，`Submission Mode: Buffer`，Fancy 3D 云开启）：
+    - `guard: GLv4 compatibility QUADS enabled for 1.16.5`
+    - `guard: multiDrawArraysIndirect(QUADS) dc=7 max=208 ok=1 pv=0 prog=17 c0=(152,1,0,0)`
+    - **59 FPS**（vsync 60 Hz 满帧），零 `fallback to original` / `DEVICE_LOST` / 崩溃。
+  - 1.7.10 冒烟与 1.20.6 抽测仍待做。
 
 **历史：`2026-12-23-depth24-r2-sodium-ebo`（原评审件，已被 `-sodium-ebo2` 取代）**：
 - 原 tag `2026-12-23-depth24-r2-sodium-ebo`，sha256 `04d1a5c2db90dac1ec80df928f3ccf0a4e33254670219f400d558583b66ffee4` / **1,280,960 B**（Windows OHOS SDK 26.0.0 / Clang 15.0.4；源路径 `C:/Users/shenjack/.gemini/antigravity/brain/…/scratch/meow-gl4es-src`），曾在 MatePad Edge 上报告 56–57 FPS。
@@ -307,3 +317,4 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
   - `[meow-gl4es] build=2026-12-24-depth24-r2-sodium-ebo2-maxlevel force_radial=1`
   - `[meow-gl4es] mda(QUADS) ebo=1 primcount=5 raw=4 merged=2 u16=4 u32=0 max16=1512 max32=0`
   - `mipmapLevels=0`（冷启动）与 `mipmapLevels=4`（热切与冷启动复验）：远景雪地偏粉/偏棕完全消失（同 906 像素掩码：`mm0` 修复前 `R-G=+19.7` → 修复后 `R-G=-1.1`；`mm4` 修复后 `RGB=(244.8,246.5,244.9), R-G=-1.7`，与 `openglv4` `R-G=-1.7` 一致）；`mm0` 恢复与桌面 GL 一致的锐利像素，`mm4` 保留 0..4 级平滑 mipmap，全程零非 PBO `LIBGL:`/GL 报错。
+- **记录问题（2026-12-23 评审，2026-12-24 定位根因）**：其 `delta-content-sha256` 当时记录为 `ddc4750b…`，按 Linux 口径对提交树（`ca6df8d`）复算为 `5acd0d97…` —— 已确认系 Windows 工作区 18/24 文件为 CRLF（索引内为 LF）且 Git Bash MSYS2 `sha256sum` 输出二进制 `*` 标记（`<hash> *./path` 而非 `<hash>  ./path`）所致；Git 索引 LF 字节 + Linux 双空格口径复算与 `5acd0d97…` 逐字符一致。不过该件为 Windows 个人路径构建、Linux 配方无法复现，故已被 `-sodium-ebo2` 取代。

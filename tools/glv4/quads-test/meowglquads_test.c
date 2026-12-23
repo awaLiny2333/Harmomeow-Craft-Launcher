@@ -16,7 +16,7 @@ static const char LOG_TAG[]="MeowGlGuard";
 static int logs;
 static void OH_LOG_Print(int app,int level,int domain,const char *tag,const char *text, ...) {
     CHECK(app==LOG_APP && level==LOG_INFO && domain==LOG_DOMAIN && tag==LOG_TAG);
-    if (strstr(text,"QUADS enabled for 1.16.5")) ++logs;
+    if (strstr(text,"QUADS enabled for 1.16.x")) ++logs;
 }
 #include "../../../libs/meowcraftlib/src/main/cpp/meowcraftbridge/meowglquads.h"
 
@@ -96,6 +96,12 @@ static void clearNamedBufSubDataFn(unsigned b,unsigned ifmt,ptrdiff_t off,ptrdif
 }
 static void invalidateBufFn(unsigned b) { (void)b; }
 static void invalidateBufSubFn(unsigned b,ptrdiff_t off,ptrdiff_t len) { (void)b; (void)off; (void)len; }
+static void flushMapRangeFn(unsigned t,ptrdiff_t off,ptrdiff_t len) { (void)t; (void)off; (void)len; }
+static unsigned char unmapBufFn(unsigned t) { (void)t; return 1; }
+static void bindBufBaseFn(unsigned t,unsigned idx,unsigned b) { (void)t; (void)idx; (void)b; }
+static void bindBufRangeFn(unsigned t,unsigned idx,unsigned b,ptrdiff_t off,ptrdiff_t sz) {
+    (void)t; (void)idx; (void)b; (void)off; (void)sz;
+}
 static void *mapBufFn(unsigned target,unsigned access) { (void)target; (void)access; return NULL; }
 static void mdiOrigFn(unsigned mode,const void *indirect,int dc,int stride) {
     (void)mode; (void)indirect; (void)dc; (void)stride; ++mdiOrig;
@@ -235,7 +241,7 @@ int main(int argc,char **argv) {
     const char *symbols[]={"glDrawArrays","glDrawRangeElementsBaseVertex","glGetIntegerv","glGetString"};
     for (int i=0;i<4;++i) { missing=symbols[i]; start("1.16.5",0); }
     missing=NULL; recursive=1; start("1.16.5",0); recursive=0;
-    start("1.16.5",1);
+    start("1.16",1); start("1.16.5",1);
     for (int i=0;i<65536;++i) state[i]=-1234;
     const int keys[]={0x9126,0xb33,0xc40,0x8e24,0x8b8d,0x825a,0xb40,0xb41,0x8f9d,0x8d69,0x8e4f,0x8e4c,0x8895};
     for (unsigned i=0;i<sizeof keys/sizeof keys[0];++i) state[keys[i]]=0;
@@ -386,7 +392,16 @@ int main(int argc,char **argv) {
         QuadsCopyNamedBufferSubData hCopyNamed=(QuadsCopyNamedBufferSubData)quads_wrap("glCopyNamedBufferSubData",(GlProc)copyNamedBufSubDataFn);
         QuadsInvalidateBufferData hInv=(QuadsInvalidateBufferData)quads_wrap("glInvalidateBufferData",(GlProc)invalidateBufFn);
         QuadsInvalidateBufferSubData hInvSub=(QuadsInvalidateBufferSubData)quads_wrap("glInvalidateBufferSubData",(GlProc)invalidateBufSubFn);
-        CHECK(hBufDataArb && hClear && hClearSub && hClearNamed && hClearNamedSub && hCopyNamed && hInv && hInvSub);
+        QuadsFlushMappedBufferRange hFlushMap=(QuadsFlushMappedBufferRange)quads_wrap("glFlushMappedBufferRange",(GlProc)flushMapRangeFn);
+        QuadsFlushMappedBufferRange hFlushNamedMap=(QuadsFlushMappedBufferRange)quads_wrap("glFlushMappedNamedBufferRange",(GlProc)flushMapRangeFn);
+        QuadsUnmapBuffer hUnmap=(QuadsUnmapBuffer)quads_wrap("glUnmapBuffer",(GlProc)unmapBufFn);
+        QuadsUnmapBuffer hUnmapNamed=(QuadsUnmapBuffer)quads_wrap("glUnmapNamedBuffer",(GlProc)unmapBufFn);
+        QuadsBindBufferBase hBindBase=(QuadsBindBufferBase)quads_wrap("glBindBufferBase",(GlProc)bindBufBaseFn);
+        QuadsBindBufferRange hBindRange=(QuadsBindBufferRange)quads_wrap("glBindBufferRange",(GlProc)bindBufRangeFn);
+        QuadsMapBuffer hMapArb=(QuadsMapBuffer)quads_wrap("glMapBufferARB",(GlProc)mapBufFn);
+        QuadsNamedBufferData hNamedDataExt=(QuadsNamedBufferData)quads_wrap("glNamedBufferDataEXT",(GlProc)namedBufDataFn);
+        CHECK(hBufDataArb && hClear && hClearSub && hClearNamed && hClearNamedSub && hCopyNamed && hInv && hInvSub &&
+              hFlushMap && hFlushNamedMap && hUnmap && hUnmapNamed && hBindBase && hBindRange && hMapArb && hNamedDataExt);
         QuadsMultiDrawArraysIndirect hMdi=(QuadsMultiDrawArraysIndirect)quads_wrap("glMultiDrawArraysIndirect",(GlProc)mdiOrigFn);
         CHECK(hMdi==quads_multi_draw_arrays_indirect);
         int ctx3=3, ctx4=4;
@@ -442,6 +457,24 @@ int main(int argc,char **argv) {
         hInvSub(90u,0,16);
         hMdi(7,(const void *)0,1,0);
         CHECK(mdiOrig==o0+7);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hFlushMap(0x8892,0,16); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hFlushNamedMap(90u,0,16); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hUnmap(0x8892); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hUnmapNamed(90u); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hMapArb(0x8892,0x88B9); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hNamedDataExt(90u,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        /* 只读 UBO 绑定不应失效影子；SSBO/XFB/AC 写目标绑定必须失效。 */
+        hBindBase(0x8A11u,0,90u); CHECK(quads_mdi.shadow_valid);
+        hBindBase(0x90D2u,0,90u); CHECK(!quads_mdi.shadow_valid);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hBindRange(0x8C8Eu,0,90u,0,16); CHECK(!quads_mdi.shadow_valid);
         /* 上下文探测返回 NULL 时仍应转换：走临时 EBO/命令缓冲，绘制后删除。 */
         mock_ctx=NULL;
         hBind(0x8F3F,91);

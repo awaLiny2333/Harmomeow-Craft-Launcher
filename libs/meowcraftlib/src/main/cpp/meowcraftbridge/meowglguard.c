@@ -71,7 +71,7 @@
  *     vertex arrays, glReadPixels, glShaderSource. The resolve path LOGS the first
  *     use of such an entry (once per name) so the next occurrence is self-diagnosing
  *     instead of guesswork.
- *     (With MEOW_GL_QUADS enabled for 1.16.5, meowglquads.h additionally hooks a
+ *     (With MEOW_GL_QUADS enabled for 1.16.x, meowglquads.h additionally hooks a
  *     small set of buffer/state entries for its GL_QUADS conversion and state-cache
  *     validation; that is separate from the texture-sync wrappers above.)
  *   - The gl4es path (MC <=1.16 / legacy) uses libgl4es.so and is unaffected.

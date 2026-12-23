@@ -11,7 +11,7 @@ import { readInstanceSettings, ensureInstanceLogsDir, ensureDirUsable } from './
 import { MEOW_HOME_DIR, NATIVES_DIR, versionDir, mcRunDir, mcRunLogsFallbackDir } from '../constants/Paths';
 import { WINDOW_DEFAULT_W, WINDOW_DEFAULT_H, RENDERER_ENV, RENDERER_ENV_GL4ES } from '../constants/LaunchDefaults';
 import { COMMON_EVENT_ACCOUNTS_CHANGED } from '../constants/Constants';
-import { rendererForVersion, guardNeedsSync, vulkanBackendRequested, isMc1165 } from './RendererPolicy';
+import { rendererForVersion, guardNeedsSync, vulkanBackendRequested, isLegacyGlv4CompatVersion } from './RendererPolicy';
 import { resolveVersionByPath } from './VersionResolver';
 import { resolveJavaRuntime, JavaChoice } from './JavaPolicy';
 import { JavaRuntime } from './JavaRuntime';
@@ -320,10 +320,10 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     : '';
   const renderEnv = `GALLIUM_THREAD=${glthread ? '1' : '0'}`
     + (guardSyncNone ? '\nMEOW_GUARD_SYNC=none' : '')
-    // 仅此版本的 GLv4 GL_QUADS 规避 Zink 四边形错绘（含 Sodium 的 shader multi/MDI 路径，见 meowglquads.h）；
+    // 1.16.x 的 GLv4 GL_QUADS 规避 Zink 四边形错绘（含 Sodium 的 shader multi/MDI 路径，见 meowglquads.h）；
     // 用户可在额外环境变量中用 MEOW_GL_QUADS=0 关闭。
-    + (isMc1165(mcVersion) && renderer.env === RENDERER_ENV && renderer.glProfile === 'compat'
-      ? '\nMEOW_GL_QUADS=1.16.5' : '')
+    + (isLegacyGlv4CompatVersion(mcVersion) && renderer.env === RENDERER_ENV && renderer.glProfile === 'compat'
+      ? '\nMEOW_GL_QUADS=1.16' : '')
     + (maskEnv.length > 0 ? `\n${maskEnv}` : '')
     + (renderer.extraEnv.length > 0 ? `\n${renderer.extraEnv}` : '')
     // 【F75 env-cleanup】不再注入 MEOW_VK_SHIM：选 Vulkan 由 libname 承载；逃生口仍是用户
