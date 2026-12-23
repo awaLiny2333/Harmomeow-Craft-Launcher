@@ -22,7 +22,10 @@ static void OH_LOG_Print(int app,int level,int domain,const char *tag,const char
 
 static int state[65536], polyBack, omit, queries, lastKey, symbolCalls;
 static const char *version, *missing;
-static unsigned nextBufId = 100, boundEbo, eboFailSize, eboUploads;
+static unsigned nextBufId = 100, boundEbo, boundArray, boundIndirect, boundCopyWrite, eboFailSize, eboUploads;
+static int mdiOrig, mdeiCalls, lastMdeiDc;
+static unsigned lastMdeiType;
+static uint32_t lastMdeiCmds[8][5];
 static ptrdiff_t bufSizes[256];
 static unsigned char bufData[256][sizeof(quads_indices[0])];
 
@@ -45,13 +48,46 @@ static void genBufs(int n,unsigned *ids) {
 }
 static void bindBuf(unsigned target,unsigned id) {
     if (target==0x8893) { boundEbo=id; state[0x8895]=(int)id; }
+    else if (target==0x8892) boundArray=id;
+    else if (target==0x8F3F) boundIndirect=id;
+    else if (target==0x8F37) boundCopyWrite=id;
 }
 static void bufDataFn(unsigned target,ptrdiff_t size,const void *data,unsigned usage) {
-    CHECK(target==0x8893 && usage==0x88E4 && boundEbo>0 && boundEbo<256);
-    CHECK(size>0 && (size_t)size<=sizeof(bufData[0]) && data);
-    ++eboUploads;
-    bufSizes[boundEbo]=eboFailSize ? 0 : size;
-    memcpy(bufData[boundEbo],data,(size_t)size);
+    unsigned id = target==0x8893 ? boundEbo : target==0x8892 ? boundArray : target==0x8F3F ? boundIndirect : boundCopyWrite;
+    if (target==0x8893) {
+        CHECK(usage==0x88E4 && id>0 && id<256);
+        CHECK(size>0 && (size_t)size<=sizeof(bufData[0]) && data);
+        ++eboUploads;
+        bufSizes[id]=eboFailSize ? 0 : size;
+        memcpy(bufData[id],data,(size_t)size);
+    } else if (id>0 && id<256 && size>=0 && (size_t)size<=sizeof(bufData[0])) {
+        bufSizes[id]=size;
+        if (data && size>0) memcpy(bufData[id],data,(size_t)size);
+    }
+}
+static void bufSubDataFn(unsigned target,ptrdiff_t off,ptrdiff_t size,const void *data) {
+    unsigned id = target==0x8892 ? boundArray : target==0x8F3F ? boundIndirect : boundCopyWrite;
+    if (id>0 && id<256 && data && off>=0 && size>=0 && (size_t)(off+size)<=sizeof(bufData[0])) {
+        memcpy(bufData[id]+off,data,(size_t)size);
+    }
+}
+static void namedBufDataFn(unsigned buf,ptrdiff_t size,const void *data,unsigned usage) {
+    (void)buf; (void)size; (void)data; (void)usage;
+}
+static void copyBufSubDataFn(unsigned rt,unsigned wt,ptrdiff_t ro,ptrdiff_t wo,ptrdiff_t sz) {
+    (void)rt; (void)wt; (void)ro; (void)wo; (void)sz;
+}
+static void *mapBufFn(unsigned target,unsigned access) { (void)target; (void)access; return NULL; }
+static void mdiOrigFn(unsigned mode,const void *indirect,int dc,int stride) {
+    (void)mode; (void)indirect; (void)dc; (void)stride; ++mdiOrig;
+}
+static void mdeiFn(unsigned mode,unsigned type,const void *indirect,int dc,int stride) {
+    CHECK(mode==4 && indirect==NULL && stride==0 && dc>0 && dc<=8);
+    CHECK(boundEbo>0 && boundIndirect>0 && boundIndirect<256);
+    CHECK(bufSizes[boundIndirect]>=(ptrdiff_t)(dc*5*(int)sizeof(uint32_t)));
+    lastMdeiDc=dc; lastMdeiType=type;
+    memcpy(lastMdeiCmds,bufData[boundIndirect],(size_t)dc*5u*sizeof(uint32_t));
+    ++mdeiCalls;
 }
 static void getBufParam(unsigned target,unsigned pname,int *p) {
     CHECK(target==0x8893 && pname==0x8764 && boundEbo>0 && boundEbo<256);
@@ -123,6 +159,7 @@ static GlProc meow_gl_real_proc(const char *name) {
     if (!strcmp(name,"glBufferData")) return (GlProc)bufDataFn;
     if (!strcmp(name,"glGetBufferParameteriv")) return (GlProc)getBufParam;
     if (!strcmp(name,"glIsBuffer")) return (GlProc)isBuf;
+    if (!strcmp(name,"glMultiDrawElementsIndirect")) return (GlProc)mdeiFn;
     return NULL;
 }
 static const char *renderer="openglv4", *profile="compat";
@@ -138,9 +175,11 @@ static void start(const char *sw,int enabled) {
     /* 仅桩进程重置，模拟独立程序构造期。 */
     quads_original=NULL; quads_get=NULL; quads_range=NULL; quads_string=NULL;
     quads_gen_buffers=NULL; quads_bind_buffer=NULL; quads_buffer_data=NULL;
-    quads_get_buffer_param=NULL; quads_is_buffer=NULL;
+    quads_get_buffer_param=NULL; quads_is_buffer=NULL; quads_mdei=NULL;
+    quads_reset_mdi_gl_state();
     memset(&quads_tls,0,sizeof(quads_tls));
-    mock_ctx=NULL; boundEbo=0; eboFailSize=0; eboUploads=0;
+    mock_ctx=NULL; boundEbo=0; boundArray=0; boundIndirect=0; boundCopyWrite=0;
+    eboFailSize=0; eboUploads=0; mdiOrig=0; mdeiCalls=0; lastMdeiDc=0; lastMdeiType=0;
     config("MEOW_GL_QUADS",sw); config("MEOWCRAFT_RENDERER",renderer); config("MEOWCRAFT_GL_PROFILE",profile);
     orig=converted=queries=logs=0;
     quads_init();
@@ -257,6 +296,60 @@ int main(int argc,char **argv) {
         hMulti(7,fs,cs,3);
         CHECK(multiOrig==m0+2 && boundEbo==42);
         hBind(0x8893,0);
+        hUse(0);
+    }
+
+    /* glMultiDrawArraysIndirect(GL_QUADS) 镜像转换、失效与上下文切换回归。 */
+    {
+        QuadsBufferData hBufData=(QuadsBufferData)quads_wrap("glBufferData",(GlProc)bufDataFn);
+        QuadsBufferSubData hBufSub=(QuadsBufferSubData)quads_wrap("glBufferSubData",(GlProc)bufSubDataFn);
+        QuadsNamedBufferData hNamedData=(QuadsNamedBufferData)quads_wrap("glNamedBufferData",(GlProc)namedBufDataFn);
+        QuadsCopyBufferSubData hCopy=(QuadsCopyBufferSubData)quads_wrap("glCopyBufferSubData",(GlProc)copyBufSubDataFn);
+        QuadsMapBuffer hMap=(QuadsMapBuffer)quads_wrap("glMapBuffer",(GlProc)mapBufFn);
+        QuadsMultiDrawArraysIndirect hMdi=(QuadsMultiDrawArraysIndirect)quads_wrap("glMultiDrawArraysIndirectARB",(GlProc)mdiOrigFn);
+        CHECK(hMdi==quads_multi_draw_arrays_indirect);
+        hUse(17);
+        uint32_t cmds[2][4]={{152u,1u,16u,3u},{0u,1u,0u,4u}};
+        /* Sodium 顺序：先绑 DRAW_INDIRECT_BUFFER，再经 ARRAY_BUFFER 上传。 */
+        hBind(0x8F3F,77);
+        hBind(0x8892,77);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds),cmds,0x88E0);
+        int q0=queries, m0=mdeiCalls, o0=mdiOrig;
+        hMdi(7,(const void *)0,2,0);
+        CHECK(mdeiCalls==m0+1 && mdiOrig==o0 && boundEbo==0 && boundIndirect==77);
+        CHECK(lastMdeiDc==2 && lastMdeiType==0x1403u);
+        CHECK(lastMdeiCmds[0][0]==228u && lastMdeiCmds[0][1]==1u && lastMdeiCmds[0][2]==0u && lastMdeiCmds[0][3]==16u && lastMdeiCmds[0][4]==3u);
+        CHECK(lastMdeiCmds[1][0]==0u && lastMdeiCmds[1][1]==1u && lastMdeiCmds[1][2]==0u && lastMdeiCmds[1][3]==0u && lastMdeiCmds[1][4]==4u);
+        /* 连续调用复用脏缓存，不触发重复查询。 */
+        int q1=queries;
+        hMdi(7,(const void *)0,2,0);
+        CHECK(mdeiCalls==m0+2 && queries==q1 && queries>=q0);
+        /* glBufferSubData 局部更新镜像（第二条改为 4 顶点）。 */
+        uint32_t patch[4]={4u,2u,20u,5u};
+        hBufSub(0x8892,16,(ptrdiff_t)sizeof(patch),patch);
+        hMdi(7,(const void *)0,2,0);
+        CHECK(mdeiCalls==m0+3 && lastMdeiCmds[1][0]==6u && lastMdeiCmds[1][1]==2u && lastMdeiCmds[1][3]==20u && lastMdeiCmds[1][4]==5u);
+        /* 大顶点数量应切换到 32-bit 索引类型 0x1405。 */
+        uint32_t bigCmd[4]={(uint32_t)QUADS_MAX_VERTICES,1u,0u,0u};
+        hBufData(0x8F3F,(ptrdiff_t)sizeof(bigCmd),bigCmd,0x88E0);
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdeiCalls==m0+4 && lastMdeiType==0x1405u && lastMdeiCmds[0][0]==(uint32_t)QUADS_MAX_VERTICES/4u*6u);
+        /* 非法 stride / 越界偏移回退原函数。 */
+        hMdi(7,(const void *)0,1,12);
+        hMdi(7,(const void *)16,1,0);
+        CHECK(mdiOrig==o0+2 && mdeiCalls==m0+4);
+        /* glMapBuffer / glCopyBufferSubData / glNamedBufferData 写入 tracked_buf 后必须失效回退。 */
+        hMap(0x8F3F,0x88B9); hMdi(7,(const void *)0,1,0); CHECK(mdiOrig==o0+3);
+        hBufData(0x8F3F,(ptrdiff_t)sizeof(bigCmd),bigCmd,0x88E0);
+        hBind(0x8F37,77); hCopy(0x8F36,0x8F37,0,0,16); hMdi(7,(const void *)0,1,0); CHECK(mdiOrig==o0+4);
+        hBufData(0x8F3F,(ptrdiff_t)sizeof(bigCmd),bigCmd,0x88E0);
+        hNamedData(77,(ptrdiff_t)sizeof(bigCmd),bigCmd,0x88E0); hMdi(7,(const void *)0,1,0); CHECK(mdiOrig==o0+5);
+        /* 上下文切换必须清空 tracked_buf / elem_cmd_buf 并回退原函数。 */
+        hBufData(0x8F3F,(ptrdiff_t)sizeof(bigCmd),bigCmd,0x88E0);
+        mock_ctx=&ctx2;
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdiOrig==o0+6 && quads_mdi.tracked_buf==0 && quads_mdi.elem_cmd_buf==0);
+        mock_ctx=&ctx1;
         hUse(0);
     }
     mock_ctx=NULL;
