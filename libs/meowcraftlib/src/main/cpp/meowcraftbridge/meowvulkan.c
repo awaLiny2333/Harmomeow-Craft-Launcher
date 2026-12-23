@@ -40,7 +40,7 @@
 //   MEOW_VK_SYNC2_TO_V1                sync2 -> v1 (follows hooks); both sync2 entries used together
 //                                      kill the first submit.
 //   MEOW_VK_SYNC2_TO_V1_MERGE          merge v1 entries (follows hooks); one-entry ICD (F66).
-//   MEOW_VK_WAIT_VIA_QUEUE_IDLE        real vkQueueWaitIdle (default ON); vkWaitSemaphores times out.
+//   Timeline waits use the matching fence or native semaphore; queue-idle is not a substitute.
 //   MEOW_VK_TIMELINE_AS_FENCE          timeline -> real fence (F69); the counter never advances.
 //   MEOW_VK_PUSH_AS_SET                emulate push with a normal set (F72); MC's only descriptor path.
 //   MEOW_VK_FIX_SURFACE_TRANSFORM      force IDENTITY (F73/F74, default); WSI rotates 90 here.
@@ -227,13 +227,8 @@ MEOW_F87_SLOT(vkCmdBeginDebugUtilsLabelEXT)
 MEOW_F87_SLOT(vkCmdEndDebugUtilsLabelEXT)
 MEOW_F87_SLOT(vkCmdInsertDebugUtilsLabelEXT)
 
-// F60 (shim build .40): the queue used by the most recent submit/present, so the vkWaitSemaphores
-// wrapper can perform a REAL wait (vkQueueWaitIdle) instead of trusting this ICD's broken timeline
-// completion signal. The submit wrappers (v1/v2) and vkQueuePresentKHR only WRITE it here; the sole
-// reader is log_WaitSemaphores. MC renders on one thread, so this is deliberately lock-free -- the
-// same assumption g_dev_seen already makes. See stuffs/research/vulkan/fixes/F60-wait-via-queue-idle.md.
+// Last successful submit queue for the descriptor-pool pressure valve only, never a timeline proof.
 static void* g_meow_last_queue;
-static unsigned long g_meow_wait_qidle;
 
 // F54 (shim build .34): meow_vk_verbose() is defined with the exports far below; forward-declare it
 // here because the per-command wrappers above use it to gate their high-volume CALLED/detail logs.
@@ -946,7 +941,7 @@ typedef void (*PFN_cmdPush)(void*, uint32_t, void*, uint32_t, uint32_t, const vo
 static int meow_f72_on(void);
 static int meow_f72_emulate_push(void* cmd, uint32_t bindPoint, void* layout, uint32_t set,
                                  uint32_t n, const void* writes);
-static void meow_f72_bind_submit(VkFence submitFence, int ownsFence, int ok);
+static void meow_f72_bind_submit(void* queue, VkFence submitFence, int ownsFence, int ok);
 // F91: returns the fence to hand to this submit and sets *ownsFence when the shim had to create it
 // (no caller fence and no F69 fence) so the frame's pools can be reclaimed. Defined with the pool code.
 static VkFence meow_f72_fence_for_submit(VkFence submitFence, int* ownsFence);
@@ -1279,7 +1274,6 @@ static int log_QueueSubmit(void* queue, uint32_t count, const void* submits, voi
     static unsigned char s_tp_submit;
     meow_log_thread_once(&s_tp_submit, "vkQueueSubmit");
     wd_note("vkQueueSubmit");
-    g_meow_last_queue = queue;   /* F60: write-only cache for the real wait */
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkQueueSubmit, &meow_d_vkQueueSubmit, "vkQueueSubmit");
     if (real == NULL) return -3;
     // F72 (build .49) / F91: cover the pool that recorded the frame with this submit's fence. If MC
@@ -1296,7 +1290,7 @@ static int log_QueueSubmit(void* queue, uint32_t count, const void* submits, voi
     int ownsFence = 0;
     if (meow_f72_on() && count >= 1) sf = meow_f72_fence_for_submit(sf, &ownsFence);
     int rc = ((PFN_queueSubmit)real)(queue, count, submits, (void*)sf);
-    if (meow_f72_on() && count >= 1) meow_f72_bind_submit(sf, ownsFence, (rc == 0));
+    if (meow_f72_on() && count >= 1) meow_f72_bind_submit(queue, sf, ownsFence, (rc == 0));
     // Tier B: per-call result line -> verbose gate (default OFF).
     if (meow_vk_verbose())
         MEOWLOGI("meowvulkan: vkQueueSubmit rc=%{public}d count=%{public}u", rc, (unsigned)count);
@@ -1429,40 +1423,6 @@ static int meow_vk_sync2_to_v1(void) { return meow_sync2_to_v1_decide(NULL); }
 // F75 env-cleanup (2026-09-18): the F50 host-side timeline signal (MEOW_VK_TIMELINE_HOST_SIGNAL) was
 // removed. F60 had already proven it harmful (early pool reset -> present never completes) and it had
 // defaulted OFF; real GPU-completion is provided by F69 (timeline-as-fence).
-
-// F60 (shim build .40): REAL wait for the translated submit path's completion.
-// WHY: with F50 host-side signalling OFF the ICD's broken timeline makes vkWaitSemaphores TIMEOUT
-// (rc=2) / DEVICE_LOST, but with it ON MC resets command pools while the GPU is still executing and
-// the present semaphore never signals (~940 ms acquire). Both fail. The third road: satisfy the wait
-// by DRAINING THE QUEUE (vkQueueWaitIdle) -- a real wait for GPU completion of all submitted work.
-// WHAT: when on (DEFAULT ON) and a queue has been cached by a submit/present wrapper, log_WaitSemaphores
-// calls vkQueueWaitIdle(queue); on VK_SUCCESS it returns VK_SUCCESS to the caller and never enters the
-// ICD's broken vkWaitSemaphores. On failure / no cached queue it falls back to the real vkWaitSemaphores.
-// SEMANTIC TRADE (see the F60 report): timeout/flags of vkWaitSemaphores are ignored -- queue-idle is
-// treated as "satisfied"; it is a STRICTER completion guarantee than the semaphore wait, but it
-// serialises every wait to full GPU idle and does not advance the timeline counter itself.
-// MEOW_VK_WAIT_VIA_QUEUE_IDLE=0 restores the original pure-forward path (A/B control).
-static int meow_wait_via_queue_idle_decide(const char** why) {
-    // F97 (.75, residual-percall-2): lazy one-shot cache (see meow_sync2_to_v1_decide). This decide
-    // runs on EVERY vkWaitSemaphores/poll (:3591). Logic and `why` strings unchanged.
-    static int s_decided = -1;
-    static const char* s_why = NULL;
-    if (s_decided < 0) {
-        const char* s = getenv("MEOW_VK_WAIT_VIA_QUEUE_IDLE");
-        if (s != NULL && strcmp(s, "0") == 0) {
-            s_decided = 0;
-            s_why = "explicit OFF (MEOW_VK_WAIT_VIA_QUEUE_IDLE=0)";
-        } else if (s != NULL && s[0] == '1') {
-            s_decided = 1;
-            s_why = "explicit ON (MEOW_VK_WAIT_VIA_QUEUE_IDLE=1)";
-        } else {
-            s_decided = 1;
-            s_why = "default ON (real wait via vkQueueWaitIdle)";
-        }
-    }
-    if (why != NULL) *why = s_why;
-    return s_decided;
-}
 
 /* Official core-1.0 / timeline types: VkMemoryBarrier (vulkan_core.h:3133),
    VkBufferMemoryBarrier (:3079), VkMemoryBarrier2 (:7168), VkSubmitInfo (:3469),
@@ -1708,21 +1668,34 @@ static int meow_sync2v1_merge_decide(const char** why) {
 //     completion of the earlier submit) and that wait is removed from pWaitSemaphores. This
 //     serialises host vs GPU but keeps the ordering correct.
 // NO host-side advance happens here: a fence signals only when the GPU is done.
-// Bounded: <=64 timeline semaphores x <=64 (value,fence) each; the oldest is evicted and its
-// fence destroyed with a rate-limited log. Single render thread (same assumption as
-// g_meow_last_queue), so the table is deliberately lock-free.
+// One allocation per translated submit, shared by its timeline signals. Only proven-complete
+// entries may be compacted. As with the submit scratch, this targets MC's single render thread.
 // MEOW_VK_TIMELINE_AS_FENCE: 0 = off (EXACTLY today's behaviour), 1 = on, unset = follows g_hooks.
 // Only the F66 merged path is translated; the non-merge F49 path is left untouched.
 // =====================================================================================
 #define MEOW_F69_MAX_SEMS 64
-#define MEOW_F69_MAX_ENTRIES 64
+#define MEOW_F69_REAP_INTERVAL 64
 
-typedef struct { uint64_t value; uint64_t fence; int signaled; uint64_t queue; } MeowF69Map;
-typedef struct { uint64_t sem; uint32_t count; MeowF69Map map[MEOW_F69_MAX_ENTRIES]; } MeowF69SemSlot;
-typedef struct { uint64_t sem; uint64_t value; } MeowF69Pair;
-
+typedef struct MeowF69Batch MeowF69Batch;
+typedef struct MeowF69Pair {
+    int slot;
+    uint64_t value;
+    MeowF69Batch* batch;
+    struct MeowF69Pair* next;
+} MeowF69Pair;
+struct MeowF69Batch {
+    uint64_t fence, queue;
+    uint32_t refs;
+    int signaled;
+    MeowF69Pair pairs[];
+};
+typedef struct {
+    uint64_t sem, completed;
+    uint32_t count;
+    MeowF69Pair* head;
+} MeowF69SemSlot;
 static MeowF69SemSlot g_f69_sems[MEOW_F69_MAX_SEMS];
-static unsigned long g_f69_evicts;
+static unsigned long g_f69_reaped;
 
 static int meow_f69_decide(const char** why) {
     // F97 (.75, residual-percall-2): lazy one-shot cache (see meow_sync2_to_v1_decide). This decide
@@ -1775,7 +1748,7 @@ static void meow_f69_destroyFence_raw(uint64_t fence) {
 
 // F78 (review A24 F-1): an F69-created fence is also BORROWED by F72 pools
 // (meow_f72_bind_submit) as the completion fence of the submit it covers, but F72 can
-// outlive the F69 map entry (64-entry eviction, or vkDestroySemaphore while pools are
+// outlive the F69 map entry (completion compaction, or vkDestroySemaphore while pools are
 // still pending). Destroying the fence from F69 alone would leave F72's pools holding a
 // dangling handle that meow_f72_pool_free() still passes to vkGetFenceStatus. Each borrow
 // takes a reference; meow_f69_destroyFence() relinquishes F69's ownership but DEFERS the
@@ -1808,7 +1781,7 @@ static void meow_f69_borrow_ref(uint64_t fence) {
         }
     }
     // F95 (.73): a full borrow table is a REAL saturation, not noise: an untracked fence can be
-    // destroyed by F69's map eviction while an F72 pool still holds it (dangling pool fence). Count
+    // destroyed by F69's map cleanup while an F72 pool still holds it (dangling pool fence). Count
     // it so the next totals line tells this apart from "the table was never full".
     ++g_f95_borrow_full;
     MEOWLOGW("meowvulkan: F78 borrow table full (%{public}d); fence=0x%{public}llx untracked",
@@ -1837,12 +1810,12 @@ static void meow_f69_destroyFence(uint64_t fence) {
 }
 
 static int meow_f69_find_sem(uint64_t sem) {
+    if (!sem) return -1;
     for (int i = 0; i < MEOW_F69_MAX_SEMS; i++) {
         if (g_f69_sems[i].sem == sem) return i;
     }
     return -1;
 }
-static int meow_f69_is_timeline(uint64_t sem) { return meow_f69_find_sem(sem) >= 0; }
 
 static void meow_f69_register_sem(uint64_t sem) {
     if (sem == 0 || meow_f69_find_sem(sem) >= 0) return;
@@ -1859,131 +1832,89 @@ static void meow_f69_register_sem(uint64_t sem) {
              MEOW_F69_MAX_SEMS, (unsigned long long)sem);
 }
 
-static void meow_f69_add_entry(uint64_t sem, uint64_t value, uint64_t fence, uint64_t queue) {
-    int si = meow_f69_find_sem(sem);
-    if (si < 0 || fence == 0) return;
-    MeowF69SemSlot* s = &g_f69_sems[si];
-    if (s->count >= MEOW_F69_MAX_ENTRIES) {
-        uint64_t victim = s->map[0].fence;
-        memmove(&s->map[0], &s->map[1], (MEOW_F69_MAX_ENTRIES - 1) * sizeof(MeowF69Map));
-        s->count = MEOW_F69_MAX_ENTRIES - 1;
-        meow_f69_destroyFence(victim);
-        unsigned long n = ++g_f69_evicts;
-        if (n <= 8 || (n % 2000) == 0)
-            MEOWLOGW("meowvulkan: F69 map full sem=0x%{public}llx; evicted oldest fence=0x%{public}llx (evict#%{public}lu)",
-                     (unsigned long long)sem, (unsigned long long)victim, n);
-    }
-    s->map[s->count].value = value;
-    s->map[s->count].fence = fence;
-    // F97 (.75, residual-percall-2): remember the queue this fence was submitted to. The whole-queue
-    // idle proof (meow_f69_mark_queue_idle) only trusts vkQueueWaitIdle on THIS queue, so a fence
-    // submitted to a different queue is never marked complete by an unrelated idle.
-    s->map[s->count].queue = queue;
-    // F93 (.71 fix-pool-reclaim): the slot about to be written may be a REUSED one -- after the
-    // eviction memmove above, index `count` still holds the previous newest entry, whose `signaled`
-    // bit may be 1. F92-B added `signaled` but never (re)initialised it here, so a brand-new
-    // (value,fence) inherited a stale "already signaled" proof. That made meow_f69_completion_proven()
-    // / meow_f69_signaled_value() report completion that no real query ever proved -> the merged
-    // submit dropped its timeline wait ("少等", I1 violation) and MC ran frames ahead, so the F72
-    // pool completion fences were never observed SIGNALED -> pools never reclaimed. Initialise it.
-    s->map[s->count].signaled = 0;
-    s->count++;
-}
-
-// F92 (.70, invariant I1 companion): a fence, once observed SIGNALED, stays signaled until it is
-// destroyed -- and a destroyed fence's map entry is removed in the same step (meow_f69_add_entry
-// eviction / meow_f69_forget_sem / meow_f69_destroyFence_raw), so no stale handle can be reused.
-// Marking the bit therefore never makes the shim "wait less": it only records a completion that a REAL
-// driver query already proved. meow_f69_completion_proven() short-circuits a wait ONLY on that bit;
-// when the bit is clear it does NOT query the driver (which would add a call to the not-ready case) --
-// the caller proceeds with exactly today's wait. Strictly never worse, never a forged success.
-static int meow_f69_completion_proven(uint64_t sem, uint64_t fence) {
-    if (fence == 0) return 0;
-    int si = meow_f69_find_sem(sem);
-    if (si < 0) return 0;
-    MeowF69SemSlot* s = &g_f69_sems[si];
-    for (uint32_t i = 0; i < s->count; i++) {
-        if (s->map[i].fence == fence) return s->map[i].signaled;
-    }
-    return 0;
-}
-
-static void meow_f69_mark_completion(uint64_t sem, uint64_t fence) {
-    if (fence == 0) return;
-    int si = meow_f69_find_sem(sem);
-    if (si < 0) return;
-    MeowF69SemSlot* s = &g_f69_sems[si];
-    for (uint32_t i = 0; i < s->count; i++) {
-        if (s->map[i].fence == fence) { s->map[i].signaled = 1; return; }
+// Each linked pair owns one reference to the submit. F72's independent pool borrows
+// are resolved by destroyFence only after the last timeline has released its reference.
+static void meow_f69_remove_pair(MeowF69SemSlot* s, MeowF69Pair** link) {
+    MeowF69Pair* p = *link;
+    MeowF69Batch* b = p->batch;
+    *link = p->next;
+    --s->count;
+    if (--b->refs == 0) {
+        meow_f69_destroyFence(b->fence);
+        free(b);
     }
 }
 
-// Smallest mapped value >= the requested value: waiting for it proves the counter reached it.
-static uint64_t meow_f69_wait_fence_for(uint64_t sem, uint64_t value) {
-    int si = meow_f69_find_sem(sem);
-    if (si < 0) return 0;
-    MeowF69SemSlot* s = &g_f69_sems[si];
-    uint64_t best = 0, bestVal = 0;
-    for (uint32_t i = 0; i < s->count; i++) {
-        if (s->map[i].fence != 0 && s->map[i].value >= value) {
-            if (best == 0 || s->map[i].value < bestVal) { best = s->map[i].fence; bestVal = s->map[i].value; }
+// Store a monotonic high-water mark before removing nodes. A higher completed value
+// satisfies a lower wait, but it does NOT allow us to destroy a different pending fence.
+static int meow_f69_poll(MeowF69SemSlot* s, int reap) {
+    MeowF69PFN_getFenceStatus status = meow_f69_getFenceStatus();
+    MeowF69Pair** link = &s->head;
+    while (*link != NULL) {
+        MeowF69Pair* p = *link;
+        if (!p->batch->signaled && status) {
+            int rc = status(g_dev_seen, p->batch->fence);
+            if (rc < 0) return rc;
+            if (rc == VK_SUCCESS) p->batch->signaled = 1;
         }
-    }
-    return best;
-}
-
-// Largest mapped value whose fence is already signaled (the completed counter value).
-static uint64_t meow_f69_signaled_value(uint64_t sem) {
-    int si = meow_f69_find_sem(sem);
-    if (si < 0) return 0;
-    MeowF69SemSlot* s = &g_f69_sems[si];
-    MeowF69PFN_getFenceStatus gfs = meow_f69_getFenceStatus();
-    uint64_t best = 0;
-    if (gfs == NULL) return 0;
-    for (uint32_t i = 0; i < s->count; i++) {
-        if (s->map[i].fence == 0) continue;
-        // F92: a previously-proven fence needs no driver query at all (MC polls this heavily).
-        if (s->map[i].signaled || gfs(g_dev_seen, s->map[i].fence) == VK_SUCCESS) {
-            s->map[i].signaled = 1;
-            if (s->map[i].value > best) best = s->map[i].value;
+        if (p->batch->signaled) {
+            if (p->value > s->completed) s->completed = p->value;
+            if (reap) {
+                meow_f69_remove_pair(s, link);
+                ++g_f69_reaped;
+                continue;
+            }
         }
+        link = &p->next;
     }
-    return best;
+    return VK_SUCCESS;
 }
 
-// F97 (.75, residual-percall-2): A1 -- reuse the F60 "whole queue idle" proof for the F69 map.
-// A successful vkQueueWaitIdle(Q) is the SAME boundary F94/F95 already trust as stronger than any
-// single fence: it proves EVERY submission to Q before that point completed. Every F69 map entry is
-// added only AFTER its vkQueueSubmit returned rc=0 and records the queue it was submitted to
-// (meow_f69_add_entry on the merged path), so at the idle point every entry whose `.queue == Q` is
-// backed by a real VkFence the GPU has signaled. Recording that one-way bit removes the per-poll
-// vkGetFenceStatus storm in meow_f69_signaled_value WITHOUT changing its reported value: the value
-// is still the largest mapped value covered by a REAL completion proof -- only the proof source
-// changes (queue-idle boundary instead of a per-fence query). It is idempotent, and an entry added
-// after the idle is simply marked at the next idle of its queue (F93 keeps new entries signaled=0),
-// so no fence that was still in flight at idle time is ever marked. Only reachable while F69 is on.
+static void meow_f69_publish(MeowF69Batch* b, uint32_t n, uint64_t fence, uint64_t queue) {
+    b->fence = fence;
+    b->queue = queue;
+    b->refs = n;
+    for (uint32_t i = 0; i < n; ++i) {
+        MeowF69Pair* p = &b->pairs[i];
+        // Pairs were collected exclusively from registered semaphores before realSubmit.
+        MeowF69SemSlot* s = &g_f69_sems[p->slot];
+        p->batch = b;
+        p->next = s->head;
+        s->head = p;
+        ++s->count;
+    }
+}
+
+static int meow_f69_completed(uint64_t sem, uint64_t value) {
+    int i = meow_f69_find_sem(sem);
+    return i >= 0 && value <= g_f69_sems[i].completed;
+}
+
+static MeowF69Batch* meow_f69_batch_for(uint64_t sem, uint64_t value) {
+    int i = meow_f69_find_sem(sem);
+    if (i < 0) return NULL;
+    MeowF69Pair* best = NULL;
+    for (MeowF69Pair* p = g_f69_sems[i].head; p; p = p->next) {
+        if (p->value < value) continue;
+        if (p->batch->signaled) return p->batch;
+        if (!best || p->value < best->value) best = p;
+    }
+    return best ? best->batch : NULL;
+}
+
 static void meow_f69_mark_queue_idle(uint64_t queue) {
-    if (!meow_f69_on()) return;
-    if (queue == 0) return;
-    for (int i = 0; i < MEOW_F69_MAX_SEMS; i++) {
-        MeowF69SemSlot* s = &g_f69_sems[i];
-        if (s->sem == 0) continue;
-        for (uint32_t k = 0; k < s->count; k++) {
-            MeowF69Map* m = &s->map[k];
-            if (m->fence != 0 && !m->signaled && m->queue == queue) m->signaled = 1;
-        }
-    }
+    if (!meow_f69_on() || queue == 0) return;
+    for (int i = 0; i < MEOW_F69_MAX_SEMS; ++i)
+        for (MeowF69Pair* p = g_f69_sems[i].head; p; p = p->next)
+            if (p->batch->queue == queue) p->batch->signaled = 1;
 }
 
 static void meow_f69_forget_sem(uint64_t sem) {
     int si = meow_f69_find_sem(sem);
     if (si < 0) return;
     MeowF69SemSlot* s = &g_f69_sems[si];
-    uint32_t n = s->count;
-    for (uint32_t i = 0; i < s->count; i++) meow_f69_destroyFence(s->map[i].fence);
+    while (s->head) meow_f69_remove_pair(s, &s->head);
     memset(s, 0, sizeof(*s));
-    MEOWLOGI("meowvulkan: F69 timeline sem destroyed sem=0x%{public}llx fences=%{public}u",
-             (unsigned long long)sem, n);
 }
 
 static void meow_f69_forget_all(void) {
@@ -1994,12 +1925,13 @@ static void meow_f69_forget_all(void) {
 
 // F69: a semaphore is a timeline semaphore iff its create-info pNext chain carries a
 // VkSemaphoreTypeCreateInfo with semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE.
-static int meow_f69_createinfo_is_timeline(const void* ci) {
+static int meow_f69_createinfo_is_timeline(const void* ci, uint64_t* initial) {
     const VkSemaphoreCreateInfo* sc = (const VkSemaphoreCreateInfo*)ci;
     const VkBaseInStructure* p = (sc != NULL) ? (const VkBaseInStructure*)sc->pNext : NULL;
     while (p != NULL) {
         if ((uint32_t)p->sType == (uint32_t)VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO) {
             const VkSemaphoreTypeCreateInfo* st = (const VkSemaphoreTypeCreateInfo*)p;
+            *initial = st->initialValue;
             return (st->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE) ? 1 : 0;
         }
         p = p->pNext;
@@ -2021,7 +1953,7 @@ static int meow_f69_createinfo_is_timeline(const void* ci) {
 // ordinary descriptor path instead of the broken push path.
 //
 // WHAT (all host-side, never a lie about the command stream's semantics):
-//   * vkCreatePipelineLayout is captured into a bounded table so (layout, set) -> its
+//   * vkCreatePipelineLayout is tracked until destruction so (layout, set) -> its
 //     VkDescriptorSetLayout is known. A missing entry is NOT guessed: the real push is forwarded.
 //   * a push is turned into: vkAllocateDescriptorSets(pool) + copy the writes with dstSet set +
 //     vkUpdateDescriptorSets + vkCmdBindDescriptorSets(firstSet=set, count=1, dynamicOffset 0).
@@ -2036,7 +1968,7 @@ static int meow_f69_createinfo_is_timeline(const void* ci) {
 #define MEOW_F72_NPOOLS   64   // F72c (.53): hard cap; pools start at 0 and grow on demand
 #define MEOW_F72_MAXSETS  256
 #define MEOW_F72_PER_TYPE 16
-#define MEOW_F72_LAYOUTS  256
+#define MEOW_F72_LAYOUTS_INITIAL 256
 // F93 (.71, requirement B): force a proven completion boundary once this many pools have been grown
 // in a row with no successful reclaim in between. Far below MEOW_F72_NPOOLS, so the count can never
 // creep to the cap even if fence-signal reclaim is stuck.
@@ -2138,79 +2070,86 @@ static PFN_vkVoidFunctionLocal meow_f72_real(const char* name) {
 }
 
 // ---------------------------------------------------------------- (layout, set) -> setLayout
-typedef struct { uint64_t layout; uint32_t count; VkDescriptorSetLayout* sets; } MeowF72LayoutSlot;
-static MeowF72LayoutSlot g_f72_layouts[MEOW_F72_LAYOUTS];
-static unsigned long g_f72_layout_evicts;
+// These are live-object records, not a cache: evicting an entry can route a later push back to
+// the native path. Grow on demand, release on vkDestroyPipelineLayout, and never evict live data.
+// VkPipelineLayout consumes the DSL definition at creation. Its caller may immediately destroy
+// the original DSL and the driver may reuse that handle. Pin the exact mirror generation by
+// index (not a pointer into a reallocatable array), independent of the live handle lookup.
+static pthread_mutex_t g_f72_layout_lock = PTHREAD_MUTEX_INITIALIZER;
+typedef struct { VkDescriptorSetLayout orig; size_t slot; } MeowF72SetLayout;
+static size_t meow_f72_pin_dsl(VkDescriptorSetLayout dsl);
+static void meow_f72_unpin_dsl(size_t slot);
+typedef struct { uint64_t layout; uint32_t count; size_t liveRefs; MeowF72SetLayout* sets; } MeowF72LayoutSlot;
+static MeowF72LayoutSlot* g_f72_layouts;
+static size_t g_f72_layout_capacity;
 
-static void meow_f72_capture_layout(const void* ci, void* layout) {
-    if (!meow_f72_on() || ci == NULL || layout == NULL) return;
+static int meow_f72_capture_layout(const void* ci, void* layout) {
+    if (!meow_f72_on() || ci == NULL || layout == NULL) return 1;
     const VkPipelineLayoutCreateInfo* pci = (const VkPipelineLayoutCreateInfo*)ci;
     uint32_t n = pci->setLayoutCount;
-    if (n > 0 && pci->pSetLayouts == NULL) return;
+    if (n > 0 && pci->pSetLayouts == NULL) return 0;
     uint64_t key = (uint64_t)(uintptr_t)layout;
-    for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
-        if (g_f72_layouts[i].layout == key) return;   // already captured
+    size_t slot = g_f72_layout_capacity;
+    for (size_t i = 0; i < g_f72_layout_capacity; i++) {
+        // Without privateData the driver may intern identical non-dispatchable objects.
+        if (g_f72_layouts[i].layout == key) { ++g_f72_layouts[i].liveRefs; return 1; }
+        if (slot == g_f72_layout_capacity && g_f72_layouts[i].layout == 0) slot = i;
     }
-    int slot = -1;
-    for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
-        if (g_f72_layouts[i].layout == 0) { slot = i; break; }
-    }
-    if (slot < 0) {
-        // Bounded table: drop the oldest (slot 0) and append at the end. Rare; rate-limited.
-        free(g_f72_layouts[0].sets);
-        memmove(&g_f72_layouts[0], &g_f72_layouts[1], (MEOW_F72_LAYOUTS - 1) * sizeof(MeowF72LayoutSlot));
-        memset(&g_f72_layouts[MEOW_F72_LAYOUTS - 1], 0, sizeof(MeowF72LayoutSlot));
-        slot = MEOW_F72_LAYOUTS - 1;
-        unsigned long e = ++g_f72_layout_evicts;
-        if (e <= 4ul || (e % 2000ul) == 0ul)
-            MEOWLOGW("meowvulkan: F72 pipeline-layout table full (%{public}d); evicted oldest (evict#%{public}lu)",
-                     MEOW_F72_LAYOUTS, e);
-    }
-    VkDescriptorSetLayout* copy = NULL;
+    // Allocate the copy before publishing anything. OOM must leave all live records intact.
+    MeowF72SetLayout* copy = NULL;
     if (n > 0) {
-        copy = (VkDescriptorSetLayout*)calloc(n, sizeof(VkDescriptorSetLayout));
-        if (copy == NULL) { meow_f72_warn("oom-layout-copy", n, 0); return; }
-        for (uint32_t i = 0; i < n; i++) copy[i] = pci->pSetLayouts[i];
+        copy = (MeowF72SetLayout*)calloc(n, sizeof(*copy));
+        if (copy == NULL) { meow_f72_warn("oom-layout-copy", n, 0); return 0; }
+    }
+    if (slot == g_f72_layout_capacity) {
+        size_t cap = g_f72_layout_capacity ? g_f72_layout_capacity * 2 : MEOW_F72_LAYOUTS_INITIAL;
+        if (cap <= g_f72_layout_capacity || cap > SIZE_MAX / sizeof(*g_f72_layouts)) {
+            free(copy);
+            return 0;
+        }
+        MeowF72LayoutSlot* grown = (MeowF72LayoutSlot*)realloc(g_f72_layouts, cap * sizeof(*grown));
+        if (grown == NULL) { free(copy); meow_f72_warn("oom-layout-table", 0, 0); return 0; }
+        memset(grown + g_f72_layout_capacity, 0, (cap - g_f72_layout_capacity) * sizeof(*grown));
+        g_f72_layouts = grown;
+        g_f72_layout_capacity = cap;
+    }
+    // No fallible work after taking references; failed creates need no unpin rollback.
+    for (uint32_t j = 0; j < n; j++) {
+        copy[j].orig = pci->pSetLayouts[j];
+        copy[j].slot = meow_f72_pin_dsl(copy[j].orig);
     }
     g_f72_layouts[slot].layout = key;
     g_f72_layouts[slot].count = n;
+    g_f72_layouts[slot].liveRefs = 1;
     g_f72_layouts[slot].sets = copy;
-    // F103 (build 2026-09-23.82 quiet-vk-probes): capture is per DISTINCT pipeline layout, which MC
-    // creates per pipeline (measured 200 lines/run) -- a research probe, so default QUIET. The capture
-    // itself is unchanged; MEOW_VK_VERBOSE=1 restores the line.
     if (meow_vk_verbose())
-        MEOWLOGI("meowvulkan: F72 pipelineLayout captured layout=0x%{public}llx setLayouts=%{public}u slot=%{public}d",
+        MEOWLOGI("meowvulkan: F72 pipelineLayout captured layout=0x%{public}llx setLayouts=%{public}u slot=%{public}zu",
                  (unsigned long long)key, n, slot);
+    return 1;
 }
 
-static VkDescriptorSetLayout meow_f72_lookup_dsl(void* layout, uint32_t set) {
+static void meow_f72_forget_layout(uint64_t key) {
+    if (key == 0) return;
+    for (size_t i = 0; i < g_f72_layout_capacity; i++) {
+        if (g_f72_layouts[i].layout != key) continue;
+        if (--g_f72_layouts[i].liveRefs != 0) return;
+        for (uint32_t j = 0; j < g_f72_layouts[i].count; ++j)
+            meow_f72_unpin_dsl(g_f72_layouts[i].sets[j].slot);
+        free(g_f72_layouts[i].sets);
+        memset(&g_f72_layouts[i], 0, sizeof(g_f72_layouts[i]));
+        return;
+    }
+}
+
+static MeowF72SetLayout* meow_f72_lookup_set(void* layout, uint32_t set) {
     uint64_t key = (uint64_t)(uintptr_t)layout;
-    // F87 (.65): last-hit cache for the per-push lookup. The cache is only trusted after re-checking
-    // that the remembered slot still holds this exact key, so an eviction/memmove can never make it
-    // return another layout's sets. Misses fall back to the unchanged full scan -> same result.
-    static int s_last = -1;
-    static uint64_t s_last_key = 0;
-    // F91 (M1 race, review A39 F2): snapshot the remembered index/key into locals and use ONLY them.
-    // The remembered entry is still re-checked against its OWN key (`g_f72_layouts[i].layout == key`),
-    // so under the single render thread the result is byte-for-byte the old one, and a concurrent
-    // rewrite of s_last can no longer make this branch return another layout's set.
-    int li = s_last;
-    uint64_t lk = s_last_key;
-    if (li >= 0 && lk == key && g_f72_layouts[li].layout == key) {
-        if (set < g_f72_layouts[li].count && g_f72_layouts[li].sets != NULL)
-            return g_f72_layouts[li].sets[set];
-        return VK_NULL_HANDLE;
+    static size_t last = SIZE_MAX;
+    if (last >= g_f72_layout_capacity || g_f72_layouts[last].layout != key) {
+        for (last = 0; last < g_f72_layout_capacity; ++last)
+            if (g_f72_layouts[last].layout == key) break;
     }
-    for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
-        if (g_f72_layouts[i].layout == key) {
-            s_last = i;
-            s_last_key = key;
-            if (set < g_f72_layouts[i].count && g_f72_layouts[i].sets != NULL)
-                return g_f72_layouts[i].sets[set];
-            return VK_NULL_HANDLE;
-        }
-    }
-    return VK_NULL_HANDLE;
+    if (last == g_f72_layout_capacity || set >= g_f72_layouts[last].count) return NULL;
+    return &g_f72_layouts[last].sets[set];
 }
 
 // ------------------------------------------------- vkCreateDescriptorSetLayout capture + mirror
@@ -2219,14 +2158,16 @@ static VkDescriptorSetLayout meow_f72_lookup_dsl(void* layout, uint32_t set) {
 // with vkAllocateDescriptorSets. Emulating with the original layout would then fail on (almost) every
 // push and silently degrade to forwarding. Fix: capture each set layout's create-info and build a
 // MIRROR layout with the SAME bindings / immutable samplers but WITHOUT the push bit; allocate from
-// the mirror and bind with the ORIGINAL pipeline layout (the push bit does not participate in
-// set-layout compatibility). Mirror creation failure => that layout is not simulatable => push
-// forwards. Mirrors are destroyed on vkDestroyDescriptorSetLayout / vkDestroyDevice.
-#define MEOW_F72_DSL_MAX 256
+// the mirror and bind with the ORIGINAL pipeline layout. TODO: these layouts differ in create flags
+// (VUID-00358); a complete lower-level pipeline-layout translation is still needed. This tracking
+// fix does not establish descriptor compatibility. Mirror creation failure => push
+// forwards. Mirrors survive until both the original and all dependent pipeline layouts are gone.
+#define MEOW_F72_DSL_INITIAL 256
 // F99 (.77): the largest binding number a layout may use and still be verifiable for safe set reuse.
 #define MEOW_F72_MAX_BINDINGS 64
 typedef struct {
     uint64_t orig;
+    size_t liveRefs, pipelineRefs;
     VkDescriptorSetLayout mirror;   // == orig when the push bit is absent; 0 = not simulatable
     uint32_t flags;
     uint32_t bindings;
@@ -2239,65 +2180,55 @@ typedef struct {
     int unverifiable;
     uint16_t bdesc[MEOW_F72_MAX_BINDINGS];
 } MeowF72DslSlot;
-static MeowF72DslSlot g_f72_dsl[MEOW_F72_DSL_MAX];
-static unsigned long g_f72_dsl_evicts, g_f72_dsl_logged;
+static MeowF72DslSlot* g_f72_dsl;
+static size_t g_f72_dsl_capacity;
+static unsigned long g_f72_dsl_logged;
 
 static MeowF72DslSlot* meow_f72_dsl_find(uint64_t key) {
-    // F87 (.65): last-hit cache, validated against the table before use. forget/evict memsets or
-    // memmoves slots, but the remembered index must still carry `key` or the unchanged full scan runs.
-    static int s_last = -1;
-    static uint64_t s_last_key = 0;
-    // F91 (M1 race, review A39 F2): snapshot into locals, then re-check the entry's OWN key before
-    // using it. Single-thread result is unchanged; a concurrent s_last rewrite cannot misdirect it.
-    int li = s_last;
-    uint64_t lk = s_last_key;
-    if (li >= 0 && lk == key && g_f72_dsl[li].orig == key)
+    if (key == 0) return NULL;
+    static size_t s_last = SIZE_MAX;
+    size_t li = s_last;
+    if (li < g_f72_dsl_capacity && g_f72_dsl[li].orig == key && g_f72_dsl[li].liveRefs)
         return &g_f72_dsl[li];
-    for (int i = 0; i < MEOW_F72_DSL_MAX; i++) {
-        if (g_f72_dsl[i].orig == key) {
+    for (size_t i = 0; i < g_f72_dsl_capacity; i++) {
+        if (g_f72_dsl[i].orig == key && g_f72_dsl[i].liveRefs) {
             s_last = i;
-            s_last_key = key;
             return &g_f72_dsl[i];
         }
     }
     return NULL;
 }
 
-static void meow_f72_dsl_log(const MeowF72DslSlot* s, int slot) {
+static void meow_f72_dsl_log(const MeowF72DslSlot* s, size_t slot) {
     unsigned long n = ++g_f72_dsl_logged;
     if (meow_vk_verbose() || n <= 8ul || (n % 2000ul) == 0ul)
         MEOWLOGI("meowvulkan: F72b setLayout #%{public}lu flags=0x%{public}x pushBit=%{public}d bindings=%{public}u "
-                 "slot=%{public}d mirror=%{public}s", n, s->flags, s->pushBit, s->bindings, slot,
+                 "slot=%{public}zu mirror=%{public}s", n, s->flags, s->pushBit, s->bindings, slot,
                  (s->mirror != 0) ? (s->ownsMirror ? "created" : "identity") : "FAILED");
 }
 
-static void meow_f72_capture_dsl(const void* ci, void* orig) {
-    if (!meow_f72_on() || ci == NULL || orig == NULL) return;
+static int meow_f72_capture_dsl(const void* ci, void* orig) {
+    if (!meow_f72_on() || ci == NULL || orig == NULL) return 1;
     uint64_t key = (uint64_t)(uintptr_t)orig;
-    if (meow_f72_dsl_find(key) != NULL) return;
+    MeowF72DslSlot* existing = meow_f72_dsl_find(key);
+    if (existing != NULL) { ++existing->liveRefs; return 1; }
     const VkDescriptorSetLayoutCreateInfo* pci = (const VkDescriptorSetLayoutCreateInfo*)ci;
-    int slot = -1;
-    for (int i = 0; i < MEOW_F72_DSL_MAX; i++) {
-        if (g_f72_dsl[i].orig == 0) { slot = i; break; }
+    size_t slot = 0;
+    for (; slot < g_f72_dsl_capacity; slot++) {
+        if (g_f72_dsl[slot].orig == 0) break;
     }
-    if (slot < 0) {
-        // Evict oldest; destroy its mirror when we own it.
-        MeowF72DslSlot* old = &g_f72_dsl[0];
-        if (old->ownsMirror && old->mirror != 0) {
-            void (*dl)(void*, void*, const void*) =
-                (void (*)(void*, void*, const void*))meow_f72_real("vkDestroyDescriptorSetLayout");
-            if (dl != NULL) dl(g_dev_seen, old->mirror, NULL);
-        }
-        memmove(&g_f72_dsl[0], &g_f72_dsl[1], (MEOW_F72_DSL_MAX - 1) * sizeof(MeowF72DslSlot));
-        memset(&g_f72_dsl[MEOW_F72_DSL_MAX - 1], 0, sizeof(MeowF72DslSlot));
-        slot = MEOW_F72_DSL_MAX - 1;
-        unsigned long e = ++g_f72_dsl_evicts;
-        if (e <= 4ul || (e % 2000ul) == 0ul)
-            MEOWLOGW("meowvulkan: F72b mirror table full (%{public}d); evicted oldest (evict#%{public}lu)",
-                     MEOW_F72_DSL_MAX, e);
+    if (slot == g_f72_dsl_capacity) {
+        size_t cap = g_f72_dsl_capacity ? g_f72_dsl_capacity * 2 : MEOW_F72_DSL_INITIAL;
+        if (cap <= g_f72_dsl_capacity || cap > SIZE_MAX / sizeof(*g_f72_dsl)) return 0;
+        MeowF72DslSlot* grown = (MeowF72DslSlot*)realloc(g_f72_dsl, cap * sizeof(*grown));
+        if (grown == NULL) { meow_f72_warn("oom-set-layout-table", 0, 0); return 0; }
+        memset(grown + g_f72_dsl_capacity, 0, (cap - g_f72_dsl_capacity) * sizeof(*grown));
+        g_f72_dsl = grown;
+        g_f72_dsl_capacity = cap;
     }
     MeowF72DslSlot* s = &g_f72_dsl[slot];
     s->orig = key;
+    s->liveRefs = 1;
     s->flags = pci->flags;
     s->bindings = pci->bindingCount;
     // F99 (.77): capture the binding set (numbers + per-binding descriptorCount) so a push can be
@@ -2343,24 +2274,39 @@ static void meow_f72_capture_dsl(const void* ci, void* orig) {
         }
     }
     meow_f72_dsl_log(s, slot);
+    return 1;
 }
 
-static VkDescriptorSetLayout meow_f72_mirror_of(VkDescriptorSetLayout dsl) {
-    if (dsl == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+static size_t meow_f72_pin_dsl(VkDescriptorSetLayout dsl) {
     MeowF72DslSlot* s = meow_f72_dsl_find((uint64_t)(uintptr_t)dsl);
-    if (s == NULL) return VK_NULL_HANDLE;
-    return s->mirror;
+    // Only push layouts have a private mirror. Never pass a dead application DSL to the driver.
+    if (s == NULL || !s->ownsMirror) return SIZE_MAX;
+    ++s->pipelineRefs;
+    return (size_t)(s - g_f72_dsl);
 }
 
-static void meow_f72_forget_dsl(uint64_t key) {
-    MeowF72DslSlot* s = meow_f72_dsl_find(key);
-    if (s == NULL) return;
+static void meow_f72_release_dsl(MeowF72DslSlot* s) {
+    if (s->liveRefs || s->pipelineRefs) return;
     if (s->ownsMirror && s->mirror != 0) {
         void (*dl)(void*, void*, const void*) =
             (void (*)(void*, void*, const void*))meow_f72_real("vkDestroyDescriptorSetLayout");
         if (dl != NULL) dl(g_dev_seen, s->mirror, NULL);
     }
     memset(s, 0, sizeof(*s));
+}
+
+static void meow_f72_unpin_dsl(size_t slot) {
+    if (slot == SIZE_MAX) return;
+    MeowF72DslSlot* s = &g_f72_dsl[slot];
+    --s->pipelineRefs;
+    meow_f72_release_dsl(s);
+}
+
+static void meow_f72_forget_dsl(uint64_t key) {
+    MeowF72DslSlot* s = meow_f72_dsl_find(key);
+    if (s == NULL) return;
+    --s->liveRefs;
+    meow_f72_release_dsl(s);
 }
 
 // F99 (.77, invariant I5): may a set carrying this layout be REUSED for the given push? A reused set
@@ -2397,6 +2343,7 @@ static int meow_f72_push_covers(const MeowF72DslSlot* s, uint32_t n, const void*
 typedef struct {
     VkDescriptorPool pool;
     VkFence fence;     // fence covering the submit that last used this pool (0 = unknown)
+    void* submitQueue;  // the only queue whose idle status can prove this pool's completion
     int ownsFence;     // 1 = the shim created it (shared; ref-counted via g_f72_owned_refs)
     int pending;       // 1 = a submit using this pool has not been confirmed complete
     int used;          // 1 = already used for the frame currently being recorded
@@ -2429,12 +2376,8 @@ static unsigned long g_f72_ring_hits, g_f72_ring_misses;
 // F99 (.77): pushes whose writes did NOT provably cover their layout -> reuse refused (the set is
 // allocated fresh and never recorded as reusable). Stays 0 for a well-behaved caller.
 static unsigned long g_f72_ring_gate_reject;
-// F101 (.79 wait-counters): W1-P0 wait accounting (W1 verdict: F69's wait is already the narrowest;
-// the open question is whether the F60 whole-queue drain fires every frame -- never counted before).
-// Counters only: no branch, no wait duration and no env changes. Incremented in log_WaitSemaphores /
-// log_GetSemaphoreCounterValue; printed on the existing F72b totals line (same print point).
-static unsigned long g_wait_calls, g_wait_f69, g_wait_f60_drain, g_wait_fwd;
-static unsigned long g_wait_fence_ms, g_wait_drain_ms;   // cumulative wall time, ms
+// A mixed wait may contribute to both the native and the translated counters.
+static unsigned long g_wait_calls, g_wait_f69, g_wait_fwd, g_wait_total_ms;
 static unsigned long g_gscv_calls;                       // vkGetSemaphoreCounterValue polls
 // F93 (.71 fix-pool-reclaim): why meow_f72_pool_free() refused a pending pool, tallied on the SAME
 // F72b totals line (no new print point). Healthy default path => all three stay ~0; if a regression
@@ -2476,7 +2419,7 @@ static int g_f72_grow_streak;
 //   dead_full_skip -> a full, non-pending pool was skipped by the scan (stranded capacity).
 //   stranded_reset -> a non-pending pool with leftover sets was reclaimed at a proven queue-idle.
 //   borrow_full    -> the F78 borrow table (MEOW_F69_MAX_BORROWS) rejected a borrow (table saturated).
-//   f69_evict      -> the F69 map (MEOW_F69_MAX_ENTRIES) evicted an entry/fence (table saturated).
+//   f69_reaped     -> completed timeline entries compacted into high-water marks.
 // g_f95_borrow_full is declared next to the F78 borrow table (defined before its user).
 static unsigned long g_f95_bind_fail, g_f95_fence0_bind, g_f95_dead_full_skip, g_f95_stranded_reset;
 
@@ -2561,6 +2504,7 @@ static void meow_f72_pool_release(int i) {
     p->fence = 0;
     p->ownsFence = 0;
     p->pending = 0;
+    p->submitQueue = NULL;
     // F92: a new fence (or none) invalidates the one-way completion bit -- never carry it across.
     p->fenceSignaled = 0;
     // F93 (B): this is the tail of BOTH reclaim paths (reset_pool / pool_recycle), so a pool having
@@ -2628,22 +2572,6 @@ static int meow_f72_reset_pool(int i) {
     return 0;
 }
 
-// F94 (B, build 2026-09-19.72 pool-fence-fix): reclaim every PENDING pool at a proven completion
-// boundary. Callable ONLY when the GPU is known idle (a successful vkQueueWaitIdle): that is a
-// strictly STRONGER proof than any single fence signal, so resetting the pools' sets is legal and I1
-// ("never treat an unproven completion as complete") is preserved. This is what bounds the pool count
-// even when the borrowed/created completion fence is never observed SIGNALED: MC already drains the
-// queue once per frame (F60, awaitSubmitCompletion -> vkWaitSemaphores -> vkQueueWaitIdle), so the
-// reclaim now happens on that boundary instead of depending on the fragile per-pool fence query.
-// Pools used by the frame currently being recorded are `used==1, pending==0` and are never touched.
-static void meow_f72_reclaim_pending_now(void) {
-    if (!meow_f72_on()) return;
-    for (int i = 0; i < g_f72_npools; i++) {
-        if (!g_f72_pools[i].pending) continue;
-        (void)meow_f72_reset_pool(i);   // logs+skips a failure; the caller proved queue-idle
-    }
-}
-
 // A pool may be reset only once the fence of its last submit has signaled. A pending pool with no
 // fence is deliberately NOT reusable (we cannot prove the GPU is done).
 static int meow_f72_pool_free(int i) {
@@ -2680,14 +2608,8 @@ static int meow_f72_used_count(void) {
     return c;
 }
 
-// F91 (.69): the pool-cap safety valve. Called by meow_f72_ensure_active() only when the scan found
-// no free pool and pools are pinned (a pending pool with no fence) or the hard cap has been reached.
-// It manufactures a PROVABLE completion boundary -- a real vkQueueWaitIdle on the same cached queue
-// F60 already trusts -- and only then whole-pool-resets every pending pool. Rationale (invariant I2):
-// a vkResetDescriptorPool invalidates the pool's sets, so it is legal only once the GPU no longer
-// references them; queue-idle after all submits proves exactly that, without trusting a fence we do
-// not have (the fence==0 pinning, review A40 F-02). Never routes the pool-cap case to the real
-// vkCmdPushDescriptorSet (the historical device-losing path): we would rather stall once.
+// Pool pressure valve: a successful queue idle only covers submissions to THAT queue.
+// The frame being recorded and pools pending on any other queue remain untouched.
 static int meow_f72_quiesce_and_reclaim(void) {
     if (g_meow_last_queue == NULL) return 0;
     int (*idle)(void*) = (int (*)(void*))meow_cached_proc(&meow_p_vkQueueWaitIdle, &meow_d_vkQueueWaitIdle, "vkQueueWaitIdle");
@@ -2695,16 +2617,11 @@ static int meow_f72_quiesce_and_reclaim(void) {
     if (idle(g_meow_last_queue) != VK_SUCCESS) return 0;   // cannot prove completion -> touch nothing
     // F97 (.75): same proven-idle boundary -> every F69 fence submitted to this queue is complete.
     meow_f69_mark_queue_idle((uint64_t)(uintptr_t)g_meow_last_queue);
-    // F95 (.73): vkQueueWaitIdle==VK_SUCCESS proves NO GPU work is in flight, which is a stronger
-    // boundary than any single fence. It is therefore legal to reset not only `pending` pools but ALSO
-    // a `!used` pool that is stranded with leftover sets and was never successfully bound (`pending`
-    // never set -- e.g. a frame whose submit was rejected, world W1). Those pools are invisible to the
-    // fence path forever (pool_free only ever runs on `pending` pools) and are exactly the ones that
-    // make the allocator grow a new pool per ~MEOW_F72_MAXSETS pushes. A pool used by the frame being
-    // recorded has `used==1` and is NEVER touched here (invariant: no reset of in-flight sets).
+    // Stranded pools from rejected submits have no associated GPU work.
     for (int i = 0; i < g_f72_npools; i++) {
         if (g_f72_pools[i].used) continue;                                       // frame being recorded
         if (!g_f72_pools[i].pending && g_f72_pools[i].nsets == 0) continue;      // nothing to reclaim
+        if (g_f72_pools[i].pending && g_f72_pools[i].submitQueue != g_meow_last_queue) continue;
         int stranded = !g_f72_pools[i].pending;
         if (meow_f72_reset_pool(i) == 0 && stranded) ++g_f95_stranded_reset;
     }
@@ -2869,7 +2786,7 @@ static VkFence meow_f72_fence_for_submit(VkFence submitFence, int* ownsFence) {
 
 // Called at the submit point (F66 merged path, and the v1 wrapper for completeness). Associates EVERY
 // pool used while recording this frame with the fence that covers the submit, then closes the frame.
-static void meow_f72_bind_submit(VkFence submitFence, int ownsFence, int ok) {
+static void meow_f72_bind_submit(void* queue, VkFence submitFence, int ownsFence, int ok) {
     if (!meow_f72_on()) return;
     if (!ok) {
         if (ownsFence && submitFence != 0) meow_f69_destroyFence((uint64_t)submitFence);
@@ -2890,10 +2807,12 @@ static void meow_f72_bind_submit(VkFence submitFence, int ownsFence, int ok) {
         g_f72_active = -1;
         return;
     }
+    g_meow_last_queue = queue;
     if (ownsFence && submitFence != 0) g_f72_owned_fence = submitFence;
     for (int i = 0; i < g_f72_npools; i++) {
         if (!g_f72_pools[i].used) continue;
         g_f72_pools[i].used = 0;
+        g_f72_pools[i].submitQueue = queue;
         g_f72_pools[i].fence = submitFence;
         g_f72_pools[i].ownsFence = ownsFence;
         // F94 (build .72): a new fence invalidates the one-way completion bit AT THE WRITE SITE (F92's
@@ -2917,13 +2836,20 @@ static int meow_f72_emulate_push_inner(void* cmd, uint32_t bindPoint, void* layo
                                        uint32_t n, const void* writes) {
     if (n == 0 || writes == NULL) return 0;
     if (n > 4096) { meow_f72_warn("too-many-writes", (long)n, (long)set); return -1; }
-    VkDescriptorSetLayout dsl = meow_f72_lookup_dsl(layout, set);
-    if (dsl == VK_NULL_HANDLE) {
+    // Only scalar results escape the lock. The live pipeline layout pins its mirror throughout
+    // this command; other threads may create/destroy unrelated layouts and grow both tables.
+    pthread_mutex_lock(&g_f72_layout_lock);
+    MeowF72SetLayout* entry = meow_f72_lookup_set(layout, set);
+    int captured = entry != NULL && entry->orig != VK_NULL_HANDLE;
+    MeowF72DslSlot* pinned = entry && entry->slot != SIZE_MAX ? &g_f72_dsl[entry->slot] : NULL;
+    VkDescriptorSetLayout allocDsl = pinned ? pinned->mirror : VK_NULL_HANDLE;
+    int covered = meow_f72_ring_on() && meow_f72_push_covers(pinned, n, writes);
+    pthread_mutex_unlock(&g_f72_layout_lock);
+    if (!captured) {
         meow_f72_warn("layout-not-captured", (long)set, 0);
         return -1;
     }
     // F72b: allocate from the mirror (push bit removed); bind still uses the ORIGINAL pipeline layout.
-    VkDescriptorSetLayout allocDsl = meow_f72_mirror_of(dsl);
     if (allocDsl == VK_NULL_HANDLE) {
         meow_f72_warn("no-mirror-layout", (long)set, 0);
         return -1;
@@ -2947,9 +2873,7 @@ static int meow_f72_emulate_push_inner(void* cmd, uint32_t bindPoint, void* layo
     // F90/.65 acquire, F92 (.70) ring, F99 (.77) default ON + coverage gate. I5: a set may only be
     // reused when THIS push provably overwrites the whole layout (meow_f72_push_covers); otherwise
     // reuse is refused and the code below is exactly the ring-off (fresh allocation) path.
-    MeowF72DslSlot* covslot = meow_f72_dsl_find((uint64_t)(uintptr_t)dsl);
-    int covered = meow_f72_push_covers(covslot, n, writes);
-    int reuse_ok = meow_f72_ring_on() && covered;
+    int reuse_ok = covered;
     if (meow_f72_ring_on() && !covered) ++g_f72_ring_gate_reject;
     // Reuse (reuse_ok): first try the pool's free table for a set with the SAME mirror layout
     // (ring_hits); otherwise a real vkAllocateDescriptorSets (ring_misses). A pool is left ONLY on
@@ -3063,24 +2987,19 @@ static int meow_f72_emulate_push(void* cmd, uint32_t bindPoint, void* layout, ui
                  //   dead_full_skip = stranded full non-pending pool skipped by the scan
                  //   stranded_reset = stranded pool reclaimed at a proven queue-idle boundary
                  //   borrow_full    = F78 borrow table (MEOW_F69_MAX_BORROWS) saturated
-                 //   f69_evict      = F69 map (MEOW_F69_MAX_ENTRIES) saturated/evicted
+                 //   f69_reaped     = proven-complete timeline entries compacted
                  "bind_fail=%{public}lu fence0_bind=%{public}lu dead_full_skip=%{public}lu stranded_reset=%{public}lu "
-                 "borrow_full=%{public}lu f69_evict=%{public}lu "
-                 // F101 (.79): W1-P0 wait accounting, same line, no new print point.
-                 //   wait_calls / wait_f69 / wait_drain / wait_fwd = how the frame's waits were served
-                 //   wait_fence_ms / wait_drain_ms = cumulative wall time in each wait
-                 //   gscv = vkGetSemaphoreCounterValue polls (the per-fence query tax)
-                 "wait_calls=%{public}lu wait_f69=%{public}lu wait_drain=%{public}lu wait_fwd=%{public}lu "
-                 "wait_fence_ms=%{public}lu wait_drain_ms=%{public}lu gscv=%{public}lu",
+                 "borrow_full=%{public}lu f69_reaped=%{public}lu "
+                 "wait_calls=%{public}lu wait_f69=%{public}lu wait_fwd=%{public}lu "
+                 "wait_total_ms=%{public}lu gscv=%{public}lu",
                  g_f72_emulated, g_f72_forwarded, g_f72_npools, g_f72_resets, g_f72_allocs,
                  g_f72_grows, g_f72_ring_hits, g_f72_ring_misses, g_f72_ring_gate_reject,
                  g_f72_reclaim_fail_nofence, g_f72_reclaim_fail_noquery, g_f72_reclaim_fail_notsignaled,
                  g_f72_reclaim_status_notready, g_f72_reclaim_status_error, g_f72_reclaim_status_proven,
                  g_f72_bind_pools,
                  g_f95_bind_fail, g_f95_fence0_bind, g_f95_dead_full_skip, g_f95_stranded_reset,
-                 g_f95_borrow_full, g_f69_evicts,
-                 g_wait_calls, g_wait_f69, g_wait_f60_drain, g_wait_fwd,
-                 g_wait_fence_ms, g_wait_drain_ms, g_gscv_calls);
+                 g_f95_borrow_full, g_f69_reaped,
+                 g_wait_calls, g_wait_f69, g_wait_fwd, g_wait_total_ms, g_gscv_calls);
     }
     return (r == 1) ? 1 : 0;
 }
@@ -3115,23 +3034,24 @@ static void meow_f72_shutdown(void) {
         g_f72_owned_fence = VK_NULL_HANDLE;
     }
     g_f72_owned_refs = 0;
+    g_meow_last_queue = NULL;
     g_f72_npools = 0;
     g_f72_active = -1;
-    for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
-        free(g_f72_layouts[i].sets);
-        g_f72_layouts[i].sets = NULL;
-        g_f72_layouts[i].layout = 0;
-        g_f72_layouts[i].count = 0;
-    }
-    // F72b: destroy every mirror set layout we created.
-    for (int i = 0; i < MEOW_F72_DSL_MAX; i++) {
+    for (size_t i = 0; i < g_f72_layout_capacity; i++) free(g_f72_layouts[i].sets);
+    free(g_f72_layouts);
+    g_f72_layouts = NULL;
+    g_f72_layout_capacity = 0;
+    // Device teardown: release each remaining mirror once, including pinned retired generations.
+    for (size_t i = 0; i < g_f72_dsl_capacity; i++) {
         if (g_f72_dsl[i].ownsMirror && g_f72_dsl[i].mirror != 0) {
             void (*dl)(void*, void*, const void*) =
                 (void (*)(void*, void*, const void*))meow_f72_real("vkDestroyDescriptorSetLayout");
             if (dl != NULL) dl(g_dev_seen, g_f72_dsl[i].mirror, NULL);
         }
-        memset(&g_f72_dsl[i], 0, sizeof(g_f72_dsl[i]));
     }
+    free(g_f72_dsl);
+    g_f72_dsl = NULL;
+    g_f72_dsl_capacity = 0;
 }
 
 static int meow_translate_queue_submit2(void* queue, uint32_t submitCount, const void* submits,
@@ -3310,6 +3230,7 @@ static int meow_translate_queue_submit2(void* queue, uint32_t submitCount, const
                                      ((totalCmds == 0) || mCBs != NULL) &&
                                      ((totalSignals == 0) || (msSems != NULL && msVals != NULL));
             if (!mergeAllocOk) {
+                firstErr = VK_ERROR_OUT_OF_HOST_MEMORY;
                 MEOWLOGE("meowvulkan: SYNC2->V1 merge: out of memory building the merged VkSubmitInfo");
             } else {
                 uint32_t w = 0, c = 0, g = 0;
@@ -3356,6 +3277,7 @@ static int meow_translate_queue_submit2(void* queue, uint32_t submitCount, const
                 // Real GPU-completion semantics: strip the timeline SIGNAL semaphores and cover
                 // them with one real VkFence handed to vkQueueSubmit; satisfy any timeline WAIT
                 // from an already-mapped fence on the HOST first. See the F69 block above.
+                MeowF69Batch* batch = NULL;
                 MeowF69Pair* f69Pairs = NULL;
                 {
                     const char* f69Why = NULL;
@@ -3364,55 +3286,44 @@ static int meow_translate_queue_submit2(void* queue, uint32_t submitCount, const
                     if (f69) {
                         // (1) timeline WAITS: real host wait, then drop from the submit.
                         MeowF69PFN_waitForFences wff = meow_f69_waitForFences();
-                        if (wff != NULL) {
-                            uint32_t dst = 0;
-                            for (uint32_t k = 0; k < totalWaits; k++) {
-                                uint64_t ws = (uint64_t)(uintptr_t)mwSems[k];
-                                if (mwVals[k] != 0 && meow_f69_is_timeline(ws)) {
-                                    uint64_t wf = meow_f69_wait_fence_for(ws, mwVals[k]);
-                                    if (wf != 0) {
-                                        // F92 (I1): skip the real wait ONLY when an earlier query already
-                                        // proved THIS exact fence signaled. No bit -> fall through to
-                                        // today's vkWaitForFences(UINT64_MAX); the wait is never shortened
-                                        // and success is never forged.
-                                        if (meow_f69_completion_proven(ws, wf)) {
-                                            ++f69WaitN;
-                                            continue;
-                                        }
-                                        int wrc = wff(g_dev_seen, 1, &wf, VK_TRUE, UINT64_MAX);
-                                        if (wrc == VK_SUCCESS) {
-                                            meow_f69_mark_completion(ws, wf);
-                                            ++f69WaitN;
-                                            if (f69WaitN <= 8)
-                                                MEOWLOGI("meowvulkan: F69 wait->fence sem=0x%{public}llx "
-                                                         "value=%{public}llu fence=0x%{public}llx rc=0 -- removed "
-                                                         "from submit",
-                                                         (unsigned long long)ws, (unsigned long long)mwVals[k],
-                                                         (unsigned long long)wf);
-                                            continue;   /* satisfied on host; do not ask the GPU */
-                                        }
-                                        // F85: a wait result is only news when it is a REAL error (rc < 0).
-                                        // VK_TIMEOUT(2)/VK_NOT_READY(1) are normal "not done yet" and are
-                                        // silent by default; verbose restores the line.
-                                        if (meow_vk_verbose() || wrc < 0)
-                                            MEOWLOGW("meowvulkan: F69 vkWaitForFences rc=%{public}d sem=0x%{public}llx "
-                                                     "value=%{public}llu -- leaving the wait to the GPU", wrc,
-                                                     (unsigned long long)ws, (unsigned long long)mwVals[k]);
+                        uint32_t keep = 0;
+                        for (uint32_t k = 0; k < totalWaits; ++k) {
+                            uint64_t ws = (uintptr_t)mwSems[k];
+                            if (meow_f69_completed(ws, mwVals[k])) { ++f69WaitN; continue; }
+                            MeowF69Batch* prior = meow_f69_batch_for(ws, mwVals[k]);
+                            if (prior) {
+                                if (!prior->signaled) {
+                                    int wrc = wff ? wff(g_dev_seen, 1, &prior->fence, VK_TRUE, UINT64_MAX)
+                                                  : VK_ERROR_INITIALIZATION_FAILED;
+                                    // The original signal was stripped. A failed host wait cannot be
+                                    // repaired by asking the GPU to wait on that absent signal.
+                                    if (wrc != VK_SUCCESS) {
+                                        firstErr = wrc;
+                                        goto merged_cleanup;
                                     }
+                                    prior->signaled = 1;
                                 }
-                                mwSems[dst] = mwSems[k];
-                                mwStages[dst] = mwStages[k];
-                                mwVals[dst] = mwVals[k];
-                                ++dst;
+                                ++f69WaitN;
+                                continue;
                             }
-                            totalWaits = dst;
-                        } else {
-                            MEOWLOGW("meowvulkan: F69 vkWaitForFences unresolved; timeline waits left to the GPU");
+                            mwSems[keep] = mwSems[k];
+                            mwStages[keep] = mwStages[k];
+                            mwVals[keep++] = mwVals[k];
                         }
+                        totalWaits = keep;
                         // (2) timeline SIGNALS: strip and cover with one real fence.
                         uint32_t tlSignals = 0;
                         for (uint32_t k = 0; k < totalSignals; k++) {
-                            if (msVals[k] != 0 && meow_f69_is_timeline((uint64_t)(uintptr_t)msSems[k])) ++tlSignals;
+                            int slot = meow_f69_find_sem((uintptr_t)msSems[k]);
+                            if (!msVals[k] || slot < 0) continue;
+                            ++tlSignals;
+                            // Check before submitting: an ICD error must not turn into an accepted
+                            // submit without a tracking record, or a retry of accepted GPU work.
+                            MeowF69SemSlot* timeline = &g_f69_sems[slot];
+                            if (timeline->count && timeline->count % MEOW_F69_REAP_INTERVAL == 0) {
+                                firstErr = meow_f69_poll(timeline, 1);
+                                if (firstErr != VK_SUCCESS) goto merged_cleanup;
+                            }
                         }
                         if (tlSignals > 0) {
                             if (fence != 0) {
@@ -3429,19 +3340,22 @@ static int meow_translate_queue_submit2(void* queue, uint32_t submitCount, const
                                     fci.flags = 0;
                                     crc = cf(g_dev_seen, &fci, NULL, (void**)&nf);
                                 }
-                                if (crc != 0 || nf == 0) {
-                                    MEOWLOGW("meowvulkan: F69 vkCreateFence failed rc=%{public}d; keeping today's "
-                                             "behaviour (timeline signals untouched)", crc);
-                                } else if ((f69Pairs = (MeowF69Pair*)calloc(totalSignals, sizeof(MeowF69Pair))) == NULL) {
+                                if (crc != VK_SUCCESS || !nf) {
+                                    firstErr = crc != VK_SUCCESS ? crc : VK_ERROR_INITIALIZATION_FAILED;
+                                    goto merged_cleanup;
+                                } else if ((batch = calloc(1, sizeof(*batch) + (size_t)tlSignals * sizeof(MeowF69Pair))) == NULL) {
                                     meow_f69_destroyFence((uint64_t)nf);
-                                    MEOWLOGW("meowvulkan: F69 out of memory for signal pairs; timeline untouched");
+                                    firstErr = VK_ERROR_OUT_OF_HOST_MEMORY;
+                                    goto merged_cleanup;
                                 } else {
+                                    f69Pairs = batch->pairs;
                                     f69FenceUsed = (uint64_t)nf;
                                     f69OwnFence = 1;
                                     uint32_t dst = 0;
                                     for (uint32_t k = 0; k < totalSignals; k++) {
-                                        if (msVals[k] != 0 && meow_f69_is_timeline((uint64_t)(uintptr_t)msSems[k])) {
-                                            f69Pairs[f69SigN].sem = (uint64_t)(uintptr_t)msSems[k];
+                                        int slot = meow_f69_find_sem((uintptr_t)msSems[k]);
+                                        if (msVals[k] != 0 && slot >= 0) {
+                                            f69Pairs[f69SigN].slot = slot;
                                             f69Pairs[f69SigN].value = msVals[k];
                                             ++f69SigN;
                                         } else {
@@ -3488,7 +3402,7 @@ static int meow_translate_queue_submit2(void* queue, uint32_t submitCount, const
                     f72OwnFence = (f72Fence != 0);
                 }
                 int r = realSubmit(queue, 1, &one, (uint64_t)(uintptr_t)f72Fence);
-                meow_f72_bind_submit(f72Fence, f72OwnFence, (r == 0));
+                meow_f72_bind_submit(queue, f72Fence, f72OwnFence, (r == 0));
                 merged = 1;
                 rcSeq[0] = r;
                 issued = 1;
@@ -3505,13 +3419,14 @@ static int meow_translate_queue_submit2(void* queue, uint32_t submitCount, const
                 } else {
                     stoppedAt = 1;
                     // F69: register (timelineSem, value) -> the fence that just covered the submit.
-                    for (uint32_t k = 0; f69OwnFence && k < f69SigN; k++) {
-                        meow_f69_add_entry(f69Pairs[k].sem, f69Pairs[k].value, f69FenceUsed,
-                                           (uint64_t)(uintptr_t)queue);
+                    if (f69OwnFence) {
+                        meow_f69_publish(batch, f69SigN, f69FenceUsed, (uint64_t)(uintptr_t)queue);
+                        batch = NULL; // owned by the timeline maps
                     }
                 }
-                free(f69Pairs);
+                free(batch);
             }
+        merged_cleanup:
             if (!mScratch) {
                 free(mwSems);
                 free(mwStages);
@@ -3543,7 +3458,7 @@ static int meow_translate_queue_submit2(void* queue, uint32_t submitCount, const
             }
         }
         if (meow_f72_on() && submitCount >= 1)
-            meow_f72_bind_submit(f72SplitFence, f72SplitOwn, (issued != 0 && firstErr == 0));
+            meow_f72_bind_submit(queue, f72SplitFence, f72SplitOwn, (issued != 0 && firstErr == 0));
         }
         // F51: every entry was attempted, so `submits` (== issued) equals `submitsIn`; rc is the
         // first error (0 when every entry was accepted). `diverged` is the self-proof that a batch
@@ -3630,7 +3545,7 @@ static void meow_f84_wait_heartbeat(void) {
 typedef int (*PFN_queueSubmit2)(void*, uint32_t, const void*, uint64_t);
 static int log_QueueSubmit2(void* queue, uint32_t submitCount, const void* submits, uint64_t fence) {
     wd_note("vkQueueSubmit2");
-    g_meow_last_queue = queue;   /* F60: write-only cache for the real wait (core + KHR spelling) */
+
     // F58: submit-interval probe (see g_meow_prev_submit_ns). gapMs == 0 => first submit seen.
     long long t_submit = wd_now_ns();
     long long gap_ms = 0;
@@ -3729,7 +3644,7 @@ static int log_QueueSubmit2(void* queue, uint32_t submitCount, const void* submi
         }
         rc = ((PFN_queueSubmit2)real)(queue, submitCount, submits, (uint64_t)(uintptr_t)f72Fence);
         if (meow_f72_on() && submitCount >= 1)
-            meow_f72_bind_submit(f72Fence, f72OwnFence, (rc == 0));
+            meow_f72_bind_submit(queue, f72Fence, f72OwnFence, (rc == 0));
     }
     // F54: kept -- one line per submit, the plain device-loss / success verdict.
     // F58: gapMs = ms since the previous vkQueueSubmit2 (0 on the first submit); maxGapMs = running
@@ -3743,152 +3658,107 @@ static int log_QueueSubmit2(void* queue, uint32_t submitCount, const void* submi
 }
 
 typedef int (*PFN_waitSemaphores)(void*, const void*, uint64_t);
-typedef int (*PFN_queueWaitIdleF)(void*);   /* header :4544 VkResult (*)(VkQueue) */
+static uint64_t meow_f69_remaining(long long start, uint64_t timeout) {
+    if (timeout == UINT64_MAX) return timeout;
+    uint64_t elapsed = (uint64_t)(wd_now_ns() - start);
+    return elapsed < timeout ? timeout - elapsed : 0;
+}
+
+// A drained queue is not evidence for an arbitrary timeline value. Separate native waits from
+// translated signals: the latter no longer exist in the ICD's timeline. Never forward them back.
+static int meow_f69_wait(void* dev, const VkSemaphoreWaitInfo* w, uint64_t timeout,
+                         PFN_waitSemaphores real, long long start) {
+    if (!meow_f69_on() || !w || !w->semaphoreCount || !w->pSemaphores || !w->pValues) {
+        ++g_wait_fwd;
+        return real(dev, w, timeout);
+    }
+    int any = (w->flags & VK_SEMAPHORE_WAIT_ANY_BIT) != 0;
+    uint32_t n = w->semaphoreCount, nf = 0, nn = 0;
+    // The usual single-semaphore wait doesn't allocate. Larger lists must not silently
+    // bypass translation, even if only one of the values has a fence.
+    uint64_t localF[64], localV[64];
+    VkSemaphore localS[64];
+    MeowF69Batch* localB[64];
+    uint64_t* fences = n <= 64 ? localF : calloc(n, sizeof(*fences));
+    uint64_t* values = n <= 64 ? localV : calloc(n, sizeof(*values));
+    VkSemaphore* sems = n <= 64 ? localS : calloc(n, sizeof(*sems));
+    MeowF69Batch** batches = n <= 64 ? localB : calloc(n, sizeof(*batches));
+    int rc = VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (!fences || !values || !sems || !batches) goto done;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint64_t sem = (uintptr_t)w->pSemaphores[i], value = w->pValues[i];
+        MeowF69Batch* b = meow_f69_batch_for(sem, value);
+        if (meow_f69_completed(sem, value) || (b && b->signaled)) {
+            if (any) { rc = VK_SUCCESS; goto done; }
+        } else if (!b) {
+            sems[nn] = w->pSemaphores[i];
+            values[nn++] = value;
+        } else {
+            uint32_t j = 0;
+            while (j < nf && batches[j] != b) ++j;
+            if (j != nf) continue; // one submit may cover multiple signals
+            batches[nf] = b;
+            fences[nf++] = b->fence;
+        }
+    }
+    VkSemaphoreWaitInfo native = *w;
+    native.semaphoreCount = nn;
+    native.pSemaphores = sems;
+    native.pValues = values;
+    if (nn) ++g_wait_fwd;
+    if (!nf) {
+        rc = nn ? real(dev, nn == n ? w : &native, timeout) : VK_SUCCESS;
+        goto done;
+    }
+    MeowF69PFN_waitForFences wait = meow_f69_waitForFences();
+    if (!wait) { rc = VK_ERROR_INITIALIZATION_FAILED; goto done; }
+    ++g_wait_f69;
+    if (any && nn) {
+        // There is no combined native wait. Poll both domains, sharing one deadline. A zero
+        // timeout still checks both once. Never mark all fences after an ANY success.
+        do {
+            rc = real(dev, &native, 0);
+            if (rc != VK_TIMEOUT) break;
+            uint64_t left = meow_f69_remaining(start, timeout);
+            rc = wait(dev, nf, fences, VK_FALSE, left < 1000000 ? left : 1000000);
+        } while (rc == VK_TIMEOUT && meow_f69_remaining(start, timeout));
+    } else {
+        rc = wait(dev, nf, fences, any ? VK_FALSE : VK_TRUE, timeout);
+        if (rc == VK_SUCCESS) {
+            if (!any || nf == 1)
+                for (uint32_t i = 0; i < nf; ++i) batches[i]->signaled = 1;
+            if (nn) rc = real(dev, &native, meow_f69_remaining(start, timeout));
+        }
+    }
+done:
+    if (n > 64) { free(fences); free(values); free(sems); free(batches); }
+    return rc;
+}
+
 static int log_WaitSemaphores(void* dev, const void* wi, uint64_t timeout) {
     wd_note("vkWaitSemaphores");
-    ++g_wait_calls;                                    // F101: one per frame (MC's awaitSubmitCompletion)
-    long long t0 = wd_now_ns();                        // F101: wait wall-time baseline
-    PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkWaitSemaphores, &meow_d_vkWaitSemaphores, "vkWaitSemaphores");
-    if (real == NULL) {
-        MEOWLOGE("meowvulkan: cannot resolve the real vkWaitSemaphores");
-        return -3;
-    }
-    const VkSemaphoreWaitInfoL* w = (const VkSemaphoreWaitInfoL*)wi;
-    uint32_t flags = (w != NULL) ? w->flags : 0u;
-    uint32_t count = (w != NULL) ? w->semaphoreCount : 0u;
-    uint64_t sem0 = 0, val0 = 0;
-    if (w != NULL && count > 0) {
-        if (w->pSemaphores != NULL) sem0 = (uint64_t)(uintptr_t)w->pSemaphores[0];
-        if (w->pValues != NULL) val0 = w->pValues[0];
-    }
-    if (meow_vk_verbose()) {
-        MEOWLOGI("meowvulkan: vkWaitSemaphores CALLED flags=0x%{public}x timeout=%{public}llu ns count=%{public}u "
-                 "sem0=0x%{public}llx val0=%{public}llu -- real wait if a queue is cached (else forwarding)",
-                 flags, (unsigned long long)timeout, count, (unsigned long long)sem0, (unsigned long long)val0);
-    }
+    ++g_wait_calls;
+    long long start = wd_now_ns();
+    PFN_waitSemaphores real = (PFN_waitSemaphores)meow_cached_proc(
+        &meow_p_vkWaitSemaphores, &meow_d_vkWaitSemaphores, "vkWaitSemaphores");
+    if (!real) return VK_ERROR_INITIALIZATION_FAILED;
     meow_f84_wait_heartbeat();
-    // F69 (shim build .45): if EVERY semaphore in the wait is a tracked TIMELINE semaphore with a
-    // mapped fence, answer with vkWaitForFences -- a REAL GPU-completion wait, never a host forge.
-    // Mixed/partial waits are not guessed at: they fall through to the existing F60 path untouched.
-    const char* f69Why = NULL;
-    if (meow_f69_decide(&f69Why) && w != NULL && count > 0 && count <= 64 &&
-        w->pSemaphores != NULL && w->pValues != NULL) {
-        MeowF69PFN_waitForFences wff = meow_f69_waitForFences();
-        if (wff != NULL) {
-            uint64_t ff[64];
-            uint64_t ffs[64];
-            uint32_t nf = 0;
-            int allMapped = 1;
-            int allProven = 1;   // F92: every fence already proven signaled by an earlier REAL query
-            for (uint32_t i = 0; i < count; i++) {
-                uint64_t ss = (uint64_t)(uintptr_t)w->pSemaphores[i];
-                if (!meow_f69_is_timeline(ss)) { allMapped = 0; break; }
-                uint64_t ffence = meow_f69_wait_fence_for(ss, w->pValues[i]);
-                if (ffence == 0) { allMapped = 0; break; }
-                ff[nf] = ffence;
-                ffs[nf] = ss;
-                ++nf;
-                if (!meow_f69_completion_proven(ss, ffence)) allProven = 0;
-            }
-            if (allMapped && nf > 0) {
-                // F92 (I1): all fences already proven signaled -> vkWaitForFences(waitAll, timeout)
-                // would return VK_SUCCESS for ANY timeout, so returning here is identical. This uses
-                // only the cached one-way bit; it never queries the driver in the not-ready case.
-                if (allProven) {
-                    g_meow_f84_wait_last_rc = VK_SUCCESS;
-                    if (meow_vk_verbose())
-                        MEOWLOGI("meowvulkan: F69 vkWaitSemaphores count=%{public}u proven-complete (no wait)", nf);
-                    ++g_wait_f69;   // F101: F69 answered with zero driver wait (allProven shortcut)
-                    return VK_SUCCESS;
-                }
-                int wrc = wff(g_dev_seen, nf, ff, VK_TRUE, timeout);
-                ++g_wait_f69;   // F101: F69 served this wait
-                g_wait_fence_ms += (unsigned long)((wd_now_ns() - t0) / 1000000);   // F101
-                g_meow_f84_wait_last_rc = wrc;
-                // F92: a successful wait proves every listed fence signaled; remember it so the next
-                // poll costs zero driver calls (fences are one-way until destroyed).
-                if (wrc == VK_SUCCESS) {
-                    for (uint32_t i = 0; i < nf; i++) meow_f69_mark_completion(ffs[i], ff[i]);
-                }
-                // F85: MC polls with timeout=0; VK_TIMEOUT(2) there is the NORMAL "not done yet" answer,
-                // not a failure -- so it must never print. The line is unconditional only for a REAL
-                // error (rc < 0); everything else needs MEOW_VK_VERBOSE=1.
-                if (meow_vk_verbose() || wrc < 0) {
-                    MEOWLOGI("meowvulkan: F69 vkWaitSemaphores->vkWaitForFences count=%{public}u timeout=%{public}llu "
-                             "rc=%{public}d sem0=0x%{public}llx val0=%{public}llu flags=0x%{public}x (%{public}s)",
-                             nf, (unsigned long long)timeout, wrc, (unsigned long long)sem0,
-                             (unsigned long long)val0, flags, f69Why ? f69Why : "(unset)");
-                }
-                return wrc;
-            }
-            // F85: per-wait path detail -> verbose only (a poll loop reaches this every call).
-            if (meow_vk_verbose())
-                MEOWLOGI("meowvulkan: F69 wait not fully mapped (count=%{public}u); using the legacy wait path",
-                         count);
-        }
-    }
-    // F60 (shim build .40): real wait. The ICD's timeline completion is unusable (host-forge -> early
-    // pool reset -> present never completes; no forge -> TIMEOUT/device-loss). If a submit/present
-    // wrapper cached a queue, drain it with vkQueueWaitIdle: success means all submitted GPU work
-    // finished, so report VK_SUCCESS without entering the broken vkWaitSemaphores. timeout/flags are
-    // deliberately ignored (queue-idle is a stronger guarantee than any semaphore-value wait).
-    const char* qidleWhy = NULL;
-    int viaQueueIdle = meow_wait_via_queue_idle_decide(&qidleWhy);
-    if (viaQueueIdle && g_meow_last_queue != NULL) {
-        PFN_vkVoidFunctionLocal idle = meow_cached_proc(&meow_p_vkQueueWaitIdle, &meow_d_vkQueueWaitIdle, "vkQueueWaitIdle");
-        if (idle != NULL) {
-            int qrc = ((PFN_queueWaitIdleF)idle)(g_meow_last_queue);
-            unsigned long n = ++g_meow_wait_qidle;
-            ++g_wait_f60_drain;   // F101: the F60 fallback really drained the whole queue
-            g_wait_drain_ms += (unsigned long)((wd_now_ns() - t0) / 1000000);   // F101
-            if (qrc == VK_SUCCESS) {
-                // F85: per-wait success line -> verbose (poll loop). Slow heartbeat every 20000.
-                if (meow_vk_verbose() || n <= 4ul || (n % 20000ul) == 0ul)
-                    MEOWLOGI("meowvulkan: wait->queueIdle #%{public}lu (ok=1 qrc=%{public}d "
-                             "sem0=0x%{public}llx val0=%{public}llu timeout=%{public}llu flags=0x%{public}x)",
-                             n, qrc, (unsigned long long)sem0, (unsigned long long)val0,
-                             (unsigned long long)timeout, flags);
-                if (meow_vk_verbose())
-                    MEOWLOGI("meowvulkan: vkWaitSemaphores returned rc=0 (-4 = VK_ERROR_DEVICE_LOST)");
-                g_meow_f84_wait_last_rc = VK_SUCCESS;
-                // F97 (.75, residual-percall-2): A1 -- this same proven-idle boundary completes every
-                // F69 fence previously submitted to this queue, so record their one-way signaled bit
-                // now. The following vkGetSemaphoreCounterValue polls then answer without re-issuing a
-                // per-fence vkGetFenceStatus; the reported value is unchanged (at this instant those
-                // very queries would return VK_SUCCESS). See meow_f69_mark_queue_idle.
-                meow_f69_mark_queue_idle((uint64_t)(uintptr_t)g_meow_last_queue);
-                // F94 (B, build .72): the queue is provably idle here, so every pool submitted by a
-                // PREVIOUS frame is complete. Reclaim it NOW on this stronger-than-a-fence boundary.
-                // This is what bounds the F72 descriptor pools even when the per-pool completion fence
-                // is never observed SIGNALED; MC already drains the queue once per frame.
-                meow_f72_reclaim_pending_now();
-                return VK_SUCCESS;
-            }
-            if (meow_vk_verbose() || n <= 4ul || (n % 20000ul) == 0ul)
-                MEOWLOGI("meowvulkan: wait->queueIdle #%{public}lu (ok=0 qrc=%{public}d) -- fallback",
-                         n, qrc);
-            MEOWLOGW("meowvulkan: vkQueueWaitIdle failed rc=%{public}d; forwarding to the real vkWaitSemaphores",
-                     qrc);
-        } else {
-            MEOWLOGW("meowvulkan: vkQueueWaitIdle unresolved; forwarding to the real vkWaitSemaphores");
-        }
-    } else if (viaQueueIdle) {
-        MEOWLOGW("meowvulkan: no cached queue yet; forwarding to the real vkWaitSemaphores (%{public}s)",
-                 qidleWhy ? qidleWhy : "(unset)");
-    }
-    ++g_wait_fwd;   // F101: no shim-side wait answered -- fell through to the real vkWaitSemaphores
-    int rc = ((PFN_waitSemaphores)real)(dev, wi, timeout);
-    // F85: per-wait result -> verbose; only a real error prints by default.
-    if (meow_vk_verbose() || rc < 0)
-        MEOWLOGI("meowvulkan: vkWaitSemaphores returned rc=%{public}d (-4 = VK_ERROR_DEVICE_LOST)", rc);
+    const VkSemaphoreWaitInfo* w = wi;
+    int rc = meow_f69_wait(dev, w, timeout, real, start);
+    g_wait_total_ms += (unsigned long)((wd_now_ns() - start) / 1000000);
     g_meow_f84_wait_last_rc = rc;
+    if (meow_vk_verbose() || rc < 0)
+        MEOWLOGI("meowvulkan: F69 vkWaitSemaphores count=%{public}u flags=0x%{public}x "
+                 "timeout=%{public}llu value0=%{public}llu rc=%{public}d (-4 = VK_ERROR_DEVICE_LOST)",
+                 w ? w->semaphoreCount : 0, w ? w->flags : 0, (unsigned long long)timeout,
+                 (unsigned long long)(w && w->semaphoreCount && w->pValues ? w->pValues[0] : 0), rc);
     return rc;
 }
 
 typedef int (*PFN_getSemaphoreCounterValue)(void*, uint64_t, uint64_t*);
 static int log_GetSemaphoreCounterValue(void* dev, uint64_t sem, uint64_t* pValue) {
     wd_note("vkGetSemaphoreCounterValue");
-    ++g_gscv_calls;   // F101: drives the per-fence query tax (meow_f69_signaled_value)
+    ++g_gscv_calls;
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkGetSemaphoreCounterValue, &meow_d_vkGetSemaphoreCounterValue, "vkGetSemaphoreCounterValue");
     if (real == NULL) {
         MEOWLOGE("meowvulkan: cannot resolve the real vkGetSemaphoreCounterValue");
@@ -3898,8 +3768,12 @@ static int log_GetSemaphoreCounterValue(void* dev, uint64_t sem, uint64_t* pValu
     // fence is signaled -- the completed counter value. The ICD's own query is the broken one this
     // whole fix bypasses. Un-tracked sems fall through to the real query unchanged.
     const char* f69Why = NULL;
-    if (meow_f69_decide(&f69Why) && meow_f69_is_timeline((uint64_t)sem)) {
-        uint64_t v = meow_f69_signaled_value((uint64_t)sem);
+    int si = meow_f69_find_sem(sem);
+    if (meow_f69_decide(&f69Why) && si >= 0) {
+        MeowF69SemSlot* slot = &g_f69_sems[si];
+        int status = meow_f69_poll(slot, 0);
+        if (status != VK_SUCCESS) return status;
+        uint64_t v = slot->completed;
         if (pValue != NULL) *pValue = v;
         // F85: per-call query line -> verbose (MC polls this too).
         if (meow_vk_verbose())
@@ -3966,12 +3840,32 @@ static int log_vkCreatePipelineLayout(void* dev, const void* ci, const void* all
         (MeowF72PFN_createPipelineLayout)meow_resolve_device_fn("vkCreatePipelineLayout");
     if (real == NULL) return -3;
     int rc = real(dev, ci, alloc, out);
-    if (rc == 0 && out != NULL && *out != NULL) meow_f72_capture_layout(ci, *out);
+    if (rc != VK_SUCCESS || out == NULL || *out == NULL || !meow_f72_on()) return rc;
+    pthread_mutex_lock(&g_f72_layout_lock);
+    int captured = meow_f72_capture_layout(ci, *out);
+    pthread_mutex_unlock(&g_f72_layout_lock);
+    if (!captured) {
+        PFN_vkDestroyPipelineLayout destroy = (PFN_vkDestroyPipelineLayout)meow_f72_real("vkDestroyPipelineLayout");
+        if (destroy != NULL) destroy((VkDevice)dev, (VkPipelineLayout)*out, (const VkAllocationCallbacks*)alloc);
+        *out = NULL;
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     return rc;
+}
+static void log_vkDestroyPipelineLayout(void* dev, void* layout, const void* alloc) {
+    wd_note("vkDestroyPipelineLayout");
+    PFN_vkDestroyPipelineLayout real = (PFN_vkDestroyPipelineLayout)meow_f72_real("vkDestroyPipelineLayout");
+    if (real == NULL) { MEOWLOGE("meowvulkan: cannot resolve the real vkDestroyPipelineLayout"); return; }
+    if (meow_f72_on()) {
+        pthread_mutex_lock(&g_f72_layout_lock);
+        meow_f72_forget_layout((uint64_t)(uintptr_t)layout);
+        pthread_mutex_unlock(&g_f72_layout_lock);
+    }
+    real((VkDevice)dev, (VkPipelineLayout)layout, (const VkAllocationCallbacks*)alloc);
 }
 // F72b (build .50): vkCreateDescriptorSetLayout is hand-written so each layout's flags/bindings can
 // be captured and a push-bit-stripped MIRROR created (see the F72b block above). The destroy side is
-// wrapped too, so the mirror goes away with the original. Both are pure passthrough when F72 is off.
+// wrapped too, so the last dependent layout releases the mirror. Both are pure passthrough when F72 is off.
 typedef int (*MeowF72PFN_createDescriptorSetLayout)(void*, const void*, const void*, void**);
 static int log_vkCreateDescriptorSetLayout(void* dev, const void* ci, const void* alloc, void** out) {
     wd_note("vkCreateDescriptorSetLayout");
@@ -3979,7 +3873,16 @@ static int log_vkCreateDescriptorSetLayout(void* dev, const void* ci, const void
         (MeowF72PFN_createDescriptorSetLayout)meow_resolve_device_fn("vkCreateDescriptorSetLayout");
     if (real == NULL) return -3;
     int rc = real(dev, ci, alloc, out);
-    if (rc == 0 && out != NULL && *out != NULL) meow_f72_capture_dsl(ci, *out);
+    if (rc != VK_SUCCESS || out == NULL || *out == NULL || !meow_f72_on()) return rc;
+    pthread_mutex_lock(&g_f72_layout_lock);
+    int captured = meow_f72_capture_dsl(ci, *out);
+    pthread_mutex_unlock(&g_f72_layout_lock);
+    if (!captured) {
+        PFN_vkDestroyDescriptorSetLayout destroy = (PFN_vkDestroyDescriptorSetLayout)meow_f72_real("vkDestroyDescriptorSetLayout");
+        if (destroy != NULL) destroy((VkDevice)dev, (VkDescriptorSetLayout)*out, (const VkAllocationCallbacks*)alloc);
+        *out = NULL;
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     return rc;
 }
 // F105 (26.4 improvedTransparency / OIT):
@@ -4050,7 +3953,11 @@ static void log_vkDestroyDescriptorSetLayout(void* dev, void* dsl, const void* a
         (MeowF72PFN_destroyDescriptorSetLayout)
             (g_gdpa ? g_gdpa(g_dev_seen, "vkDestroyDescriptorSetLayout") : NULL);
     if (real == NULL) { MEOWLOGE("meowvulkan: cannot resolve the real vkDestroyDescriptorSetLayout"); return; }
-    if (meow_f72_on()) meow_f72_forget_dsl((uint64_t)(uintptr_t)dsl);
+    if (meow_f72_on()) {
+        pthread_mutex_lock(&g_f72_layout_lock);
+        meow_f72_forget_dsl((uint64_t)(uintptr_t)dsl);
+        pthread_mutex_unlock(&g_f72_layout_lock);
+    }
     real(dev, dsl, alloc);
 }
 MEOW_FORWARD_3OUT(vkCreateCommandPool, void*, const void*, const void*, void**)
@@ -4062,8 +3969,12 @@ static int log_vkCreateSemaphore(void* dev, const void* ci, const void* alloc, v
     PFN_createSemaphoreF69 real = (PFN_createSemaphoreF69)meow_resolve_device_fn("vkCreateSemaphore");
     if (real == NULL) return -3;
     int rc = real(dev, ci, alloc, out);
-    if (rc == 0 && out != NULL && *out != NULL && meow_f69_on() && meow_f69_createinfo_is_timeline(ci)) {
-        meow_f69_register_sem((uint64_t)(uintptr_t)*out);
+    uint64_t initial = 0;
+    if (rc == 0 && out != NULL && *out != NULL && meow_f69_on() && meow_f69_createinfo_is_timeline(ci, &initial)) {
+        uint64_t sem = (uint64_t)(uintptr_t)*out;
+        meow_f69_register_sem(sem);
+        int i = meow_f69_find_sem(sem);
+        if (i >= 0) g_f69_sems[i].completed = initial;
     }
     return rc;
 }
@@ -4312,7 +4223,6 @@ typedef VkPresentInfoKHR VkPresentInfoKHRL;
 typedef int (*PFN_queuePresentKHR)(void*, const void*);
 static int log_QueuePresentKHR(void* queue, const void* pi) {
     wd_note("vkQueuePresentKHR");
-    g_meow_last_queue = queue;   /* F60: fallback source for the cached queue (same render thread) */
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkQueuePresentKHR, &meow_d_vkQueuePresentKHR, "vkQueuePresentKHR");
     if (real == NULL) {
         MEOWLOGE("meowvulkan: cannot resolve the real vkQueuePresentKHR");
@@ -6326,7 +6236,7 @@ static void init_once(void) {
     // Deployment self-certification: this campaign lost a run to "the fix was in the tree but not on
     // the device", so every shim build now names itself. Bump the tag whenever the shim changes.
     // F74 env switch tiers (A/B) are documented in the header comment at the top of this file.
-    MEOWLOGI("meowvulkan: shim build 2026-09-23.83 quiet-f72b-totals");
+    MEOWLOGI("meowvulkan: shim build 2026-12-13.85 layout-generation-sync");
     // Crash backtraces for the Vulkan path are handled by meowbt, which the bridge now installs from
     // meowSetSurfaceId (see egl_gl.c) -- reachable on this path, unlike the GL-only install sites.
     // Enable with the documented envs: MEOW_BT=1 (and optionally MEOW_BT_FILE=<path>).
@@ -6573,7 +6483,7 @@ static void hook_GetPhysicalDeviceFeatures2(VkPhysicalDevice pdev, void* pFeatur
 }
 
 // ------------------------------------------------- hook 3: createDevice copy
-static VkResult hook_CreateDevice(VkPhysicalDevice pdev, const VkDeviceCI* ci, const void* alloc, VkDevice* out) {
+static VkResult meow_create_device(VkPhysicalDevice pdev, const VkDeviceCI* ci, const void* alloc, VkDevice* out) {
     VkResult (*real)(VkPhysicalDevice, const VkDeviceCI*, const void*, VkDevice*) =
         (VkResult(*)(VkPhysicalDevice, const VkDeviceCI*, const void*, VkDevice*))real_proc("vkCreateDevice");
     if (!real) return -3;   // VK_ERROR_INITIALIZATION_FAILED
@@ -6613,6 +6523,18 @@ static VkResult hook_CreateDevice(VkPhysicalDevice pdev, const VkDeviceCI* ci, c
         meow_vk_strip_feature_bits((void*)copy.pNext);
     }
     return real(pdev, &copy, alloc, out);
+}
+
+// Device wrappers may be called after GIPA-only resolution, without a single GDPA lookup.
+// Remember the device and resolve the real GDPA at creation, not only as a GDPA side effect.
+static VkResult hook_CreateDevice(VkPhysicalDevice pdev, const VkDeviceCI* ci, const void* alloc, VkDevice* out) {
+    VkResult rc = meow_create_device(pdev, ci, alloc, out);
+    if (rc == VK_SUCCESS && out != NULL && *out != VK_NULL_HANDLE) {
+        g_dev_seen = *out;
+        if (g_gdpa == NULL)
+            g_gdpa = (PFN_vkVoidFunctionLocal(*)(VkDevice, const char*))real_proc("vkGetDeviceProcAddr");
+    }
+    return rc;
 }
 
 // ------------------------------------------------------------- the exports
@@ -6681,93 +6603,10 @@ static void meow_maybe_install_bt(void) {
     }
 }
 
-PFN_vkVoidFunctionLocal vkGetInstanceProcAddr(VkInstance inst, const char* name) {
-    init_once();
-    wd_maybe_start();
-    wd_touch();
-    /* The Vulkan backend walks none of the GL paths and the surface is injected BEFORE launchJvm, so
-     * the bridge's other install sites are either unreachable (meowMakeCurrent/meowSwapBuffers) or
-     * too early (meowSetSurfaceId). Here is the first moment guaranteed to be *after* HotSpot
-     * installed its SIGSEGV handler -- so the dumper can chain correctly instead of bypassing the JVM.
-     * No-op unless MEOW_BT is set (meow_bt_install_once checks it itself). */
-    meow_maybe_install_bt();
-    if (inst != NULL) g_inst_seen = inst;   // remember it: instance-level forwards need a real instance
-    if (!g_gipa) return NULL;
-    // CRITICAL: LWJGL fetches vkGetDeviceProcAddr THROUGH vkGetInstanceProcAddr. Forwarding that one
-    // lookup to the real loader silently bypasses this shim for every device-level command, so the
-    // KHR->core name mapping never runs -- and MC's vkCmdBeginRenderingKHR (the KHR spelling, which
-    // this ICD only exposes unsuffixed because we had to strip the extension from createDevice)
-    // resolves to NULL and SIGSEGVs. Hand back OUR implementation.
-    if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunctionLocal)vkGetDeviceProcAddr;
-    if (g_hooks) {
-        if (!strcmp(name, "vkEnumerateDeviceExtensionProperties")) return (PFN_vkVoidFunctionLocal)hook_EnumerateDeviceExtensionProperties;
-        if (!strcmp(name, "vkGetPhysicalDeviceFeatures2") ||
-            !strcmp(name, "vkGetPhysicalDeviceFeatures2KHR")) return (PFN_vkVoidFunctionLocal)hook_GetPhysicalDeviceFeatures2;
-        // Platform-specific lead: this GPU's 4-type memory table (one type is LAZILY_ALLOCATED).
-        if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties")) return (PFN_vkVoidFunctionLocal)hook_GetPhysicalDeviceMemoryProperties;
-        if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties2") ||
-            !strcmp(name, "vkGetPhysicalDeviceMemoryProperties2KHR")) return (PFN_vkVoidFunctionLocal)hook_GetPhysicalDeviceMemoryProperties2;
-        // F22 (.20): the queue family's timestamp capability (timestampValidBits). Instance-level,
-        // registered by the MAPPED name so the KHR spelling (folded in map_name) reaches this wrapper.
-        if (!strcmp(map_name(name), "vkGetPhysicalDeviceQueueFamilyProperties")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceQueueFamilyProperties;
-        if (!strcmp(map_name(name), "vkGetPhysicalDeviceQueueFamilyProperties2")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceQueueFamilyProperties2;
-        // F9 (.12): WSI surface queries (instance-level; no KHR->core alias exists -- the KHR
-        // suffix is part of the real name). These name the surface capabilities MC built the
-        // swapchain against, most importantly supportedUsageFlags.
-        if (!strcmp(name, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceSurfaceCapabilitiesKHR;
-        if (!strcmp(name, "vkGetPhysicalDeviceSurfaceFormatsKHR")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceSurfaceFormatsKHR;
-        if (!strcmp(name, "vkGetPhysicalDeviceSurfacePresentModesKHR")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceSurfacePresentModesKHR;
-        // F18 (.17): the three DebugUtils label commands are DEVICE-level, but MC resolves them through
-        // this instance path (F17 log: "UNWRAPPED instance vkCmdBeginDebugUtilsLabelEXT" etc.), so they
-        // are registered here as well as in vkGetDeviceProcAddr. Match on map_name(name) like the
-        // device-path table (identity for these EXT names, but never an exact raw-strcmp regression).
-        if (!strcmp(map_name(name), "vkCmdBeginDebugUtilsLabelEXT")) return (PFN_vkVoidFunctionLocal)log_CmdBeginDebugUtilsLabelEXT;
-        if (!strcmp(map_name(name), "vkCmdEndDebugUtilsLabelEXT")) return (PFN_vkVoidFunctionLocal)log_CmdEndDebugUtilsLabelEXT;
-        if (!strcmp(map_name(name), "vkCmdInsertDebugUtilsLabelEXT")) return (PFN_vkVoidFunctionLocal)log_CmdInsertDebugUtilsLabelEXT;
-        // F45: serve the two sync2 entry points from the INSTANCE path too, mirroring the
-        // DebugUtils-label precedent just above. A caller that resolves them through
-        // vkGetInstanceProcAddr (rather than vkGetDeviceProcAddr) would otherwise receive the
-        // ICD's raw function and silently bypass the sync2->v1 translation. map_name() now folds
-        // the KHR spellings onto these core names, so one test covers both.
-        if (!strcmp(map_name(name), "vkQueueSubmit2")) return (PFN_vkVoidFunctionLocal)log_QueueSubmit2;
-        if (!strcmp(map_name(name), "vkCmdPipelineBarrier2")) return (PFN_vkVoidFunctionLocal)log_CmdPipelineBarrier2;
-        // F105: same reason as the device-path registration below (26.4 OIT pool budget).
-        if (name != NULL && !strcmp(name, "vkCreateDescriptorPool")) {
-            return (PFN_vkVoidFunctionLocal)hook_CreateDescriptorPool;
-        }
-    }
-    if (!strcmp(name, "vkCreateDevice")) return (PFN_vkVoidFunctionLocal)hook_CreateDevice;
-    if (!strcmp(name, "vkCreateInstance")) return (PFN_vkVoidFunctionLocal)vkCreateInstance;
-    // Diagnostic gap (cost two rounds): instance-level lookups were only logged when they FAILED, so a
-    // name that never reached us -- e.g. LWJGL refusing to resolve a KHR spelling because the extension
-    // is not enabled -- was invisible. MEOW_VK_VERBOSE=1 now logs every instance-level lookup too.
-    if (g_hooks && name != NULL && meow_vk_verbose()) {
-        MEOWLOGI("meowvulkan: gipa lookup: %{public}s (inst=%{public}p)", name, g_inst_seen);
-    }
-    // F17 (.16): last fallback -- after every wrapper decision above, before the real lookup. Any
-    // vkCmd* name still here is unwrapped (the reader can tell this was the instance path).
-    note_unwrapped("instance ", name);
-    // Never forward with a NULL instance when we already know the real one: only GLOBAL commands are
-    // resolvable that way, and callers (LWJGL's VMA bindings among them) do look up device-level
-    // commands here. real_proc() retries through the instance we were given.
-    PFN_vkVoidFunctionLocal out = real_proc(map_name(name));
-    if (out == NULL) {
-        MEOWLOGW("meowvulkan: instance lookup miss: %{public}s (instance=%{public}p)", name, g_inst_seen);
-    }
-    return out;
-}
-
-PFN_vkVoidFunctionLocal vkGetDeviceProcAddr(VkDevice dev, const char* name) {
-    init_once();
-    wd_maybe_start();
-    wd_note(name);
-    if (dev != NULL) g_dev_seen = dev;
-    // F16 (.15): the wrapper table below is keyed on the MAPPED name, not the raw spelling. MC
-    // resolves the KHR spellings (vkCmdBeginRenderingKHR / vkCmdEndRenderingKHR /
-    // vkCmdPushDescriptorSetKHR); map_name() folds those onto the core names the ICD exposes.
-    // Matching on the raw name made the exact-strcmp chain miss them, so the lookup fell through to
-    // the real ICD and OUR wrapper was silently bypassed. map_name() is NULL-safe and is the identity
-    // for every name it does not alias, so `mapped == name` on the non-aliased paths.
+// Device commands can legally be resolved through either GIPA(instance, name) or GDPA.
+// Both paths must see the same create/destroy/submit wrappers or their tracking becomes incomplete.
+static PFN_vkVoidFunctionLocal meow_device_wrapper(const char* name) {
+    if (!g_hooks || name == NULL) return NULL;
     const char* mapped = map_name(name);
     if (g_hooks && !strcmp(mapped, "vkCmdCopyBufferToImage")) {
         return (PFN_vkVoidFunctionLocal)log_CmdCopyBufferToImage;
@@ -6839,18 +6678,17 @@ PFN_vkVoidFunctionLocal vkGetDeviceProcAddr(VkDevice dev, const char* name) {
     }
     // Init-tail probes (entry-only): the last "… CALLED" line printed before death names the call.
     if (g_hooks && !strcmp(mapped, "vkCreatePipelineLayout")) return (PFN_vkVoidFunctionLocal)log_vkCreatePipelineLayout;
+    if (g_hooks && !strcmp(mapped, "vkDestroyPipelineLayout")) return (PFN_vkVoidFunctionLocal)log_vkDestroyPipelineLayout;
     if (g_hooks && !strcmp(mapped, "vkCreateDescriptorSetLayout")) return (PFN_vkVoidFunctionLocal)log_vkCreateDescriptorSetLayout;
     // F105: 26.4 OIT's descriptor sets need INPUT_ATTACHMENT, which MC's pool forgot to budget.
     if (g_hooks && !strcmp(mapped, "vkCreateDescriptorPool")) return (PFN_vkVoidFunctionLocal)hook_CreateDescriptorPool;
     // F72b (build .50): destroy side so each mirror set layout is released with its original.
     if (g_hooks && !strcmp(mapped, "vkDestroyDescriptorSetLayout")) return (PFN_vkVoidFunctionLocal)log_vkDestroyDescriptorSetLayout;
     if (g_hooks && !strcmp(mapped, "vkCreateCommandPool")) return (PFN_vkVoidFunctionLocal)log_vkCreateCommandPool;
-    if (g_hooks && (!strcmp(mapped, "vkCreateSemaphore") ||
-                    (name != NULL && !strcmp(name, "vkCreateSemaphoreKHR")))) return (PFN_vkVoidFunctionLocal)log_vkCreateSemaphore;
+    if (g_hooks && !strcmp(mapped, "vkCreateSemaphore")) return (PFN_vkVoidFunctionLocal)log_vkCreateSemaphore;
     // F69: destroy side of the timeline tracking. Registered by the same style as neighbours; a
     // pure passthrough when MEOW_VK_TIMELINE_AS_FENCE is off.
-    if (g_hooks && (!strcmp(mapped, "vkDestroySemaphore") ||
-                    (name != NULL && !strcmp(name, "vkDestroySemaphoreKHR")))) return (PFN_vkVoidFunctionLocal)log_DestroySemaphore;
+    if (g_hooks && !strcmp(mapped, "vkDestroySemaphore")) return (PFN_vkVoidFunctionLocal)log_DestroySemaphore;
     if (g_hooks && !strcmp(mapped, "vkDestroyDevice")) return (PFN_vkVoidFunctionLocal)log_DestroyDevice;
     if (g_hooks && !strcmp(mapped, "vkCreateFence")) return (PFN_vkVoidFunctionLocal)log_vkCreateFence;
     if (g_hooks && !strcmp(mapped, "vkCreateSwapchainKHR")) return (PFN_vkVoidFunctionLocal)log_vkCreateSwapchainKHR;
@@ -6924,6 +6762,97 @@ PFN_vkVoidFunctionLocal vkGetDeviceProcAddr(VkDevice dev, const char* name) {
     // F22 (.20): the query pool MC writes those timestamps into -- its shape (queryType/queryCount)
     // is hypothesis (b). Device-level, registered by the mapped name like every other create call.
     if (g_hooks && !strcmp(mapped, "vkCreateQueryPool")) return (PFN_vkVoidFunctionLocal)log_CreateQueryPool;
+    return NULL;
+}
+
+PFN_vkVoidFunctionLocal vkGetInstanceProcAddr(VkInstance inst, const char* name) {
+    // Create/DestroySemaphore have never had KHR aliases; do not suffix-strip these invented names.
+    if (name != NULL && (!strcmp(name, "vkCreateSemaphoreKHR") || !strcmp(name, "vkDestroySemaphoreKHR"))) return NULL;
+    init_once();
+    wd_maybe_start();
+    wd_touch();
+    /* The Vulkan backend walks none of the GL paths and the surface is injected BEFORE launchJvm, so
+     * the bridge's other install sites are either unreachable (meowMakeCurrent/meowSwapBuffers) or
+     * too early (meowSetSurfaceId). Here is the first moment guaranteed to be *after* HotSpot
+     * installed its SIGSEGV handler -- so the dumper can chain correctly instead of bypassing the JVM.
+     * No-op unless MEOW_BT is set (meow_bt_install_once checks it itself). */
+    meow_maybe_install_bt();
+    if (inst != NULL) g_inst_seen = inst;   // remember it: instance-level forwards need a real instance
+    if (!g_gipa) return NULL;
+    // CRITICAL: LWJGL fetches vkGetDeviceProcAddr THROUGH vkGetInstanceProcAddr. Forwarding that one
+    // lookup to the real loader silently bypasses this shim for every device-level command, so the
+    // KHR->core name mapping never runs -- and MC's vkCmdBeginRenderingKHR (the KHR spelling, which
+    // this ICD only exposes unsuffixed because we had to strip the extension from createDevice)
+    // resolves to NULL and SIGSEGVs. Hand back OUR implementation.
+    if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunctionLocal)vkGetDeviceProcAddr;
+    if (g_hooks) {
+        if (!strcmp(name, "vkEnumerateDeviceExtensionProperties")) return (PFN_vkVoidFunctionLocal)hook_EnumerateDeviceExtensionProperties;
+        if (!strcmp(name, "vkGetPhysicalDeviceFeatures2") ||
+            !strcmp(name, "vkGetPhysicalDeviceFeatures2KHR")) return (PFN_vkVoidFunctionLocal)hook_GetPhysicalDeviceFeatures2;
+        // Platform-specific lead: this GPU's 4-type memory table (one type is LAZILY_ALLOCATED).
+        if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties")) return (PFN_vkVoidFunctionLocal)hook_GetPhysicalDeviceMemoryProperties;
+        if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties2") ||
+            !strcmp(name, "vkGetPhysicalDeviceMemoryProperties2KHR")) return (PFN_vkVoidFunctionLocal)hook_GetPhysicalDeviceMemoryProperties2;
+        // F22 (.20): the queue family's timestamp capability (timestampValidBits). Instance-level,
+        // registered by the MAPPED name so the KHR spelling (folded in map_name) reaches this wrapper.
+        if (!strcmp(map_name(name), "vkGetPhysicalDeviceQueueFamilyProperties")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceQueueFamilyProperties;
+        if (!strcmp(map_name(name), "vkGetPhysicalDeviceQueueFamilyProperties2")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceQueueFamilyProperties2;
+        // F9 (.12): WSI surface queries (instance-level; no KHR->core alias exists -- the KHR
+        // suffix is part of the real name). These name the surface capabilities MC built the
+        // swapchain against, most importantly supportedUsageFlags.
+        if (!strcmp(name, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceSurfaceCapabilitiesKHR;
+        if (!strcmp(name, "vkGetPhysicalDeviceSurfaceFormatsKHR")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceSurfaceFormatsKHR;
+        if (!strcmp(name, "vkGetPhysicalDeviceSurfacePresentModesKHR")) return (PFN_vkVoidFunctionLocal)log_GetPhysicalDeviceSurfacePresentModesKHR;
+
+    }
+    if (inst != NULL) {
+        PFN_vkVoidFunctionLocal wrapper = meow_device_wrapper(name);
+        if (wrapper != NULL) {
+            const char* mapped = map_name(name);
+            // Do not turn unavailable device extensions into apparently available GIPA commands.
+            // Sync2 and push commands are explicit exceptions: the shim translates/emulates them.
+            int emulated = !strcmp(mapped, "vkQueueSubmit2") || !strcmp(mapped, "vkCmdPipelineBarrier2") ||
+                           (meow_f72_on() && (!strcmp(mapped, "vkCmdPushDescriptorSet") ||
+                                            !strcmp(mapped, "vkCmdPushDescriptorSetWithTemplate")));
+            if (emulated || real_proc(mapped) != NULL) return wrapper;
+        }
+    }
+    if (!strcmp(name, "vkCreateDevice")) return (PFN_vkVoidFunctionLocal)hook_CreateDevice;
+    if (!strcmp(name, "vkCreateInstance")) return (PFN_vkVoidFunctionLocal)vkCreateInstance;
+    // Diagnostic gap (cost two rounds): instance-level lookups were only logged when they FAILED, so a
+    // name that never reached us -- e.g. LWJGL refusing to resolve a KHR spelling because the extension
+    // is not enabled -- was invisible. MEOW_VK_VERBOSE=1 now logs every instance-level lookup too.
+    if (g_hooks && name != NULL && meow_vk_verbose()) {
+        MEOWLOGI("meowvulkan: gipa lookup: %{public}s (inst=%{public}p)", name, g_inst_seen);
+    }
+    // F17 (.16): last fallback -- after every wrapper decision above, before the real lookup. Any
+    // vkCmd* name still here is unwrapped (the reader can tell this was the instance path).
+    note_unwrapped("instance ", name);
+    // Never forward with a NULL instance when we already know the real one: only GLOBAL commands are
+    // resolvable that way, and callers (LWJGL's VMA bindings among them) do look up device-level
+    // commands here. real_proc() retries through the instance we were given.
+    PFN_vkVoidFunctionLocal out = real_proc(map_name(name));
+    if (out == NULL) {
+        MEOWLOGW("meowvulkan: instance lookup miss: %{public}s (instance=%{public}p)", name, g_inst_seen);
+    }
+    return out;
+}
+
+PFN_vkVoidFunctionLocal vkGetDeviceProcAddr(VkDevice dev, const char* name) {
+    if (name != NULL && (!strcmp(name, "vkCreateSemaphoreKHR") || !strcmp(name, "vkDestroySemaphoreKHR"))) return NULL;
+    init_once();
+    wd_maybe_start();
+    wd_note(name);
+    if (dev != NULL) g_dev_seen = dev;
+    // F16 (.15): the wrapper table below is keyed on the MAPPED name, not the raw spelling. MC
+    // resolves the KHR spellings (vkCmdBeginRenderingKHR / vkCmdEndRenderingKHR /
+    // vkCmdPushDescriptorSetKHR); map_name() folds those onto the core names the ICD exposes.
+    // Matching on the raw name made the exact-strcmp chain miss them, so the lookup fell through to
+    // the real ICD and OUR wrapper was silently bypassed. map_name() is NULL-safe and is the identity
+    // for every name it does not alias, so `mapped == name` on the non-aliased paths.
+    const char* mapped = map_name(name);
+    PFN_vkVoidFunctionLocal wrapper = meow_device_wrapper(name);
+    if (wrapper != NULL) return wrapper;
     // Diagnostic: log every device-level lookup only when MEOW_VK_VERBOSE=1. It is high volume
     // (hundreds of lines) and perturbs timing, which is exactly what we must NOT do while testing
     // whether an MC-side race is being exposed by our own logging.
