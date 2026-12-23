@@ -6,6 +6,8 @@
 #define MEOW_GL_QUADS_H
 
 #include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,14 +22,108 @@ typedef void (*QuadsDrawArrays)(unsigned, int, int);
 typedef void (*QuadsDrawRange)(unsigned, unsigned, unsigned, int, unsigned, const void *, int);
 typedef void (*QuadsGetInteger)(unsigned, int *);
 typedef const unsigned char *(*QuadsGetString)(unsigned);
+typedef void (*QuadsGenBuffers)(int, unsigned *);
+typedef void (*QuadsBindBuffer)(unsigned, unsigned);
+typedef void (*QuadsBufferData)(unsigned, ptrdiff_t, const void *, unsigned);
+typedef void (*QuadsGetBufferParam)(unsigned, unsigned, int *);
+typedef unsigned char (*QuadsIsBuffer)(unsigned);
+typedef void (*QuadsVoidFn)(void);
+typedef void (*QuadsUIntFn)(unsigned);
+typedef void (*QuadsUInt2Fn)(unsigned, unsigned);
+typedef void (*QuadsDeleteFn)(int, const unsigned *);
+typedef void (*QuadsCallListsFn)(int, unsigned, const void *);
+typedef int (*QuadsRenderModeFn)(unsigned);
+
 static QuadsDrawArrays quads_original;
 static QuadsDrawRange quads_range;
 static QuadsGetInteger quads_get;
 static QuadsGetString quads_string;
+static QuadsGenBuffers quads_gen_buffers;
+static QuadsBindBuffer quads_bind_buffer;
+static QuadsBufferData quads_buffer_data;
+static QuadsGetBufferParam quads_get_buffer_param;
+static QuadsIsBuffer quads_is_buffer;
 
-enum { QUADS_MAX_VERTICES = 262144 };
-/* 两表共 3 MiB，未启用时不触页。构造期生成一次，之后进程期只读，允许驱动延后读取。 */
+/* 仅拦截会改变 quads_select 所查 11 项状态的 GL 入口，置脏后透传真实函数。 */
+static QuadsBindBuffer quads_real_bind_buffer_arb;
+static QuadsUIntFn quads_real_bind_vao;
+static QuadsUInt2Fn quads_real_vao_ebo;
+static QuadsDeleteFn quads_real_delete_buffers;
+static QuadsDeleteFn quads_real_delete_buffers_arb;
+static QuadsDeleteFn quads_real_delete_vaos;
+static QuadsUIntFn quads_real_use_program;
+static QuadsUIntFn quads_real_use_program_arb;
+static QuadsUIntFn quads_real_delete_program;
+static QuadsUIntFn quads_real_delete_object_arb;
+static QuadsUIntFn quads_real_bind_pipeline;
+static QuadsDeleteFn quads_real_delete_pipelines;
+static QuadsUInt2Fn quads_real_polygon_mode;
+static QuadsUIntFn quads_real_enable;
+static QuadsUIntFn quads_real_disable;
+static QuadsUIntFn quads_real_provoking;
+static QuadsUIntFn quads_real_provoking_ext;
+static QuadsUInt2Fn quads_real_new_list;
+static QuadsVoidFn quads_real_end_list;
+static QuadsUIntFn quads_real_call_list;
+static QuadsCallListsFn quads_real_call_lists;
+static QuadsRenderModeFn quads_real_render_mode;
+static QuadsUIntFn quads_real_begin_tf;
+static QuadsVoidFn quads_real_end_tf;
+static QuadsVoidFn quads_real_pause_tf;
+static QuadsVoidFn quads_real_resume_tf;
+static QuadsUInt2Fn quads_real_bind_tf;
+static QuadsVoidFn quads_real_pop_attrib;
+static QuadsVoidFn quads_real_pop_client_attrib;
+
+enum {
+    QUADS_MAX_VERTICES = 262144,
+    /* 65532 顶点的最大索引为 65531（< 0xFFFF），避开任何固定重启值边界，且覆盖几乎全部区块绘制。 */
+    QUADS_SHORT_MAX_VERTICES = 65532
+};
+/* 静态索引源表，未启用时不触页。构造期生成一次，之后进程期只读，用于回退与首次上传静态 EBO。 */
 static unsigned quads_indices[2][QUADS_MAX_VERTICES / 4 * 6];
+static uint16_t quads_indices_u16[2][QUADS_SHORT_MAX_VERTICES / 4 * 6];
+
+/* 每线程缓存当前 EGLContext 的不可变能力、脏状态缓存与静态 GPU EBO。 */
+typedef struct {
+    void *ctx;
+    unsigned char ctx_ok;
+    unsigned char ctx_has_fixed_restart;
+    unsigned char ctx_quads_follow_pv;
+    unsigned char dirty;
+    unsigned char safe;
+    unsigned char pv_first;
+    unsigned ebo16[2];
+    unsigned ebo32[2];
+    unsigned char ebo16_failed[2];
+    unsigned char ebo32_failed[2];
+} QuadsThreadCache;
+
+static _Thread_local QuadsThreadCache quads_tls;
+
+static void quads_mark_dirty(void) {
+    quads_tls.dirty = 1;
+}
+
+static void quads_drop_deleted_ebos(int n, const unsigned *ids) {
+    if (n <= 0 || !ids) return;
+    for (int i = 0; i < n; ++i) {
+        unsigned id = ids[i];
+        if (!id) continue;
+        for (int pv = 0; pv < 2; ++pv) {
+            if (quads_tls.ebo16[pv] == id) quads_tls.ebo16[pv] = 0;
+            if (quads_tls.ebo32[pv] == id) quads_tls.ebo32[pv] = 0;
+        }
+    }
+}
+
+static void *quads_current_context(void) {
+#ifdef MEOW_QUADS_CURRENT_CTX
+    return MEOW_QUADS_CURRENT_CTX();
+#else
+    return NULL;
+#endif
+}
 
 /* 仅用于单值查询；未写回时不得把未知状态当作 0。 */
 static int quads_integer(unsigned name) {
@@ -36,53 +132,285 @@ static int quads_integer(unsigned name) {
     return value;
 }
 
-static const unsigned *quads_select(int first, int count) {
-    if (first < 0 || count <= 0 || count > QUADS_MAX_VERTICES || (count & 3) ||
-        first > INT_MAX - (count - 1)) {
-        return NULL;
-    }
-    /* 同一线程也可切换或重建上下文。先验证真实桌面版本，再查 4.2+ 兼容状态。 */
+static int quads_probe_context(unsigned char *has_fixed_restart, unsigned char *quads_follow_pv) {
     const unsigned char *v = quads_string(0x1F02); /* GL_VERSION */
     if (!v || v[0] != '4' || v[1] != '.' || v[2] < '2' || v[2] > '6' ||
         (v[3] && v[3] != ' ' && v[3] != '.') || quads_integer(0x9126) != 2) { /* CONTEXT_PROFILE_MASK */
-        return NULL;
+        return 0;
     }
+    *has_fixed_restart = (unsigned char)(v[2] >= '3');
+    *quads_follow_pv = (unsigned char)(quads_integer(0x8E4C) == 1); /* QUADS_FOLLOW_PROVOKING_VERTEX_CONVENTION */
+    return 1;
+}
+
+static int quads_probe_mutable(unsigned char has_fixed_restart, unsigned char quads_follow_pv,
+                               int *out_pv_first) {
     if (quads_integer(0x0B33) != 0 ||      /* LIST_INDEX */
         quads_integer(0x0C40) != 0x1C00 || /* RENDER_MODE != RENDER */
         quads_integer(0x8E24) != 0 ||      /* TRANSFORM_FEEDBACK_ACTIVE */
         quads_integer(0x8B8D) != 0 ||      /* CURRENT_PROGRAM */
         quads_integer(0x825A) != 0) {      /* PROGRAM_PIPELINE_BINDING */
-        return NULL;
+        return 0;
     }
     int polygon[2] = {-1, -1};
     quads_get(0x0B40, polygon); /* POLYGON_MODE 同时写入正反面 */
     if (polygon[0] != 0x1B02 || polygon[1] != 0x1B02 || quads_integer(0x0B41) != 0) {
-        return NULL; /* 只处理 FILL，排除 POLYGON_SMOOTH 引入的对角线 */
+        return 0; /* 只处理 FILL，排除 POLYGON_SMOOTH 引入的对角线 */
     }
-    /* 4.2 不查询 4.3 才进入核心的 FIXED_INDEX。即使扩展开启，uint 索引也
-     * 不可能达到固定重启值 0xffffffff，且重启比较在加 baseVertex 之前。 */
-    if (quads_integer(0x8F9D) != 0 || (v[2] >= '3' && quads_integer(0x8D69) != 0)) {
-        return NULL;
+    /* 4.2 不查询 4.3 才进入核心的 FIXED_INDEX。 */
+    if (quads_integer(0x8F9D) != 0 || (has_fixed_restart && quads_integer(0x8D69) != 0)) {
+        return 0;
     }
     int pv = quads_integer(0x8E4F); /* PROVOKING_VERTEX */
     if ((pv != 0x8E4E && pv != 0x8E4D) ||
-        (pv == 0x8E4D && quads_integer(0x8E4C) != 1)) { /* QUADS_FOLLOW_PROVOKING_VERTEX_CONVENTION */
-        return NULL;
+        (pv == 0x8E4D && !quads_follow_pv)) {
+        return 0;
     }
-    /* 这是提交前最后一条 GL 查询。EBO 属于当前 VAO，绑定非零时 indices 是字节
-     * 偏移，绝不能传客户端地址；不解绑、不缓存推测状态。 */
-    if (quads_integer(0x8895) != 0) return NULL; /* ELEMENT_ARRAY_BUFFER_BINDING */
-    return quads_indices[pv == 0x8E4D];
+    /* 这是提交前最后一条 GL 查询。EBO 属于当前 VAO，绑定非零时不得篡改或传客户端地址。 */
+    if (quads_integer(0x8895) != 0) return 0; /* ELEMENT_ARRAY_BUFFER_BINDING */
+    *out_pv_first = (pv == 0x8E4D);
+    return 1;
+}
+
+/* 返回 -1 表示回退原 glDrawArrays；返回 0/1 表示激发顶点模式（0=LAST, 1=FIRST）。 */
+static int quads_select_mode(int first, int count, void **out_ctx) {
+    if (first < 0 || count <= 0 || count > QUADS_MAX_VERTICES || (count & 3) ||
+        first > INT_MAX - (count - 1)) {
+        return -1;
+    }
+    void *ctx = quads_current_context();
+    if (out_ctx) *out_ctx = ctx;
+    if (!ctx) {
+        /* 无法识别当前上下文（如宿主桩测试或未加载 EGL）时不启用跨调用缓存，逐次真实查询。 */
+        const unsigned char *v = quads_string(0x1F02); /* GL_VERSION */
+        if (!v || v[0] != '4' || v[1] != '.' || v[2] < '2' || v[2] > '6' ||
+            (v[3] && v[3] != ' ' && v[3] != '.') || quads_integer(0x9126) != 2) {
+            return -1;
+        }
+        if (quads_integer(0x0B33) != 0 ||
+            quads_integer(0x0C40) != 0x1C00 ||
+            quads_integer(0x8E24) != 0 ||
+            quads_integer(0x8B8D) != 0 ||
+            quads_integer(0x825A) != 0) {
+            return -1;
+        }
+        int polygon[2] = {-1, -1};
+        quads_get(0x0B40, polygon);
+        if (polygon[0] != 0x1B02 || polygon[1] != 0x1B02 || quads_integer(0x0B41) != 0) {
+            return -1;
+        }
+        if (quads_integer(0x8F9D) != 0 || (v[2] >= '3' && quads_integer(0x8D69) != 0)) {
+            return -1;
+        }
+        int pv = quads_integer(0x8E4F);
+        if ((pv != 0x8E4E && pv != 0x8E4D) ||
+            (pv == 0x8E4D && quads_integer(0x8E4C) != 1)) {
+            return -1;
+        }
+        if (quads_integer(0x8895) != 0) return -1;
+        return pv == 0x8E4D;
+    }
+
+    QuadsThreadCache *c = &quads_tls;
+    if (c->ctx != ctx) {
+        memset(c, 0, sizeof(*c));
+        c->ctx = ctx;
+        c->ctx_ok = (unsigned char)quads_probe_context(&c->ctx_has_fixed_restart, &c->ctx_quads_follow_pv);
+        c->dirty = 1;
+    }
+    if (!c->ctx_ok) return -1;
+    if (c->dirty) {
+        int pv_first = 0;
+        c->safe = (unsigned char)quads_probe_mutable(c->ctx_has_fixed_restart, c->ctx_quads_follow_pv, &pv_first);
+        c->pv_first = (unsigned char)pv_first;
+        c->dirty = 0;
+    }
+    return c->safe ? (int)c->pv_first : -1;
+}
+
+static unsigned quads_ensure_ebo(QuadsThreadCache *c, int pv_first, int use_short) {
+    if (!quads_gen_buffers || !quads_bind_buffer || !quads_buffer_data ||
+        !quads_get_buffer_param || !quads_is_buffer) {
+        return 0;
+    }
+    unsigned *slot = use_short ? &c->ebo16[pv_first] : &c->ebo32[pv_first];
+    unsigned char *failed = use_short ? &c->ebo16_failed[pv_first] : &c->ebo32_failed[pv_first];
+    if (*slot) return *slot;
+    if (*failed) return 0;
+
+    unsigned id = 0;
+    quads_gen_buffers(1, &id);
+    if (!id) {
+        *failed = 1;
+        return 0;
+    }
+    const void *src = use_short ? (const void *)quads_indices_u16[pv_first]
+                                : (const void *)quads_indices[pv_first];
+    ptrdiff_t bytes = use_short ? (ptrdiff_t)sizeof(quads_indices_u16[0])
+                                : (ptrdiff_t)sizeof(quads_indices[0]);
+    /* 调用点已确保当前 VAO 的 ELEMENT_ARRAY_BUFFER 绑定为 0，上传后立即解绑还原为 0。 */
+    quads_bind_buffer(0x8893, id);
+    quads_buffer_data(0x8893, bytes, src, 0x88E4); /* GL_STATIC_DRAW */
+    int actual = 0;
+    quads_get_buffer_param(0x8893, 0x8764, &actual); /* GL_BUFFER_SIZE */
+    quads_bind_buffer(0x8893, 0);
+    if (!quads_is_buffer(id) || (ptrdiff_t)actual != bytes) {
+        *failed = 1;
+        return 0;
+    }
+    *slot = id;
+    return id;
 }
 
 static void quads_draw(unsigned mode, int first, int count) {
-    const unsigned *indices = mode == 7 ? quads_select(first, count) : NULL;
-    if (!indices) {
+    void *ctx = NULL;
+    int pv_first = mode == 7 ? quads_select_mode(first, count, &ctx) : -1;
+    if (pv_first < 0) {
         quads_original(mode, first, count);
         return;
     }
-    /* GL_TRIANGLES + GL_UNSIGNED_INT，first 只作为 baseVertex，不参与索引表寻址。 */
-    quads_range(4, 0, (unsigned)count - 1, count / 4 * 6, 0x1405, indices, first);
+    int use_short = count <= QUADS_SHORT_MAX_VERTICES;
+    unsigned index_type = use_short ? 0x1403u : 0x1405u; /* GL_UNSIGNED_SHORT / GL_UNSIGNED_INT */
+    int index_count = count / 4 * 6;
+    if (ctx) {
+        unsigned ebo = quads_ensure_ebo(&quads_tls, pv_first, use_short);
+        if (ebo) {
+            /* 静态 GPU EBO：避免每绘制向 Mesa/Zink 拷贝客户端索引并频繁分配/回收临时上传缓冲。 */
+            quads_bind_buffer(0x8893, ebo);
+            quads_range(4, 0, (unsigned)count - 1, index_count, index_type, (const void *)0, first);
+            quads_bind_buffer(0x8893, 0);
+            return;
+        }
+    }
+    const void *indices = use_short ? (const void *)quads_indices_u16[pv_first]
+                                    : (const void *)quads_indices[pv_first];
+    /* 回退到进程期只读客户端索引表；first 只作为 baseVertex，不参与索引表寻址。 */
+    quads_range(4, 0, (unsigned)count - 1, index_count, index_type, indices, first);
+}
+
+/* ---------------- 状态变更钩子（仅置脏并透传） ---------------- */
+
+static void quads_hook_bind_buffer(unsigned target, unsigned buffer) {
+    if (target == 0x8893) quads_mark_dirty();
+    quads_bind_buffer(target, buffer);
+}
+static void quads_hook_bind_buffer_arb(unsigned target, unsigned buffer) {
+    if (target == 0x8893) quads_mark_dirty();
+    quads_real_bind_buffer_arb(target, buffer);
+}
+static void quads_hook_bind_vao(unsigned array) {
+    quads_mark_dirty();
+    quads_real_bind_vao(array);
+}
+static void quads_hook_vao_ebo(unsigned vaobj, unsigned buffer) {
+    quads_mark_dirty();
+    quads_real_vao_ebo(vaobj, buffer);
+}
+static void quads_hook_delete_buffers(int n, const unsigned *buffers) {
+    quads_mark_dirty();
+    quads_drop_deleted_ebos(n, buffers);
+    quads_real_delete_buffers(n, buffers);
+}
+static void quads_hook_delete_buffers_arb(int n, const unsigned *buffers) {
+    quads_mark_dirty();
+    quads_drop_deleted_ebos(n, buffers);
+    quads_real_delete_buffers_arb(n, buffers);
+}
+static void quads_hook_delete_vaos(int n, const unsigned *arrays) {
+    quads_mark_dirty();
+    quads_real_delete_vaos(n, arrays);
+}
+static void quads_hook_use_program(unsigned program) {
+    quads_mark_dirty();
+    quads_real_use_program(program);
+}
+static void quads_hook_use_program_arb(unsigned program) {
+    quads_mark_dirty();
+    quads_real_use_program_arb(program);
+}
+static void quads_hook_delete_program(unsigned program) {
+    quads_mark_dirty();
+    quads_real_delete_program(program);
+}
+static void quads_hook_delete_object_arb(unsigned obj) {
+    quads_mark_dirty();
+    quads_real_delete_object_arb(obj);
+}
+static void quads_hook_bind_pipeline(unsigned pipeline) {
+    quads_mark_dirty();
+    quads_real_bind_pipeline(pipeline);
+}
+static void quads_hook_delete_pipelines(int n, const unsigned *pipelines) {
+    quads_mark_dirty();
+    quads_real_delete_pipelines(n, pipelines);
+}
+static void quads_hook_polygon_mode(unsigned face, unsigned mode) {
+    quads_mark_dirty();
+    quads_real_polygon_mode(face, mode);
+}
+static void quads_hook_enable(unsigned cap) {
+    if (cap == 0x0B41 || cap == 0x8F9D || cap == 0x8D69) quads_mark_dirty();
+    quads_real_enable(cap);
+}
+static void quads_hook_disable(unsigned cap) {
+    if (cap == 0x0B41 || cap == 0x8F9D || cap == 0x8D69) quads_mark_dirty();
+    quads_real_disable(cap);
+}
+static void quads_hook_provoking(unsigned mode) {
+    quads_mark_dirty();
+    quads_real_provoking(mode);
+}
+static void quads_hook_provoking_ext(unsigned mode) {
+    quads_mark_dirty();
+    quads_real_provoking_ext(mode);
+}
+static void quads_hook_new_list(unsigned list, unsigned mode) {
+    quads_mark_dirty();
+    quads_real_new_list(list, mode);
+}
+static void quads_hook_end_list(void) {
+    quads_mark_dirty();
+    quads_real_end_list();
+}
+static void quads_hook_call_list(unsigned list) {
+    quads_mark_dirty();
+    quads_real_call_list(list);
+}
+static void quads_hook_call_lists(int n, unsigned type, const void *lists) {
+    quads_mark_dirty();
+    quads_real_call_lists(n, type, lists);
+}
+static int quads_hook_render_mode(unsigned mode) {
+    quads_mark_dirty();
+    return quads_real_render_mode(mode);
+}
+static void quads_hook_begin_tf(unsigned mode) {
+    quads_mark_dirty();
+    quads_real_begin_tf(mode);
+}
+static void quads_hook_end_tf(void) {
+    quads_mark_dirty();
+    quads_real_end_tf();
+}
+static void quads_hook_pause_tf(void) {
+    quads_mark_dirty();
+    quads_real_pause_tf();
+}
+static void quads_hook_resume_tf(void) {
+    quads_mark_dirty();
+    quads_real_resume_tf();
+}
+static void quads_hook_bind_tf(unsigned target, unsigned id) {
+    quads_mark_dirty();
+    quads_real_bind_tf(target, id);
+}
+static void quads_hook_pop_attrib(void) {
+    quads_mark_dirty();
+    quads_real_pop_attrib();
+}
+static void quads_hook_pop_client_attrib(void) {
+    quads_mark_dirty();
+    quads_real_pop_client_attrib();
 }
 
 /* 仅在守卫构造期调用一次。未启用或依赖不完整时保留原函数指针。 */
@@ -100,13 +428,24 @@ static void quads_init(void) {
     quads_string = (QuadsGetString)meow_gl_real_proc("glGetString");
     if (!draw || draw == quads_draw || !quads_range || !quads_get || !quads_string) return;
 
+    /* 静态 GPU EBO 所需入口（可选；缺失时自动回退到客户端静态索引表）。 */
+    quads_gen_buffers = (QuadsGenBuffers)meow_gl_real_proc("glGenBuffers");
+    quads_bind_buffer = (QuadsBindBuffer)meow_gl_real_proc("glBindBuffer");
+    quads_buffer_data = (QuadsBufferData)meow_gl_real_proc("glBufferData");
+    quads_get_buffer_param = (QuadsGetBufferParam)meow_gl_real_proc("glGetBufferParameteriv");
+    quads_is_buffer = (QuadsIsBuffer)meow_gl_real_proc("glIsBuffer");
+
     /* Mesa 25.0.1 zink_compiler.c 的 mapping_last / mapping_first：既保留激发
      * 顶点，又保留非共面四边形及纹理插值所用的对角线。 */
     static const unsigned char corners[2][6] = {{0, 1, 3, 1, 2, 3}, {0, 1, 2, 0, 2, 3}};
     for (unsigned pv = 0; pv < 2; ++pv) {
         for (unsigned q = 0; q < QUADS_MAX_VERTICES / 4; ++q) {
             for (unsigned j = 0; j < 6; ++j) {
-                quads_indices[pv][q * 6 + j] = q * 4 + corners[pv][j];
+                unsigned idx = q * 4 + corners[pv][j];
+                quads_indices[pv][q * 6 + j] = idx;
+                if (q < QUADS_SHORT_MAX_VERTICES / 4) {
+                    quads_indices_u16[pv][q * 6 + j] = (uint16_t)idx;
+                }
             }
         }
     }
@@ -115,9 +454,43 @@ static void quads_init(void) {
 }
 
 static GlProc quads_wrap(const char *name, GlProc real) {
-    if (quads_original && real == (GlProc)quads_original && !strcmp(name, "glDrawArrays")) {
+    if (!quads_original || !name || !real) return real;
+    if (real == (GlProc)quads_original && !strcmp(name, "glDrawArrays")) {
         return (GlProc)quads_draw;
     }
+    if (!strcmp(name, "glBindBuffer")) {
+        if (!quads_bind_buffer) quads_bind_buffer = (QuadsBindBuffer)real;
+        return (GlProc)quads_hook_bind_buffer;
+    }
+    if (!strcmp(name, "glBindBufferARB")) { quads_real_bind_buffer_arb = (QuadsBindBuffer)real; return (GlProc)quads_hook_bind_buffer_arb; }
+    if (!strcmp(name, "glBindVertexArray")) { quads_real_bind_vao = (QuadsUIntFn)real; return (GlProc)quads_hook_bind_vao; }
+    if (!strcmp(name, "glVertexArrayElementBuffer")) { quads_real_vao_ebo = (QuadsUInt2Fn)real; return (GlProc)quads_hook_vao_ebo; }
+    if (!strcmp(name, "glDeleteBuffers")) { quads_real_delete_buffers = (QuadsDeleteFn)real; return (GlProc)quads_hook_delete_buffers; }
+    if (!strcmp(name, "glDeleteBuffersARB")) { quads_real_delete_buffers_arb = (QuadsDeleteFn)real; return (GlProc)quads_hook_delete_buffers_arb; }
+    if (!strcmp(name, "glDeleteVertexArrays")) { quads_real_delete_vaos = (QuadsDeleteFn)real; return (GlProc)quads_hook_delete_vaos; }
+    if (!strcmp(name, "glUseProgram")) { quads_real_use_program = (QuadsUIntFn)real; return (GlProc)quads_hook_use_program; }
+    if (!strcmp(name, "glUseProgramObjectARB")) { quads_real_use_program_arb = (QuadsUIntFn)real; return (GlProc)quads_hook_use_program_arb; }
+    if (!strcmp(name, "glDeleteProgram")) { quads_real_delete_program = (QuadsUIntFn)real; return (GlProc)quads_hook_delete_program; }
+    if (!strcmp(name, "glDeleteObjectARB")) { quads_real_delete_object_arb = (QuadsUIntFn)real; return (GlProc)quads_hook_delete_object_arb; }
+    if (!strcmp(name, "glBindProgramPipeline")) { quads_real_bind_pipeline = (QuadsUIntFn)real; return (GlProc)quads_hook_bind_pipeline; }
+    if (!strcmp(name, "glDeleteProgramPipelines")) { quads_real_delete_pipelines = (QuadsDeleteFn)real; return (GlProc)quads_hook_delete_pipelines; }
+    if (!strcmp(name, "glPolygonMode")) { quads_real_polygon_mode = (QuadsUInt2Fn)real; return (GlProc)quads_hook_polygon_mode; }
+    if (!strcmp(name, "glEnable")) { quads_real_enable = (QuadsUIntFn)real; return (GlProc)quads_hook_enable; }
+    if (!strcmp(name, "glDisable")) { quads_real_disable = (QuadsUIntFn)real; return (GlProc)quads_hook_disable; }
+    if (!strcmp(name, "glProvokingVertex")) { quads_real_provoking = (QuadsUIntFn)real; return (GlProc)quads_hook_provoking; }
+    if (!strcmp(name, "glProvokingVertexEXT")) { quads_real_provoking_ext = (QuadsUIntFn)real; return (GlProc)quads_hook_provoking_ext; }
+    if (!strcmp(name, "glNewList")) { quads_real_new_list = (QuadsUInt2Fn)real; return (GlProc)quads_hook_new_list; }
+    if (!strcmp(name, "glEndList")) { quads_real_end_list = (QuadsVoidFn)real; return (GlProc)quads_hook_end_list; }
+    if (!strcmp(name, "glCallList")) { quads_real_call_list = (QuadsUIntFn)real; return (GlProc)quads_hook_call_list; }
+    if (!strcmp(name, "glCallLists")) { quads_real_call_lists = (QuadsCallListsFn)real; return (GlProc)quads_hook_call_lists; }
+    if (!strcmp(name, "glRenderMode")) { quads_real_render_mode = (QuadsRenderModeFn)real; return (GlProc)quads_hook_render_mode; }
+    if (!strcmp(name, "glBeginTransformFeedback")) { quads_real_begin_tf = (QuadsUIntFn)real; return (GlProc)quads_hook_begin_tf; }
+    if (!strcmp(name, "glEndTransformFeedback")) { quads_real_end_tf = (QuadsVoidFn)real; return (GlProc)quads_hook_end_tf; }
+    if (!strcmp(name, "glPauseTransformFeedback")) { quads_real_pause_tf = (QuadsVoidFn)real; return (GlProc)quads_hook_pause_tf; }
+    if (!strcmp(name, "glResumeTransformFeedback")) { quads_real_resume_tf = (QuadsVoidFn)real; return (GlProc)quads_hook_resume_tf; }
+    if (!strcmp(name, "glBindTransformFeedback")) { quads_real_bind_tf = (QuadsUInt2Fn)real; return (GlProc)quads_hook_bind_tf; }
+    if (!strcmp(name, "glPopAttrib")) { quads_real_pop_attrib = (QuadsVoidFn)real; return (GlProc)quads_hook_pop_attrib; }
+    if (!strcmp(name, "glPopClientAttrib")) { quads_real_pop_client_attrib = (QuadsVoidFn)real; return (GlProc)quads_hook_pop_client_attrib; }
     return real;
 }
 #endif /* MEOW_GL_QUADS_H */
