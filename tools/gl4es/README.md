@@ -61,8 +61,8 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 - 构建期断言（`build_gl4es_meow.sh`）：导出含固定管线入口（`glMatrixMode/glEnableClientState/glFogfv/glBegin/glGetString/glViewport`）**与运行期 dlsym 目标**（`glXGetProcAddress/initialize_gl4es/set_getmainfbsize/set_getprocaddress`）；`DT_NEEDED` 仅 `libc.so` 等白名单。
 - ⚠️ **不带 `--delta` 的上游配方不可逐字节复现**：`ref/gl4es/src/gl/build_info.c` 把 `__DATE__`/`__TIME__` 编进二进制，且本机 clang **不认** `SOURCE_DATE_EPOCH`（实测无效；`-D__DATE__="…"` 因 `CMAKE_C_FLAGS` 按空格切分亦不可行）⇒ 每次构建只差日期/时间串。另：**裸配方按上游 CMake 行为把产物写进 `<src>/lib/`**（即 `ref/gl4es/lib/libGL.so.1`，该目录 gitignore）⇒ **"从不改 `ref/`" 只对带 `--delta` 的配方成立**。
-- **带 `--delta` 的配方逐字节可复现（⚠️ 前提：同命令、同 `--src`/`--out`/`--build` 路径 —— 跨路径不可，见文末实测边界）**：`deltas/glcore` 覆盖 `build_info.c`（去掉时间戳）并加入 **GL3 核心后端**；另加 `-DCMAKE_SKIP_RPATH=ON`（否则产物会带一条指向**临时副本目录**的 `RUNPATH` —— 开发路径泄漏）。**历史基准（雾改动前）= r16**（当前随包件见文末 maxlevel-r2 节）：digest `f96d54a573772bdd1330c1ccdfe51b324188bcd54f89034758fbf05303769d04`，**1,255,704 B**（r13/r14/r15 中间基准 `24cd5f33…`/`3e152749…`/`0c2075e7…`，同为 1,255,704 B；r11/r12 = `aac4a628…`/`7babd51c…`；上一稳定基准 r10 = `2c2b6f09…`，1,251,608 B；再早 r9 = `2fbf08bc…`，1,251,608 B；r6/r7/r8 = `6c9065bb…`/`7f0fa55a…`/`637c033d…`，均 1,247,512 B）——**digest 随 delta 变化而变，换装时同步更新**（随包件 `libs/meowlwjgls/libs/natives.manifest` 同步）。⚠️ 本配方**逐字节可复现但与"注释放多少行"有关**（RelWithDebInfo ⇒ 行号/调试信息进产物）⇒ 改注释也会换 digest，须一并重装。
-- **构建 tag 记录（★2026-09-29 更正：实际有**三个** tag）**：tag 由**三处头文件各定义一处**（构建脚本都不写 tag）—— ① `deltas/glcore/src/gl/meowcore/meowcore.h` 的 **`MC_BUILD_TAG`**（gl4es init 日志打印）= `2026-09-27-r16 (multidraw: core base-vertex loop; ext diag)`（**雾改动前基准**）；② `deltas/glcore/src/gl/fog.c` 的 **`MEOW_GL4ES_BUILD_TAG`**（首次 `glFogfv` 的 `[meow-gl4es] build=…` **自证行用的是它**）= **`2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2`**（**当前随包件自证值**，即 PR #10 `GL_TEXTURE_MAX_LEVEL` 修复的 **r2**：能力/目标门控的通用 mipmap 完整性修复 + Linux 重建件；上一版 `2026-12-24-depth24-r2-sodium-ebo2-maxlevel`〔PR #10 首版，Windows 个人路径构建，已被 r2 取代〕、`2026-12-23-depth24-r2-sodium-ebo2`〔PR #9/#10 合并前随包件〕、`2026-12-23-depth24-r2-sodium-ebo`〔原评审件，记录 digest 有误，已被取代〕、`2026-12-23-depth24-r2-sodium`、`2026-12-23-depth24-r2`〔v50 r2〕、`2026-12-23-depth24`〔v50 初版 r1〕、`2026-10-21-fog-identity-state`〔v49「恒等雾归一化」〕、更早 `2026-10-21-fog-noop`〔PR #2 的生成器侧规避，已被取代〕、`2026-10-01-ctxlistid2`、`2026-10-01-ctxlistid`）；③ `deltas/glcore/src/gl/meowctx.c` 的 **`MEOW_CTX_BUILD_TAG`**（首次 `meow_gl4es_bind` 的 `[meow-ctx] build=… tls=1 registry=on` **自证行用的是它**）= **`2026-09-30-ctxiso-tls3`**（**当前装机件自证值**；上一版为 `2026-09-29-ctxiso-tls2`，被本次"M-2 可观测化 warn（共享语义不变）"改动取代，见下节「每 EGL 上下文隔离 glstate」）。历史 `MC_BUILD_TAG` 值：r15 = `multidraw: EXT first, probe+loop fallback`、r14 = `multidraw: prefer core base-vertex loop`、r13 = `2026-09-26-r13 (honor glBindFragDataLocation too)`、r11 = `multidraw emulation + noop diag`、r12 = `honor glBindAttribLocation + multidraw`；更早 r6 = `ES-legal tex images`、r7 = `depth32 + core caps`、r8 = `uniform block cross-stage`、r9 = `sampler bindings + shader diag`、r10 = `entry coverage + diag keys`。换 tag 时改对应头文件一处并同步本文。
+- **带 `--delta` 的配方逐字节可复现（⚠️ 前提：同命令、同 `--src`/`--out`/`--build` 路径 —— 跨路径不可，见文末实测边界）**：`deltas/glcore` 覆盖 `build_info.c`（去掉时间戳）并加入 **GL3 核心后端**；另加 `-DCMAKE_SKIP_RPATH=ON`（否则产物会带一条指向**临时副本目录**的 `RUNPATH` —— 开发路径泄漏）。**历史基准（雾改动前）= r16**（当前随包件见文末 glbool2 节）：digest `f96d54a573772bdd1330c1ccdfe51b324188bcd54f89034758fbf05303769d04`，**1,255,704 B**（r13/r14/r15 中间基准 `24cd5f33…`/`3e152749…`/`0c2075e7…`，同为 1,255,704 B；r11/r12 = `aac4a628…`/`7babd51c…`；上一稳定基准 r10 = `2c2b6f09…`，1,251,608 B；再早 r9 = `2fbf08bc…`，1,251,608 B；r6/r7/r8 = `6c9065bb…`/`7f0fa55a…`/`637c033d…`，均 1,247,512 B）——**digest 随 delta 变化而变，换装时同步更新**（随包件 `libs/meowlwjgls/libs/natives.manifest` 同步）。⚠️ 本配方**逐字节可复现但与"注释放多少行"有关**（RelWithDebInfo ⇒ 行号/调试信息进产物）⇒ 改注释也会换 digest，须一并重装。
+- **构建 tag 记录（★2026-09-29 更正：实际有**三个** tag）**：tag 由**三处头文件各定义一处**（构建脚本都不写 tag）—— ① `deltas/glcore/src/gl/meowcore/meowcore.h` 的 **`MC_BUILD_TAG`**（gl4es init 日志打印）= `2026-09-27-r16 (multidraw: core base-vertex loop; ext diag)`（**雾改动前基准**）；② `deltas/glcore/src/gl/fog.c` 的 **`MEOW_GL4ES_BUILD_TAG`**（首次 `glFogfv` 的 `[meow-gl4es] build=…` **自证行用的是它**）= **`2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2-glbool2`**（**当前随包件自证值**，即 PR #10 的 r2 之后追加 gl4es `glGetBooleanv` 桌面能力查询修复〔Sodium 1.16.5 雾缺失〕，含 `GLboolean` 归一化与规范路径重打；上一版 `2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2-glbool`〔独立审查前的首版修复，已被 glbool2 取代〕、`2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2`〔PR #10 收尾 r2，Linux 重建 + MAX_LEVEL 通用门控〕、`2026-12-24-depth24-r2-sodium-ebo2-maxlevel`〔PR #10 首版，Windows 个人路径构建，已被 r2 取代〕、`2026-12-23-depth24-r2-sodium-ebo2`〔PR #9/#10 合并前随包件〕、`2026-12-23-depth24-r2-sodium-ebo`〔原评审件，记录 digest 有误，已被取代〕、`2026-12-23-depth24-r2-sodium`、`2026-12-23-depth24-r2`〔v50 r2〕、`2026-12-23-depth24`〔v50 初版 r1〕、`2026-10-21-fog-identity-state`〔v49「恒等雾归一化」〕、更早 `2026-10-21-fog-noop`〔PR #2 的生成器侧规避，已被取代〕、`2026-10-01-ctxlistid2`、`2026-10-01-ctxlistid`）；③ `deltas/glcore/src/gl/meowctx.c` 的 **`MEOW_CTX_BUILD_TAG`**（首次 `meow_gl4es_bind` 的 `[meow-ctx] build=… tls=1 registry=on` **自证行用的是它**）= **`2026-09-30-ctxiso-tls3`**（**当前装机件自证值**；上一版为 `2026-09-29-ctxiso-tls2`，被本次"M-2 可观测化 warn（共享语义不变）"改动取代，见下节「每 EGL 上下文隔离 glstate」）。历史 `MC_BUILD_TAG` 值：r15 = `multidraw: EXT first, probe+loop fallback`、r14 = `multidraw: prefer core base-vertex loop`、r13 = `2026-09-26-r13 (honor glBindFragDataLocation too)`、r11 = `multidraw emulation + noop diag`、r12 = `honor glBindAttribLocation + multidraw`；更早 r6 = `ES-legal tex images`、r7 = `depth32 + core caps`、r8 = `uniform block cross-stage`、r9 = `sampler bindings + shader diag`、r10 = `entry coverage + diag keys`。换 tag 时改对应头文件一处并同步本文。
 - 校验方式：同 tag + 同 SDK + 同路径下 **2× 干净重建 + `cmp` 逐字节**（不要只比 sha256）。**2026-09-27 实测 r16：2× 干净重建**（每次先 `rm -rf stuffs/research/gl4es/build-ohos`）**逐字节一致**（digest `f96d54a5…`，1,255,704 B），随包件与 `natives.manifest` 同哈希。**2026-09-29/30 实测 ctxtiso 三版均 2×/3× 干净重建 `cmp` 逐字节一致**（tls `f5c2d61f…`；tls2 `ea15f779…`；tls3 `35a81e4c…`，均 1,292,568 B）。**2026-10-01 实测「显示列表 id 撞号」修复版 2× 干净重建 + `cmp` 逐字节一致**（`444bc805…`，1,292,568 B）；**其收尾加固版（`993672d9…`，tag `2026-10-01-ctxlistid2`）同为 2× 干净重建 + `cmp` 逐字节一致**。（历史：2026-09-26 r13 2×、2026-09-22 r10 3× 干净重建一致；**2026-12-23 实测 v50 r2 2× 干净重建 + `cmp` 逐字节一致**，见文末 v50 节。）
 
 ## Meowcraft delta：固定管线雾（2026-09-29，**已落地**）
@@ -91,7 +91,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 | **`MEOW_FOG_NOOP`** | **默认开**（显式 `=0` 关回上游行为）：`fpe_ReleventState()` 把"EXP/EXP2 + density==0"（恒等雾）归一化成 fog-off 变体，让缓存键自洽（`fpe_state_t` 不含 density ⇒ 判定不能放在生成器里）。见文末 v49 节 |
 
 **日志标记**（**每次运行都会打**，用来证明"设备上跑的到底是哪一版 gl4es"）：
-- **`[meow-gl4es] build=<tag> force_radial=<0|1>`** —— 首次 `glFogfv` 时**无条件**打一行（该节时 tag = `2026-10-21-fog-identity-state`；当前 = **`2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2`**，见文末 maxlevel-r2 节）。踩过三次"换了件但跑的还是旧件"的坑（判据只看 `strings` 里的标记是**不够**的，必须看这一行）。
+- **`[meow-gl4es] build=<tag> force_radial=<0|1>`** —— 首次 `glFogfv` 时**无条件**打一行（该节时 tag = `2026-10-21-fog-identity-state`；当前 = **`2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2-glbool2`**，见文末 glbool2 节）。踩过三次"换了件但跑的还是旧件"的坑（判据只看 `strings` 里的标记是**不够**的，必须看这一行）。
 - ~~`[fogfix] active: …`~~ —— 该标记随"雾 uniform 推送"整段删除而消失（见下）。
 - `[fpeattr]` 的属性名**必须**用 gl4es 自己钉的那套（`_gl4es_Vertex`/`_gl4es_Color`/`_gl4es_MultiTexCoordN`/`_gl4es_FogCoord`…，来自 `shaderconv.c` 的 `builtin_attrib[]`）；手写 `"vertex"`/`"texcoord0"` 之类在生成的 shader 里根本不存在 ⇒ `glGetAttribLocation` 恒 −1 ⇒ 该栏等于没测（已修：改为 `hasBuiltinAttrib()` 反查）。
 
@@ -263,7 +263,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
   - 评审收尾修复（2026-12-23）：① `glstate->vao->locked != 0`（`glLockArraysEXT`）回退旧路径，保留 `glDrawElementsCommon` 的 `ToBuffer` 语义；② u16/u32 边界改为 `first + count > 65536` 才走 u32（`GLushort` 最大索引 65535，`first+count==65536` 仍合法）；③ EBO 上传后用 `glGetBufferParameteriv(GL_BUFFER_SIZE)` 复核（loader 无查询入口时沿用旧信任路径），失败则解绑/删除并置 per-slot 失败标志、回退客户端表；④ u16/u32 静态索引表分配改为先 malloc 后替换，失败 `errorShim(GL_OUT_OF_MEMORY)` 并跳过该范围；⑤ 24 槽耗尽时打一次性日志 `[meow-gl4es] quad EBO slots full (...)`，继续走客户端索引旧路径。
 - `deltas/glcore/src/gl/fog.c`：`MEOW_GL4ES_BUILD_TAG` 更新为 `2026-12-23-depth24-r2-sodium-ebo2`。
 
-**产物 / 校验（当前随包件）**：
+**产物 / 校验（历史随包件）**：
 - tag = `2026-12-23-depth24-r2-sodium-ebo2`
 - sha256 = `247e01df2d94e88347aad649b86cc228236ac4caf1467ebbc077f59b7633e891`，**1,287,872 B**（Linux OHOS SDK 26.0.0.38 / Clang 15.0.4 / LLD 15.0.4 构建；构建路径 `stuffs/prs/pr-4/tmp/fix-build/meow-gl4es-src`，`--build stuffs/prs/pr-4/tmp/fix-build/build`、`--out stuffs/prs/pr-4/tmp/fix-build/out`；`DT_NEEDED: libc.so`，无 RPATH/RUNPATH；`1235` 个导出 `gl*` 符号；与 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so`、`stuffs/prs/pr-4/fix/libgl4es.so` 及 `natives.manifest` 一致；`install_natives.sh --verify` 13/13 通过）
 - `delta-content-sha256` = `3a62820e62c4589441467d1200cbb0c6c249a13107032c7b79efdb40772ba85b`
@@ -284,7 +284,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 - 原 tag `2026-12-23-depth24-r2-sodium-ebo`，sha256 `04d1a5c2db90dac1ec80df928f3ccf0a4e33254670219f400d558583b66ffee4` / **1,280,960 B**（Windows OHOS SDK 26.0.0 / Clang 15.0.4；源路径 `C:/Users/shenjack/.gemini/antigravity/brain/…/scratch/meow-gl4es-src`），曾在 MatePad Edge 上报告 56–57 FPS。
 - **记录问题（2026-12-23 评审，2026-12-24 定位根因）**：其 `delta-content-sha256` 当时记录为 `ddc4750b…`，按 Linux 口径对提交树（`ca6df8d`）复算为 `5acd0d97…` —— 已确认系 Windows 工作区 18/24 文件为 CRLF（索引内为 LF）且 Git Bash MSYS2 `sha256sum` 输出二进制 `*` 标记（`<hash> *./path` 而非 `<hash>  ./path`）所致；Git 索引 LF 字节 + Linux 双空格口径复算与 `5acd0d97…` 逐字符一致。不过该件为 Windows 个人路径构建、Linux 配方无法复现，故已被 `-sodium-ebo2` 取代。
 
-## Meowcraft delta：支持 `GL_TEXTURE_MAX_LEVEL` 与 mipmap 完整性修复，消除远景雪地偏色（2026-12-24；当前随包件 = `2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2`）
+## Meowcraft delta：支持 `GL_TEXTURE_MAX_LEVEL` 与 mipmap 完整性修复，消除远景雪地偏色（2026-12-24；上一版随包件 = `2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2`）
 
 **触发场景**：`gl4es` FPE 环境运行 MC 1.16.5（`openglv4` 无此问题）时，远处平缓雪地在大掠射角下呈现明显**偏棕/偏肉粉**（`mipmapLevels: 4` 时约 `RGB=(180,170,160), R-G=+10.0, G-B=+9.9`）；把 `Mipmap Levels` 设为 `0` 并冷启动后，远景雪地反而更亮更粉（`RGB=(219,199,196), R-G=+19.7`），且中远景石头/煤矿仍呈模糊状态（对比 `openglv4 mm0` 为锐利 `GL_NEAREST`）。
 
@@ -308,7 +308,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 **`MEOW_TEX_MAX_LEVEL=0`（严格 A/B 回退）**：禁用探测（不查 GL、返回 0，仅打印一行 disabled）、MAX_LEVEL 转发/cube 绑定、`bound_changed` 刷新、min-filter 折叠、`mipmap_need` 抑制、`level==0` 的 `mipmap_done` 复位、`suppress_zero_max` 新式（回到 `max==base && max==0`）、合成循环上限、`mipmap_done` 新置位、copytex/compressed 新门控、`glTexStorage2D` 转发、`realize_textures` 的 active/target 修复 ⇒ 对 `GL_TEXTURE_MAX_LEVEL`/mipmap 语义与上游 gl4es 等价（保留的差异：一行 stderr 提示；env 首次探测后进程内缓存、需重启；depth24/QUADS/fog/ctx 等既有 Meowcraft 修复与本机制无关、不随该开关回退）。
 
-**产物 / 校验（当前随包件，Linux 重建 r2）**：
+**产物 / 校验（上一版随包件，Linux 重建 r2）**：
 - tag = `2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2`
 - sha256 = `cb851baf12e3995377833e108a75808339b8e1426217bdc43f07249a45283ee4`，**1,291,968 B**（Linux OHOS SDK 26.0.0.38 / Clang 15.0.4 / LLD 15.0.4；构建路径 `stuffs/prs/pr-10/tmp/fix-build/meow-gl4es-src`，`--build stuffs/prs/pr-10/tmp/fix-build/build`，`--out stuffs/prs/pr-10/tmp/fix-build/out1`/`out2`；同路径 **2× 干净重建 + `cmp` 逐字节一致**；`DT_NEEDED: libc.so`、无 RPATH/RUNPATH、`1235` 个导出 `gl*`、`.codesign` 在；与 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so`、`stuffs/prs/pr-10/fix/libgl4es.so`、`natives.manifest` 一致；`install_natives.sh --verify` 13/13 通过）
 - `delta-content-sha256`（Linux LF + 双空格口径）= `0b9d9c5ff98e53d7aa853d92323a1ed6c5b387e80dc3b1258fb36476ca12c754`
@@ -318,3 +318,43 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
   - `mm0`/`mm4` 远景雪地偏粉/偏棕消失（`R-G` 由 +19.7 降到 -1.1 / -1.7，与 `openglv4` 一致；首版测量；r2 用户目视正常且日志无错误；r2 覆盖 `has=0` fallback、其它 mip 合成 caller 与 `MEOW_TEX_MAX_LEVEL=0` 严格性）。
 - **本机实测（非设备）**：`tools/gl4es/tests/test_max_level.c` 全部 PASSED；host EGL 探针（同 `/system/lib64/libEGL.so`+`libGLESv3.so`，同一配置属性，`EGL_CONTEXT_CLIENT_VERSION=2`）→ `GL_VERSION=OpenGL ES 3.2 B312`、`GL_APPLE_texture_max_level` 不存在、`glTexParameteri(GL_TEXTURE_MAX_LEVEL,2)` 成功且回读 2、ES3.2 `glGenerateMipmap` 遵守 `MAX_LEVEL`（level 3+ 宽度 0）。
 - **历史：首版 `2026-12-24-depth24-r2-sodium-ebo2-maxlevel`（Windows 构建，已被 r2 取代）**：sha256 `69dc4bd54b7a863c5b295fe1b604e06d0837da1be64baee98c70ffe8fd666bbc` / 1,284,184 B；内嵌 `C:/Users/shenjack/.gemini/...` Windows 个人路径、缺 `.codesign`、`delta-content-sha256`=`830852b7…`；已由本 r2 Linux 重建件取代。
+
+## Meowcraft delta：`glGetBooleanv` 桌面能力查询修复（修复 GL4ES + Sodium 0.2.0 雾缺失；2026-12-24；当前随包件 = `2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2-glbool2`）
+
+**触发场景**：MC 1.16.5 Fabric + **Sodium 0.2.0** + GL4ES 进世界时，远处水面/岸线没有正常浅蓝雾（看起来偏暗、发紫）；切到 OpenGLv4 正常；临时移除 Sodium 后 GL4ES 也正常（FPE 固定管线雾正常）。
+
+**根因（通用桌面能力查询缺口）**：
+- `gl4es` 的 `glGetBooleanv` 直接把 pname 转发给 GLES；而 `GL_FOG`、`GL_ALPHA_TEST`、`GL_LIGHTING` 等是桌面 GL 能力枚举，GLES 不认识这些枚举、**不写回** `params`（LWJGL `glGetBoolean` 用零初始化缓冲，因此读到 false；本次诊断日志 `[fogdiag] get-booleanv GL_FOG -> 0`）。
+- Sodium 实际**预编译 `NONE` / `LINEAR` / `EXP2` 三套 chunk 程序**，`ChunkRenderShaderBackend.begin()` 每帧按 `LegacyFogHelper.getFogMode()` 选择；`getFogMode()` 先查 `GL_FOG`，false 时直接返回 `ChunkFogMode.NONE`。于是每帧都选 `NONE` 变体：该变体本来就没有定义 `USE_FOG` / `u_Fog*`（parent 27 只有 5 个非雾 uniform 是正常结果，**不是 define 丢失**）。
+- OpenGLv4 走 Mesa 桌面 GL，`glGetBooleanv(GL_FOG)` 正确返回 true → 选 `LINEAR` → 雾正常。
+
+**改法（能力查询统一走 gl4es 状态，不只特判 GL_FOG）**：
+- 新增覆盖式 delta `deltas/glcore/src/gl/wrap/gles.c`（基于上游 `src/gl/wrap/gles.c`，上游是手维护文件，delta 仅新增 helper + getter 分支）：
+  - `meow_gl_is_emulated_capability(pname)` 列出与 `gl4es_glIsEnabled` 完全一致的 **71 个能力枚举**（`GL_FOG`、`GL_ALPHA_TEST`、`GL_LIGHTING`、`GL_LIGHT0..7`、`GL_CLIP_PLANE0..5`、`GL_TEXTURE_GEN_*`、`GL_COLOR_MATERIAL`、`GL_COLOR_SUM`、client arrays、`GL_TEXTURE_1D/2D/3D/CUBE_MAP`、`GL_MAP1/2_*`、`GL_VERTEX_PROGRAM*` 等）；
+  - `gl4es_glGetBooleanv` 对这些 pname 取 `gl4es_glIsEnabled(pname)` 的状态，并**归一化为规范 `GL_TRUE`/`GL_FALSE`（0/1）**；`glIsEnabled` 对 `GL_TEXTURE_2D/3D/CUBE_MAP` 返回原始位掩码（2/4/16）是上游既有行为，getter 不直接透传；其它非能力 pname 仍走 GLES。
+- `fog.c` 的 `MEOW_GL4ES_BUILD_TAG` 升为 `2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2-glbool2`；无需新增环境变量。
+- 边界：本次只覆盖**能力枚举**；`GL_FRAGMENT_PROGRAM_ARB` / `GL_TEXTURE_RECTANGLE_ARB`（gl4es 已跟踪但 `glIsEnabled` 未覆盖的既有缺口）、非能力桌面布尔状态、以及 `glGetIntegerv`/`glGetFloatv` 查询能力枚举仍未覆盖，见 `已知限制与待解.md` §C24。
+
+**构建 / 产物 / 可复现性**（Linux OHOS SDK 26.0.0.38 / Clang 15.0.4 / LLD 15.0.4；**从工作区根执行**）：
+```sh
+cd <workspace>
+sh Harmomeow-Craft-Launcher/tools/gl4es/build_gl4es_meow.sh \
+  --src ref/gl4es --sdk-native "$HOME/.harmonybrew/opt/ohos-sdk/native" \
+  --delta Harmomeow-Craft-Launcher/tools/gl4es/deltas/glcore \
+  --build "$PWD/stuffs/research/gl4es/fog-diag/build" \
+  --out "$PWD/stuffs/research/gl4es/fog-diag/out6"
+# 清掉 build 与 meow-gl4es-src 后，同命令再输出到 out7；cmp out6 out7 应逐字节一致
+```
+- 规范路径 2× 干净重建：`out6` / `out7` 均 `1cbcdd3d…` 且 `cmp` 一致；日志 `build6.log` / `build7.log`；二进制内嵌 31 条源路径均为 `stuffs/research/gl4es/fog-diag/...`。
+- tag = `2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2-glbool2`
+- sha256 = `1cbcdd3de445bc86ba5448caf007dc09c2380963614c880e74cd7e605e94ea80`，**1,291,968 B**
+- `delta-content-sha256`（Linux LF + 双空格口径）= `8d1048d81a3a7cec483d1d1634c2614e6b6d8bd679e5439e376417f650ac660a`
+- ELF：`DT_NEEDED: libc.so`、无 RPATH/RUNPATH、`1235` 个导出 `gl*`；与 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so`、`natives.manifest` 一致，`install_natives.sh --verify` 13/13。
+- 上一版 `...-glbool`（`63b44df5…`，旧路径 `stuffs/fog-diag/` 构建，已归档到 `stuffs/research/gl4es/fog-diag/old-path/`）被 `glbool2` 取代（`glbool2` = 归一化修正 + 规范路径重打；同 tag 不复用）；更早 `cb851baf…` 为 `...-maxlevel-r2`。
+
+**审查与验证（2026-12-24，MatePad Edge）**：
+- 独立审查：[stuffs/research/gl4es/fog-diag/review.md](../../../stuffs/research/gl4es/fog-diag/review.md)；跟进记录：[resolution.md](../../../stuffs/research/gl4es/fog-diag/resolution.md)。审查确认根因链、71 项清单对齐、`PUSH_IF_COMPILING` 使显示列表/`glBegin` 路径无新 flush/error；Major-1（`GLboolean` 未归一化）与 Major-2（旧路径构建/账本）已修。
+- **上一版 `glbool` 实机**：1.16.5 Fabric + Sodium 0.2.0 + GL4ES + glthread on，日志 `build=...glbool`，用户截图确认雾恢复（与 OpenGLv4 对照，归档 `screenshots/`）；无 `LIBGL:` / `fallback to original` / `DEVICE LOST`；无致命 SIGSEGV/崩溃（日志中 138 次已处理 `signo(11)` 与修复前一致），正常 `Stopping!`。无 Sodium + GL4ES 对照正常；OpenGLv4 对照正常。
+- **当前 `glbool2` 宿主 EGL 复核**：`GL_FOG isEnabled=1/getBooleanv=1`；`GL_TEXTURE_2D/3D/CUBE_MAP` 的 `getBooleanv=1`（`isEnabled` 仍为上游位掩码 2/4/16）；显示列表编译/回放、`glBegin`、错误上报、非能力 pname 均无回归（`review-tmp/new2-hosttest.txt`）。
+- **`glbool2` 实机回归（2026-12-24 用户，MatePad Edge）**：1.16.5 Fabric + Sodium 0.2.0 + GL4ES（`build=...glbool2`）、1.7.10 Forge + OptiFine + GL4ES（`build=...glbool2`）、1.20.6 Fabric + GL4ES core（`created OpenGL ES 3.2 context for gl4es core backend`）均正常进世界/退出；无 `LIBGL:` / `fallback to original` / `DEVICE LOST` / 致命崩溃，正常 `Stopping!`；日志 `This PC-1798056517/6618/6748-hilog.txt`。
+- 诊断取证：`stuffs/research/gl4es/fog-diag/`（fogdiag/2/3 与 `out6/out7` 重建产物、截图、审查与宿主探针）；诊断代码仅临时进入工作区，未进入本随包件。
