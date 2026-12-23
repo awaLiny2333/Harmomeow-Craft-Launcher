@@ -62,7 +62,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 - 构建期断言（`build_gl4es_meow.sh`）：导出含固定管线入口（`glMatrixMode/glEnableClientState/glFogfv/glBegin/glGetString/glViewport`）**与运行期 dlsym 目标**（`glXGetProcAddress/initialize_gl4es/set_getmainfbsize/set_getprocaddress`）；`DT_NEEDED` 仅 `libc.so` 等白名单。
 - ⚠️ **不带 `--delta` 的上游配方不可逐字节复现**：`ref/gl4es/src/gl/build_info.c` 把 `__DATE__`/`__TIME__` 编进二进制，且本机 clang **不认** `SOURCE_DATE_EPOCH`（实测无效；`-D__DATE__="…"` 因 `CMAKE_C_FLAGS` 按空格切分亦不可行）⇒ 每次构建只差日期/时间串。另：**裸配方按上游 CMake 行为把产物写进 `<src>/lib/`**（即 `ref/gl4es/lib/libGL.so.1`，该目录 gitignore）⇒ **"从不改 `ref/`" 只对带 `--delta` 的配方成立**。
 - **带 `--delta` 的配方逐字节可复现（⚠️ 前提：同命令、同 `--src`/`--out`/`--build` 路径 —— 跨路径不可，见文末实测边界）**：`deltas/glcore` 覆盖 `build_info.c`（去掉时间戳）并加入 **GL3 核心后端**；另加 `-DCMAKE_SKIP_RPATH=ON`（否则产物会带一条指向**临时副本目录**的 `RUNPATH` —— 开发路径泄漏）。**历史基准（雾改动前）= r16**（当前随包件见文末 v50 节）：digest `f96d54a573772bdd1330c1ccdfe51b324188bcd54f89034758fbf05303769d04`，**1,255,704 B**（r13/r14/r15 中间基准 `24cd5f33…`/`3e152749…`/`0c2075e7…`，同为 1,255,704 B；r11/r12 = `aac4a628…`/`7babd51c…`；上一稳定基准 r10 = `2c2b6f09…`，1,251,608 B；再早 r9 = `2fbf08bc…`，1,251,608 B；r6/r7/r8 = `6c9065bb…`/`7f0fa55a…`/`637c033d…`，均 1,247,512 B）——**digest 随 delta 变化而变，换装时同步更新**（随包件 `libs/meowlwjgls/libs/natives.manifest` 同步）。⚠️ 本配方**逐字节可复现但与"注释放多少行"有关**（RelWithDebInfo ⇒ 行号/调试信息进产物）⇒ 改注释也会换 digest，须一并重装。
-- **构建 tag 记录（★2026-09-29 更正：实际有**三个** tag）**：tag 由**三处头文件各定义一处**（构建脚本都不写 tag）—— ① `deltas/glcore/src/gl/meowcore/meowcore.h` 的 **`MC_BUILD_TAG`**（gl4es init 日志打印）= `2026-09-27-r16 (multidraw: core base-vertex loop; ext diag)`（**雾改动前基准**）；② `deltas/glcore/src/gl/fog.c` 的 **`MEOW_GL4ES_BUILD_TAG`**（首次 `glFogfv` 的 `[meow-gl4es] build=…` **自证行用的是它**）= **`2026-12-23-depth24-r2`**（**当前装机件自证值**，即文末 v50 修复件；上一版 `2026-12-23-depth24`〔v50 初版 r1，已设备实测〕、再上一版 `2026-10-21-fog-identity-state`〔v49「恒等雾归一化」〕、更早 `2026-10-21-fog-noop`〔PR #2 的生成器侧规避，已被取代〕、`2026-10-01-ctxlistid2`、`2026-10-01-ctxlistid`）；③ `deltas/glcore/src/gl/meowctx.c` 的 **`MEOW_CTX_BUILD_TAG`**（首次 `meow_gl4es_bind` 的 `[meow-ctx] build=… tls=1 registry=on` **自证行用的是它**）= **`2026-09-30-ctxiso-tls3`**（**当前装机件自证值**；上一版为 `2026-09-29-ctxiso-tls2`，被本次"M-2 可观测化 warn（共享语义不变）"改动取代，见下节「每 EGL 上下文隔离 glstate」）。历史 `MC_BUILD_TAG` 值：r15 = `multidraw: EXT first, probe+loop fallback`、r14 = `multidraw: prefer core base-vertex loop`、r13 = `2026-09-26-r13 (honor glBindFragDataLocation too)`、r11 = `multidraw emulation + noop diag`、r12 = `honor glBindAttribLocation + multidraw`；更早 r6 = `ES-legal tex images`、r7 = `depth32 + core caps`、r8 = `uniform block cross-stage`、r9 = `sampler bindings + shader diag`、r10 = `entry coverage + diag keys`。换 tag 时改对应头文件一处并同步本文。
+- **构建 tag 记录（★2026-09-29 更正：实际有**三个** tag）**：tag 由**三处头文件各定义一处**（构建脚本都不写 tag）—— ① `deltas/glcore/src/gl/meowcore/meowcore.h` 的 **`MC_BUILD_TAG`**（gl4es init 日志打印）= `2026-09-27-r16 (multidraw: core base-vertex loop; ext diag)`（**雾改动前基准**）；② `deltas/glcore/src/gl/fog.c` 的 **`MEOW_GL4ES_BUILD_TAG`**（首次 `glFogfv` 的 `[meow-gl4es] build=…` **自证行用的是它**）= **`2026-12-23-depth24-r2-sodium-ebo`**（**当前装机件自证值**，即 v50 r2 + Sodium 0.2.0 修复 + `GL_QUADS` 静态 GPU EBO/状态提升/相邻范围合并优化件；上一版 `2026-12-23-depth24-r2-sodium`、`2026-12-23-depth24-r2`〔v50 r2〕、`2026-12-23-depth24`〔v50 初版 r1〕、`2026-10-21-fog-identity-state`〔v49「恒等雾归一化」〕、更早 `2026-10-21-fog-noop`〔PR #2 的生成器侧规避，已被取代〕、`2026-10-01-ctxlistid2`、`2026-10-01-ctxlistid`）；③ `deltas/glcore/src/gl/meowctx.c` 的 **`MEOW_CTX_BUILD_TAG`**（首次 `meow_gl4es_bind` 的 `[meow-ctx] build=… tls=1 registry=on` **自证行用的是它**）= **`2026-09-30-ctxiso-tls3`**（**当前装机件自证值**；上一版为 `2026-09-29-ctxiso-tls2`，被本次"M-2 可观测化 warn（共享语义不变）"改动取代，见下节「每 EGL 上下文隔离 glstate」）。历史 `MC_BUILD_TAG` 值：r15 = `multidraw: EXT first, probe+loop fallback`、r14 = `multidraw: prefer core base-vertex loop`、r13 = `2026-09-26-r13 (honor glBindFragDataLocation too)`、r11 = `multidraw emulation + noop diag`、r12 = `honor glBindAttribLocation + multidraw`；更早 r6 = `ES-legal tex images`、r7 = `depth32 + core caps`、r8 = `uniform block cross-stage`、r9 = `sampler bindings + shader diag`、r10 = `entry coverage + diag keys`。换 tag 时改对应头文件一处并同步本文。
 - 校验方式：同 tag + 同 SDK + 同路径下 **2× 干净重建 + `cmp` 逐字节**（不要只比 sha256）。**2026-09-27 实测 r16：2× 干净重建**（每次先 `rm -rf stuffs/research/gl4es/build-ohos`）**逐字节一致**（digest `f96d54a5…`，1,255,704 B），随包件与 `natives.manifest` 同哈希。**2026-09-29/30 实测 ctxtiso 三版均 2×/3× 干净重建 `cmp` 逐字节一致**（tls `f5c2d61f…`；tls2 `ea15f779…`；tls3 `35a81e4c…`，均 1,292,568 B）。**2026-10-01 实测「显示列表 id 撞号」修复版 2× 干净重建 + `cmp` 逐字节一致**（`444bc805…`，1,292,568 B）；**其收尾加固版（`993672d9…`，tag `2026-10-01-ctxlistid2`）同为 2× 干净重建 + `cmp` 逐字节一致**。（历史：2026-09-26 r13 2×、2026-09-22 r10 3× 干净重建一致；**2026-12-23 实测 v50 r2 2× 干净重建 + `cmp` 逐字节一致**，见文末 v50 节。）
 
 ## Meowcraft delta：固定管线雾（2026-09-29，**已落地**）
@@ -221,6 +221,55 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 - sha256 = `9ef67483b1410c684b3d9040b130befafa6576b2298d24897c08b0d7de8416f6`，**1,283,776 B**（本机 OHOS SDK 26.0.0.38 / Clang 15.0.4 / LLD 15.0.4 构建；构建源码副本路径为 `stuffs/prs/pr-8/tmp/fix-build/meow-gl4es-src`，源路径会编入产物 ⇒ 跨路径/跨 SDK hash 不同；已装到 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` + `natives.manifest`，哈希一致，`install_natives.sh --verify` 通过）
 - `delta-content-sha256` = `c7f1095498f9082ad96d9f5e2766c4fa73801abd02156fe5d5e22ea08aa443af`
 - 同 SDK + 同路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-12-23 本机实测；两次产物均 `9ef67483…`；日志 `stuffs/prs/pr-8/tmp/fix-build/build{1,2}.log`）
-- **实机状态**：初版 **r1**（tag `2026-12-23-depth24`，sha256 `195f3899…`，1,276,040 B，Windows OHOS SDK 构建）已在 MatePad Edge（`1.16.5-fabric-0194`，Maleoon 916B Zink）实测：`[meow-gl4es] build=2026-12-23-depth24 force_radial=1`、`[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`，无 `LIBGL:`/帧缓冲错误，云层阶梯状亮白伪影与缝隙消失。**r2 是本 PR 当前随包件，尚未设备实测** —— 需重新做 **1.16.5 实机复测 + 1.7.10 冒烟**（r2 改动见上，MC 路径等价但标签/代码/产物均变）。
+- **实机状态**：初版 **r1**（tag `2026-12-23-depth24`，sha256 `195f3899…`，1,276,040 B，Windows OHOS SDK 构建）已在 MatePad Edge（`1.16.5-fabric-0194`，Maleoon 916B Zink）实测：`[meow-gl4es] build=2026-12-23-depth24 force_radial=1`、`[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`，无 `LIBGL:`/帧缓冲错误，云层阶梯状亮白伪影与缝隙消失。**r2** 已被下节合并件 `2026-12-23-depth24-r2-sodium` 替代并随其一并在 MatePad Edge 1.16.5 实测（1.7.10 冒烟仍待做）。
 - 备注：`delta-content-sha256` 口径见上节 v49 的说明（已按 `build_gl4es_meow.sh` 实现修正）；r1 的 Windows 构建件（`195f3899…`）与 r2 的 Linux 构建件（`9ef67483…`）不可互比；notes 侧（`现状基线` §5 第 26 条、`per-so-catalog`、`assets-digests`）仍待同步；评审/修复记录见工作区根 `stuffs/prs/pr-8/{review.md,fix.md,fix.patch,fix/}`。
+
+## Meowcraft delta：Sodium 0.2.0 `gl4es3` 进世界崩溃与错绘修复（2026-12-23；基于 v50 r2）
+
+**触发场景**：MC 1.16.5 Fabric + Sodium 0.2.0（`gl4es3` 后端）进入世界即触发主渲染线程 `SIGSEGV`（`use_compact_vertex_format: true`）；关闭紧凑顶点格式后虽不崩溃，但每个区块仅渲染出首格 1 个面。
+
+**根因**：
+1. `drawing.c` 的 `should_intercept_render()` 调用 `valid_vertex_type(ATT_VERTEX.type)`；上游 `enum_info.h` 未包含 `GL_UNSIGNED_SHORT`（Sodium 0.2.0 紧凑顶点格式 `HFPModelVertexType` 将 `a_Pos` 绑在 attrib `0` 且类型为 `GL_UNSIGNED_SHORT`），即使 `hardext.esversion > 1`（GLES 2/3 原生支持）也会误判为需要拦截，走入 `arrays_to_renderlist()` → `copy_gl_pointer_*()`，将 VBO 偏移直接当作 CPU 指针解引用导致 `SIGSEGV`；
+2. `drawing.c` 的 `gl4es_glMultiDrawArrays(GL_QUADS)` 存在上游笔误 `for (int k=0, j=indfirst; k+3<indcnt; k+=4, k+=4)`（未递增 `j`），导致每个区块只画出 `indfirst` 处的 1 个面且 `indices` 尾部为未初始化堆内存；此外 `GLushort` 索引在 `first + count > 65535` 时会溢出。
+
+**改法**（覆盖式 delta，基于上游 `2026-12-23-depth24-r2`，更新 `drawing.c` 与 `fog.c` tag）：
+- `deltas/glcore/src/gl/drawing.c`：
+  - `should_intercept_render()` 在 `hardext.esversion > 1` 时放行 `GL_UNSIGNED_SHORT`；
+  - `gl4es_glMultiDrawArrays(GL_QUADS)` 修复 `k+=4, k+=4` → `k+=4, j+=4`，并在 `first + count > 65535` 且 `hardext.elementuint` 时回退到 `GLuint` 索引缓冲；首次调用输出一行自证日志 `[meow-gl4es] mda(QUADS) ...`。
+- `deltas/glcore/src/gl/fog.c`：`MEOW_GL4ES_BUILD_TAG` 更新为 `2026-12-23-depth24-r2-sodium`。
+
+**产物 / 校验（上一版）**：
+- tag = `2026-12-23-depth24-r2-sodium`
+- sha256 = `8796b51c54a8ee99e97daebc5c44be025f7d38d0cca16f407b427230a1c7874e`，**1,276,832 B**（Windows OHOS SDK 26.0.0 / Clang 15.0.4 构建，已被下节 `2026-12-23-depth24-r2-sodium-ebo` 取代）
+- `delta-content-sha256` = `de42c3a00ba4fb193cf4679c6327ffb76fc2c35ca170c9b7756d8357c5c59c7f`
+- 同 SDK + 同路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-12-23 实测）。
+- MatePad Edge（`1.16.5-fabric-0194`，`gl4es3`，`glthread=0`，Iris `enableShaders=false`，Sodium 全部性能选项开启含 `use_compact_vertex_format: true` / `use_chunk_multidraw: true` / `use_vertex_array_objects: true` / `allow_direct_memory_access: true`）实机日志：
+  - `[meow-gl4es] build=2026-12-23-depth24-r2-sodium force_radial=1`
+  - `[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`
+  - `[meow-gl4es] mda(QUADS) first=0 count=152 primcount=7 uint=1`
+  - 进世界稳定无崩溃；1.7.10 冒烟仍待做。
+
+## Meowcraft delta：`GL_QUADS` 静态 GPU EBO + 状态提升 + 相邻范围合并（2026-12-23；当前随包件）
+
+**背景**：`2026-12-23-depth24-r2-sodium` 在 MatePad Edge（`gl4es3 + glthread=on` + Sodium `0.2.0` `Oneshot`）下稳态为 **45–48 FPS**（vsync 60 Hz）。剖析 `drawing.c` 后发现 `gl4es_glMultiDrawArrays(GL_QUADS)` 和 `gl4es_glDrawArrays(GL_QUADS)` 在每次子绘制中均：
+1. 向 `gles_glDrawElements` 传入 CPU 客户端索引指针（`GL_ELEMENT_ARRAY_BUFFER=0`），迫使 Mesa Zink `glthread` 每次将索引表 `memcpy` 进瞬态上传缓冲；
+2. 对每个区块的最多 7 个面组重复执行 `pthread_mutex_lock(&quads_lock)` → `realize_textures(1)` → `realize_glenv()`（含 khash 查找与 16 路 attrib 遍历）→ `gles_glDrawElements`。
+
+**改法**（覆盖式 delta，更新 `drawing.c` 与 `fog.c` tag）：
+- `deltas/glcore/src/gl/drawing.c`：
+  - 新增按 `glstate_t*` 隔离的静态 GPU `GL_ELEMENT_ARRAY_BUFFER` 缓存（`meow_quad_ebo_t`，最多 24 槽 + TLS 1 项快路径，排除 `default_glstate`；句柄直接来自 `gles_glGenBuffers`，不进入 `glstate->buffers`）。`u16` 覆盖 `0..65535`（`196,608 B`，`GL_STATIC_DRAW`），`u32` 在 `hardext.elementuint` 时按 4096 顶点步长惰性扩容；
+  - `gl4es_glDrawArrays(GL_QUADS)` 对非负、`first % 4 == 0`、`first + count <= 65536` 且无 `GL_BGRA`/`GL_DOUBLE` 启用属性的绘制走静态 `u16` EBO；
+  - `gl4es_glMultiDrawArrays(GL_QUADS)` 对符合条件的整批调用预扫后将 `realize_textures(1)` / `realize_glenv()` / EBO 绑定提到循环外，并将相邻且同索引类型的 `GL_QUADS` 范围合并为单次 `gles_glDrawElements`（实测首调 `primcount=7 raw=6 merged=1`）；其余情况（未对齐/`GL_BGRA`/`GL_DOUBLE`/`GL_SELECT`/`OOM`）原样回退原循环；退出前恢复 `wantBufferIndex(old_want)`。
+- `deltas/glcore/src/gl/fog.c`：`MEOW_GL4ES_BUILD_TAG` 更新为 `2026-12-23-depth24-r2-sodium-ebo`。
+
+**产物 / 校验（当前随包件）**：
+- tag = `2026-12-23-depth24-r2-sodium-ebo`
+- sha256 = `04d1a5c2db90dac1ec80df928f3ccf0a4e33254670219f400d558583b66ffee4`，**1,280,960 B**（Windows OHOS SDK 26.0.0 / Clang 15.0.4 构建，`DT_NEEDED: libc.so`，`1235` 个导出 `gl*` 符号，与 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` 及 `natives.manifest` 一致，`install_natives.sh --verify` 13/13 通过）
+- `delta-content-sha256` = `ddc4750b7e32e370f4a54b36b7fd02c498c951e9923da8339d764d2116b3ea36`
+- 同 SDK + 同路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-12-23 实测）。
+- MatePad Edge（`1.16.5-fabric-0194`，`3120x1843`，`gl4es3 + glthread=on`，`D=13`，`C: 489/10000`，Sodium `0.2.0+rev.f42b4ca` `Oneshot`，Iris `1.4.5` `enableShaders=false`）实机日志与帧率：
+  - `[meow-gl4es] build=2026-12-23-depth24-r2-sodium-ebo force_radial=1`
+  - `[meow-gl4es] mda(QUADS) ebo=1 primcount=7 raw=6 merged=1 u16=4 u32=0 max16=956 max32=0`
+  - 原位 `Alt+F3` 帧时间：**56–57 FPS**（`11 ms min / 16 ms avg / 23–30 ms max`；对比优化前 **45–48 FPS**）；转视角看天空/浮岛 **60 FPS**（`8 ms min / 16 ms avg / 38 ms max`）。
+  - 地形/水体/树叶/箱子/星空/UI 渲染正常，无崩溃与 GL 错误；1.7.10 冒烟仍待做。
 

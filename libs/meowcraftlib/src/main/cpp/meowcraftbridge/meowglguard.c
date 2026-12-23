@@ -62,6 +62,8 @@
  *     The wrappers exist because a *corrupted* (not crashing) upload shows up as
  *     a partially-blank texture -- e.g. 26.2's inventory background arriving half
  *     transparent with GALLIUM_THREAD=1 and fine with it off.
+ *   - Separately, 1.16.5 GLv4 compatibility can replace safe GL_QUADS draws with
+ *     indexed triangles (meowglquads.h); this does not change texture synchronization.
  *   - Deliberately NOT wrapped (hot per-frame paths, no evidence yet):
  *     glBufferData / glBufferSubData, glMapBuffer and friends (map/unmap), client
  *     vertex arrays, glReadPixels, glShaderSource. The resolve path LOGS the first
@@ -116,6 +118,50 @@ enum { SYNC_NONE = 0, SYNC_FLUSH = 1, SYNC_FINISH = 2 };
 
 static void *g_realLib = NULL;
 static GetProcFn g_realGetProc = NULL;
+
+static GlProc meow_gl_real_proc(const char *name) {
+    /* Faithful to LWJGL's pre-guard path: libGLv4's own resolver (absent today),
+     * then dlsym on the libGLv4 handle (which also searches its dependencies).
+     * NO dlsym(RTLD_DEFAULT): that would be a behavioural superset. */
+    GlProc p = NULL;
+    if (g_realGetProc != NULL) {
+        p = g_realGetProc(name);
+    }
+    if (p == NULL && g_realLib != NULL) {
+        p = (GlProc)dlsym(g_realLib, name);
+    }
+    return p;
+}
+
+typedef void *(*FnEglCurrentContext)(void);
+static FnEglCurrentContext g_eglCurrentContext = NULL;
+static FnEglCurrentContext g_mesaEglCurrentContext = NULL;
+static int g_mesaEglProbed = 0;
+
+static void *meow_gl_current_context(void) {
+#ifdef RTLD_NOLOAD
+    /* libEGL_mesa.so is loaded after EGL init; prefer its lock-free eglGetCurrentContext
+     * over OHOS libEGL.so's wrapper (which locks a global mutex in OHOS::EglCoreInit()). */
+    if (!g_mesaEglProbed) {
+        g_mesaEglProbed = 1;
+        void *mesa_egl = dlopen("libEGL_mesa.so", RTLD_NOW | RTLD_NOLOAD);
+        if (mesa_egl != NULL) {
+            FnEglCurrentContext fn = (FnEglCurrentContext)dlsym(mesa_egl, "eglGetCurrentContext");
+            if (fn != NULL && fn() != NULL) {
+                g_mesaEglCurrentContext = fn;
+            }
+        }
+    }
+    if (g_mesaEglCurrentContext != NULL) {
+        return g_mesaEglCurrentContext();
+    }
+#endif
+    return g_eglCurrentContext != NULL ? g_eglCurrentContext() : NULL;
+}
+#define MEOW_QUADS_CURRENT_CTX meow_gl_current_context
+
+#include "meowglquads.h"
+
 static FnTexSubImage2D g_realTexSubImage2D = NULL;
 static FnTexImage2D g_realTexImage2D = NULL;
 static FnTexImage1D g_realTexImage1D = NULL;
@@ -296,6 +342,19 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     if (g_realGetProc == NULL) {
         g_realGetProc = (GetProcFn)dlsym(h, "eglGetProcAddress");
     }
+    g_eglCurrentContext = (FnEglCurrentContext)dlsym(RTLD_DEFAULT, "eglGetCurrentContext");
+    if (g_eglCurrentContext == NULL) {
+        g_eglCurrentContext = (FnEglCurrentContext)dlsym(h, "eglGetCurrentContext");
+    }
+#ifdef RTLD_NOLOAD
+    if (g_eglCurrentContext == NULL) {
+        void *egl = dlopen("libEGL.so", RTLD_NOW | RTLD_NOLOAD);
+        if (egl != NULL) {
+            g_eglCurrentContext = (FnEglCurrentContext)dlsym(egl, "eglGetCurrentContext");
+        }
+    }
+#endif
+    quads_init();
     g_realTexSubImage2D = (FnTexSubImage2D)dlsym(h, "glTexSubImage2D");
     g_realTexImage2D = (FnTexImage2D)dlsym(h, "glTexImage2D");
     g_realTexImage1D = (FnTexImage1D)dlsym(h, "glTexImage1D");
@@ -344,45 +403,36 @@ static GlProc meow_gl_guard_resolve(const char *name) {
     if (name == NULL) {
         return NULL;
     }
-    /* Faithful to LWJGL's pre-guard path: libGLv4's own resolver (absent today),
-     * then dlsym on the libGLv4 handle (which also searches its dependencies).
-     * NO dlsym(RTLD_DEFAULT): that would be a behavioural superset. */
-    GlProc p = NULL;
-    if (g_realGetProc != NULL) {
-        p = g_realGetProc(name);
-    }
-    if (p == NULL && g_realLib != NULL) {
-        p = (GlProc)dlsym(g_realLib, name);
-    }
-    /* Client-memory texture uploads: hand out our sync-after wrapper (the real
-     * pointer is called inside it). Wrappers only when the real fn resolved. */
-    if (strcmp(name, "glTexSubImage2D") == 0 && g_realTexSubImage2D != NULL) {
-        return (GlProc)meow_gl_TexSubImage2D;
-    }
-    if (strcmp(name, "glTexImage2D") == 0 && g_realTexImage2D != NULL) {
-        return (GlProc)meow_gl_TexImage2D;
-    }
-    if (strcmp(name, "glTexImage1D") == 0 && g_realTexImage1D != NULL) {
-        return (GlProc)meow_gl_TexImage1D;
-    }
-    if (strcmp(name, "glTexImage3D") == 0 && g_realTexImage3D != NULL) {
-        return (GlProc)meow_gl_TexImage3D;
-    }
-    if (strcmp(name, "glTexSubImage1D") == 0 && g_realTexSubImage1D != NULL) {
-        return (GlProc)meow_gl_TexSubImage1D;
-    }
-    if (strcmp(name, "glTexSubImage3D") == 0 && g_realTexSubImage3D != NULL) {
-        return (GlProc)meow_gl_TexSubImage3D;
-    }
-    if (strcmp(name, "glCompressedTexImage2D") == 0 && g_realCompressedTexImage2D != NULL) {
-        return (GlProc)meow_gl_CompressedTexImage2D;
-    }
-    if (strcmp(name, "glCompressedTexSubImage2D") == 0 && g_realCompressedTexSubImage2D != NULL) {
-        return (GlProc)meow_gl_CompressedTexSubImage2D;
-    }
-    /* Not wrapped: log the FIRST resolve of the client-memory entries we know about
-     * (same bug class, deliberately left hot). One line per name, ever. */
+    GlProc p = meow_gl_real_proc(name);
+    /* Client-memory texture uploads: only wrap when glthread sync is actually active.
+     * With SYNC_NONE (or glthread off) return the real proc directly with zero trampoline cost. */
     if (g_glthread && g_syncMode != SYNC_NONE) {
+        if (strcmp(name, "glTexSubImage2D") == 0 && g_realTexSubImage2D != NULL) {
+            return (GlProc)meow_gl_TexSubImage2D;
+        }
+        if (strcmp(name, "glTexImage2D") == 0 && g_realTexImage2D != NULL) {
+            return (GlProc)meow_gl_TexImage2D;
+        }
+        if (strcmp(name, "glTexImage1D") == 0 && g_realTexImage1D != NULL) {
+            return (GlProc)meow_gl_TexImage1D;
+        }
+        if (strcmp(name, "glTexImage3D") == 0 && g_realTexImage3D != NULL) {
+            return (GlProc)meow_gl_TexImage3D;
+        }
+        if (strcmp(name, "glTexSubImage1D") == 0 && g_realTexSubImage1D != NULL) {
+            return (GlProc)meow_gl_TexSubImage1D;
+        }
+        if (strcmp(name, "glTexSubImage3D") == 0 && g_realTexSubImage3D != NULL) {
+            return (GlProc)meow_gl_TexSubImage3D;
+        }
+        if (strcmp(name, "glCompressedTexImage2D") == 0 && g_realCompressedTexImage2D != NULL) {
+            return (GlProc)meow_gl_CompressedTexImage2D;
+        }
+        if (strcmp(name, "glCompressedTexSubImage2D") == 0 && g_realCompressedTexSubImage2D != NULL) {
+            return (GlProc)meow_gl_CompressedTexSubImage2D;
+        }
+        /* Not wrapped: log the FIRST resolve of the client-memory entries we know about
+         * (same bug class, deliberately left hot). One line per name, ever. */
         for (size_t i = 0; i < UNWRAPPED_N; i++) {
             if (!g_loggedUnwrapped[i] && strcmp(name, kUnwrappedClientMem[i]) == 0) {
                 g_loggedUnwrapped[i] = 1;
@@ -394,7 +444,7 @@ static GlProc meow_gl_guard_resolve(const char *name) {
             }
         }
     }
-    return p;
+    return quads_wrap(name, p);
 }
 
 /* Exported as the OpenGL library by LWJGL. */

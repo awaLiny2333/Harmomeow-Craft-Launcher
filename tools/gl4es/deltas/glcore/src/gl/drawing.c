@@ -22,7 +22,154 @@
 #include "list.h"
 #include "loader.h"
 #include "render.h"
+#include <limits.h>    /* Meowcraft delta: INT_MAX guards for static GL_QUADS EBO */
 #include <pthread.h>   /* Meowcraft delta (candidate #3): muzzle the process-global GL_QUADS index caches */
+#include <stdint.h>    /* Meowcraft delta: SIZE_MAX */
+
+/* Meowcraft delta: per-glstate static GPU GL_ELEMENT_ARRAY_BUFFER cache for GL_QUADS.
+ * Eliminates the per-draw client-side index pointer passed to gles_glDrawElements (which
+ * forces Mesa glthread to memcpy transient index buffers on every sub-draw).
+ *
+ * Keyed by glstate_t* because meowctx.c isolates glstate per EGL context (and M-2 may
+ * split share groups); default_glstate is excluded so no GPU buffer is ever created
+ * without a real context.  Handles come straight from gles_glGenBuffers so they never
+ * appear in or collide with glstate->buffers. */
+#define MEOW_QUAD_EBO_SLOTS 24
+#define MEOW_QUAD_EBO_U16_MAX_VERTS 65536
+
+typedef struct {
+    glstate_t *owner;
+    GLuint ebo_u16;
+    int cap_u16;
+    GLuint ebo_u32;
+    int cap_u32;
+} meow_quad_ebo_t;
+
+extern glstate_t default_glstate;
+static pthread_mutex_t g_meow_quad_ebo_lock = PTHREAD_MUTEX_INITIALIZER;
+static meow_quad_ebo_t g_meow_quad_ebos[MEOW_QUAD_EBO_SLOTS];
+static __thread meow_quad_ebo_t *tls_meow_quad_ebo = NULL;
+
+static meow_quad_ebo_t *meow_get_quad_ebo(void) {
+    glstate_t *st = glstate;
+    if (!st || st == &default_glstate)
+        return NULL;
+    if (tls_meow_quad_ebo && tls_meow_quad_ebo->owner == st)
+        return tls_meow_quad_ebo;
+    pthread_mutex_lock(&g_meow_quad_ebo_lock);
+    meow_quad_ebo_t *slot = NULL;
+    for (int i = 0; i < MEOW_QUAD_EBO_SLOTS; i++) {
+        if (g_meow_quad_ebos[i].owner == st) {
+            slot = &g_meow_quad_ebos[i];
+            break;
+        }
+        if (!slot && g_meow_quad_ebos[i].owner == NULL)
+            slot = &g_meow_quad_ebos[i];
+    }
+    if (slot && slot->owner == NULL)
+        slot->owner = st;
+    pthread_mutex_unlock(&g_meow_quad_ebo_lock);
+    if (slot)
+        tls_meow_quad_ebo = slot;
+    return slot;
+}
+
+static GLuint meow_ensure_quad_ebo(meow_quad_ebo_t *slot, int need_verts, int is_u32) {
+    if (!slot || need_verts <= 0)
+        return 0;
+    if (!is_u32) {
+        if (need_verts > MEOW_QUAD_EBO_U16_MAX_VERTS)
+            return 0;
+        if (slot->ebo_u16 && slot->cap_u16 >= need_verts)
+            return slot->ebo_u16;
+        const int alloc_verts = MEOW_QUAD_EBO_U16_MAX_VERTS;
+        const size_t nidx = ((size_t)alloc_verts / 4u) * 6u;
+        GLushort *tmp = (GLushort *)malloc(nidx * sizeof(GLushort));
+        if (!tmp)
+            return 0;
+        GLushort *p = tmp;
+        for (int j = 0; j < alloc_verts; j += 4) {
+            *(p++) = (GLushort)(j + 0);
+            *(p++) = (GLushort)(j + 1);
+            *(p++) = (GLushort)(j + 2);
+            *(p++) = (GLushort)(j + 0);
+            *(p++) = (GLushort)(j + 2);
+            *(p++) = (GLushort)(j + 3);
+        }
+        LOAD_GLES(glGenBuffers);
+        LOAD_GLES(glBufferData);
+        if (!gles_glGenBuffers || !gles_glBufferData) {
+            free(tmp);
+            return 0;
+        }
+        if (!slot->ebo_u16)
+            gles_glGenBuffers(1, &slot->ebo_u16);
+        if (!slot->ebo_u16) {
+            free(tmp);
+            return 0;
+        }
+        wantBufferIndex(slot->ebo_u16);
+        realize_bufferIndex();
+        gles_glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(nidx * sizeof(GLushort)), tmp, GL_STATIC_DRAW);
+        free(tmp);
+        slot->cap_u16 = alloc_verts;
+        return slot->ebo_u16;
+    } else {
+        if (!hardext.elementuint)
+            return 0;
+        if (slot->ebo_u32 && slot->cap_u32 >= need_verts)
+            return slot->ebo_u32;
+        long long want = ((long long)need_verts + 4095LL) & ~4095LL;
+        long long doubled = (long long)slot->cap_u32 * 2LL;
+        if (want < doubled)
+            want = doubled;
+        if (want > (long long)INT_MAX - 3LL)
+            return 0;
+        int alloc_verts = (int)want;
+        size_t nidx = ((size_t)alloc_verts / 4u) * 6u;
+        if (nidx > SIZE_MAX / sizeof(GLuint))
+            return 0;
+        GLuint *tmp = (GLuint *)malloc(nidx * sizeof(GLuint));
+        if (!tmp)
+            return 0;
+        GLuint *p = tmp;
+        for (GLuint j = 0; j < (GLuint)alloc_verts; j += 4u) {
+            *(p++) = j + 0u;
+            *(p++) = j + 1u;
+            *(p++) = j + 2u;
+            *(p++) = j + 0u;
+            *(p++) = j + 2u;
+            *(p++) = j + 3u;
+        }
+        LOAD_GLES(glGenBuffers);
+        LOAD_GLES(glBufferData);
+        if (!gles_glGenBuffers || !gles_glBufferData) {
+            free(tmp);
+            return 0;
+        }
+        if (!slot->ebo_u32)
+            gles_glGenBuffers(1, &slot->ebo_u32);
+        if (!slot->ebo_u32) {
+            free(tmp);
+            return 0;
+        }
+        wantBufferIndex(slot->ebo_u32);
+        realize_bufferIndex();
+        gles_glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(nidx * sizeof(GLuint)), tmp, GL_STATIC_DRAW);
+        free(tmp);
+        slot->cap_u32 = alloc_verts;
+        return slot->ebo_u32;
+    }
+}
+
+static inline bool meow_vas_simple(void) {
+    for (int a = 0; a < hardext.maxvattrib; a++) {
+        vertexattrib_t *w = &glstate->vao->vertexattrib[a];
+        if (w->enabled && (w->size == GL_BGRA || w->type == GL_DOUBLE))
+            return false;
+    }
+    return true;
+}
 
 //#define DEBUG
 #ifdef DEBUG
@@ -279,8 +426,15 @@ static inline bool should_intercept_render(GLenum mode) {
         return true;
     //if (glstate->vao->vertex || glstate->vao->elements)
     //    return false;   // don't try to intercept VAO
+    const GLenum vtype = glstate->vao->vertexattrib[ATT_VERTEX].type;
+    /* Meowcraft delta: GLES 2/3 glVertexAttribPointer natively accepts GL_UNSIGNED_SHORT
+     * (used by Sodium 0.2.0 compact vertex format HFPModelVertexType); letting it fall into
+     * valid_vertex_type()==false intercepted VBO-backed draws into arrays_to_renderlist(),
+     * where copy_gl_pointer_* dereferenced raw VBO offsets as CPU pointers -> SIGSEGV. */
+    const bool vtype_ok = valid_vertex_type(vtype) ||
+        (hardext.esversion > 1 && vtype == GL_UNSIGNED_SHORT);
     return (
-        (glstate->vao->vertexattrib[ATT_VERTEX].enabled && ! valid_vertex_type(glstate->vao->vertexattrib[ATT_VERTEX].type)) ||
+        (glstate->vao->vertexattrib[ATT_VERTEX].enabled && !vtype_ok) ||
         (mode == GL_LINES && glstate->enable.line_stipple) ||
         /*(mode == GL_QUADS) ||*/ (glstate->list.active && !glstate->list.pending)
     );
@@ -747,6 +901,35 @@ void APIENTRY_GL4ES gl4es_glDrawArrays(GLenum mode, GLint first, GLsizei count) 
         free_renderlist(list);
     } else {
         if (mode==GL_QUADS) {
+            /* Meowcraft delta: fast path using per-glstate static GPU EBO for quad-aligned draws. */
+            if (!glstate->raster.bm_drawing && hardext.esversion > 1 &&
+                glstate->render_mode != GL_SELECT &&
+                first >= 0 && (first & 3) == 0 &&
+                (long long)first + (long long)count <= (long long)MEOW_QUAD_EBO_U16_MAX_VERTS &&
+                meow_vas_simple()) {
+                meow_quad_ebo_t *slot = meow_get_quad_ebo();
+                if (slot) {
+                    GLuint old_want = glstate->bind_buffer.want_index;
+                    GLuint ebo = meow_ensure_quad_ebo(slot, first + count, 0);
+                    if (ebo) {
+                        LOAD_GLES(glDrawElements);
+                        realize_textures(1);
+                        scratch_t scratch = {0};
+                        realize_glenv(0, 0, 0, 0, NULL, &scratch);
+                        if (glstate->bind_buffer.index != ebo) {
+                            wantBufferIndex(ebo);
+                            realize_bufferIndex();
+                        }
+                        size_t byte_off = ((size_t)first / 4u) * 6u * sizeof(GLushort);
+                        gles_glDrawElements(GL_TRIANGLES, (count / 4) * 6, GL_UNSIGNED_SHORT,
+                                            (const GLvoid *)(uintptr_t)byte_off);
+                        free_scratch(&scratch);
+                        wantBufferIndex(old_want);
+                        return;
+                    }
+                    wantBufferIndex(old_want);
+                }
+            }
             // TODO: move those static in glstate
             static GLushort *indices = NULL;
             static int indcnt = 0;
@@ -821,6 +1004,129 @@ void APIENTRY_GL4ES gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, co
     renderlist_t *list = NULL;
 
     GLenum err = 0;
+
+    /* Meowcraft delta: fast path for glMultiDrawArrays(GL_QUADS) (Sodium Oneshot).
+     * 1) Pre-scan primcount for quad-aligned non-negative ranges within u16/u32 limits.
+     * 2) Hoist realize_textures(1), realize_glenv(), and static GPU EBO bind out of the loop.
+     * 3) Coalesce contiguous GL_QUADS ranges into single gles_glDrawElements calls.
+     * Falls through cleanly to the original loop for unaligned / BGRA / DOUBLE / OOM cases. */
+    if (!compiling && !intercept && mode == GL_QUADS &&
+        glstate->polygon_mode != GL_POINT &&
+        glstate->render_mode != GL_SELECT &&
+        hardext.esversion > 1 &&
+        !glstate->raster.bm_drawing &&
+        meow_vas_simple()) {
+        bool fast_ok = true;
+        bool any_draw = false;
+        int max_u16_end = 0;
+        int max_u32_end = 0;
+        GLenum scan_err = 0;
+        for (int i = 0; i < primcount; i++) {
+            GLsizei c = adjust_vertices(GL_QUADS, counts[i]);
+            if (c < 0) {
+                scan_err = GL_INVALID_VALUE;
+                continue;
+            }
+            if (c == 0)
+                continue;
+            GLint f = firsts[i];
+            long long end = (long long)f + (long long)c;
+            if (f < 0 || (f & 3) != 0 || end > (long long)INT_MAX) {
+                fast_ok = false;
+                break;
+            }
+            if (end <= (long long)MEOW_QUAD_EBO_U16_MAX_VERTS) {
+                if ((int)end > max_u16_end)
+                    max_u16_end = (int)end;
+            } else if (hardext.elementuint) {
+                if ((int)end > max_u32_end)
+                    max_u32_end = (int)end;
+            } else {
+                fast_ok = false;
+                break;
+            }
+            any_draw = true;
+        }
+        if (fast_ok && any_draw) {
+            meow_quad_ebo_t *slot = meow_get_quad_ebo();
+            if (slot) {
+                GLuint old_want = glstate->bind_buffer.want_index;
+                GLuint ebo_u16 = max_u16_end ? meow_ensure_quad_ebo(slot, max_u16_end, 0) : 0;
+                GLuint ebo_u32 = max_u32_end ? meow_ensure_quad_ebo(slot, max_u32_end, 1) : 0;
+                if ((!max_u16_end || ebo_u16) && (!max_u32_end || ebo_u32)) {
+                    static int mda_ebo_logged = 0;
+                    LOAD_GLES(glDrawElements);
+                    realize_textures(1);
+                    scratch_t scratch = {0};
+                    realize_glenv(0, 0, 0, 0, NULL, &scratch);
+                    GLuint cur_ebo = glstate->bind_buffer.index;
+                    GLint pend_first = 0;
+                    GLsizei pend_count = 0;
+                    int pend_u32 = 0;
+                    int merged_draws = 0;
+                    int raw_draws = 0;
+                    for (int i = 0; i < primcount; i++) {
+                        GLsizei c = adjust_vertices(GL_QUADS, counts[i]);
+                        if (c <= 0)
+                            continue;
+                        GLint f = firsts[i];
+                        raw_draws++;
+                        int u32 = ((long long)f + (long long)c > (long long)MEOW_QUAD_EBO_U16_MAX_VERTS) ? 1 : 0;
+                        if (pend_count > 0 && u32 == pend_u32 &&
+                            (long long)pend_first + (long long)pend_count == (long long)f) {
+                            pend_count += c;
+                            continue;
+                        }
+                        if (pend_count > 0) {
+                            GLuint target_ebo = pend_u32 ? ebo_u32 : ebo_u16;
+                            if (cur_ebo != target_ebo) {
+                                wantBufferIndex(target_ebo);
+                                realize_bufferIndex();
+                                cur_ebo = target_ebo;
+                            }
+                            size_t byte_off = ((size_t)pend_first / 4u) * 6u *
+                                              (pend_u32 ? sizeof(GLuint) : sizeof(GLushort));
+                            gles_glDrawElements(GL_TRIANGLES, (pend_count / 4) * 6,
+                                                pend_u32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT,
+                                                (const GLvoid *)(uintptr_t)byte_off);
+                            merged_draws++;
+                        }
+                        pend_first = f;
+                        pend_count = c;
+                        pend_u32 = u32;
+                    }
+                    if (pend_count > 0) {
+                        GLuint target_ebo = pend_u32 ? ebo_u32 : ebo_u16;
+                        if (cur_ebo != target_ebo) {
+                            wantBufferIndex(target_ebo);
+                            realize_bufferIndex();
+                            cur_ebo = target_ebo;
+                        }
+                        size_t byte_off = ((size_t)pend_first / 4u) * 6u *
+                                          (pend_u32 ? sizeof(GLuint) : sizeof(GLushort));
+                        gles_glDrawElements(GL_TRIANGLES, (pend_count / 4) * 6,
+                                            pend_u32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT,
+                                            (const GLvoid *)(uintptr_t)byte_off);
+                        merged_draws++;
+                    }
+                    if (!mda_ebo_logged) {
+                        mda_ebo_logged = 1;
+                        fprintf(stderr,
+                                "[meow-gl4es] mda(QUADS) ebo=1 primcount=%d raw=%d merged=%d u16=%u u32=%u max16=%d max32=%d\n",
+                                primcount, raw_draws, merged_draws, ebo_u16, ebo_u32, max_u16_end, max_u32_end);
+                    }
+                    free_scratch(&scratch);
+                    wantBufferIndex(old_want);
+                    if (scan_err)
+                        errorShim(scan_err);
+                    else
+                        errorGL();
+                    return;
+                }
+                wantBufferIndex(old_want);
+            }
+        }
+    }
        
     for (int i=0; i<primcount; i++) {
         GLsizei count = adjust_vertices(mode, counts[i]);
@@ -869,12 +1175,60 @@ void APIENTRY_GL4ES gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, co
                 static GLushort *indices = NULL;
                 static int indcnt = 0;
                 static int indfirst = 0;
+                static int mda_logged = 0;
+                static int mda_u32_logged = 0;
                 /* Meowcraft delta (candidate #3): the THIRD process-global GL_QUADS index cache
                  * (glDrawArrays and glDrawArraysInstanced are already locked).  Same leaf lock --
                  * no gl4es call under it re-enters this file.  This branch's only exit is the loop
-                 * `continue` below, so the unlock sits immediately before it (no early return). */
+                 * `continue` below, so the unlock sits immediately before it (no early return).
+                 * Also fix upstream typo `k+=4, k+=4` -> `k+=4, j+=4` (which drew only 1 quad per
+                 * batch and left the tail of `indices` uninitialized) and use GLuint when
+                 * first+count exceeds GLushort range. */
                 static pthread_mutex_t quads_lock = PTHREAD_MUTEX_INITIALIZER;
                 pthread_mutex_lock(&quads_lock);
+                if (!mda_logged) {
+                    mda_logged = 1;
+                    fprintf(stderr, "[meow-gl4es] mda(QUADS) first=%d count=%d primcount=%d uint=%d\n",
+                            first, count, primcount, hardext.elementuint);
+                }
+                if (first < 0 || (long long)first + (long long)count > 65535LL) {
+                    if (hardext.elementuint && first >= 0) {
+                        static GLuint *uindices = NULL;
+                        static int uindcnt = 0;
+                        static int uindfirst = -1;
+                        if (!mda_u32_logged) {
+                            mda_u32_logged = 1;
+                            fprintf(stderr, "[meow-gl4es] mda(QUADS) u32 fallback first=%d count=%d\n",
+                                    first, count);
+                        }
+                        if ((uindcnt < count) || (uindfirst != first)) {
+                            if (uindcnt < count) {
+                                uindcnt = count;
+                                if (uindices) free(uindices);
+                                uindices = (GLuint*)malloc(sizeof(GLuint)*((size_t)uindcnt*3/2));
+                            }
+                            uindfirst = first;
+                            GLuint *p = uindices;
+                            for (int k=0; k+3<uindcnt; k+=4) {
+                                GLuint j = (GLuint)uindfirst + (GLuint)k;
+                                *(p++) = j + 0;
+                                *(p++) = j + 1;
+                                *(p++) = j + 2;
+
+                                *(p++) = j + 0;
+                                *(p++) = j + 2;
+                                *(p++) = j + 3;
+                            }
+                        }
+                        GLuint old_index = wantBufferIndex(0);
+                        glDrawElementsCommon(GL_TRIANGLES, 0, count*3/2, count, NULL, uindices, 1);
+                        wantBufferIndex(old_index);
+                        pthread_mutex_unlock(&quads_lock);
+                        continue;
+                    }
+                    pthread_mutex_unlock(&quads_lock);
+                    continue;
+                }
                 int realfirst = ((first%4)==0)?0:first;
                 int realcount = count + (first-realfirst);
                 if((indcnt < realcount) || (indfirst!=realfirst)) {
@@ -885,7 +1239,7 @@ void APIENTRY_GL4ES gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, co
                     }
                     indfirst = realfirst;
                     GLushort *p = indices;
-                    for (int k=0, j=indfirst; k+3<indcnt; k+=4, k+=4) {
+                    for (int k=0, j=indfirst; k+3<indcnt; k+=4, j+=4) {
                             *(p++) = j + 0;
                             *(p++) = j + 1;
                             *(p++) = j + 2;

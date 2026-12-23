@@ -139,14 +139,19 @@ function isLegacyVersion(mcVersion: string): boolean {
  * 实测（见 notes 20-design/glthread-B方案-GL-guard.md §2.2、§2.4）：
  * - **26.x** 在 glthread 下会因 Mesa 的 glthread UAF（`tc_texture_subdata` 不拷贝客户端数据，
  *   延后到 flush 才读）间歇崩溃（~50%）→ **必须每次同步**；
- * - **≤1.21.x** 从未因它崩过（数十次实机），而 1.21.10 主菜单会以 **~2800 次/秒**的小图上传
- *   （1x1…32x32）把「每次同步」放大成灾难性掉帧 → **必须不同步**（glthread 的收益照拿）。
- * 认不出/更老的版本 → 保守返回 true（同步）。
+ * - **1.17–1.21.x** 从未因它崩过（数十次实机），而 1.21.10 主菜单会以 **~2800 次/秒**的小图上传
+ *   （1x1…32x32）把「每次同步」放大成灾难性掉帧 → **必须不同步**（glthread 的收益照拿）；
+ * - **1.16.5（强制走 OpenGLv4 时）** 实测模组包 ~1130 次/秒动画纹理上传下，每次 `glFlush()`
+ *   触发海量 Zink `vkQueueSubmit` / HVGR `ioctl`，占去 ~65% 帧时间；关闭后帧率由 ~10 升至 ~42 FPS
+ *   且未观察到崩溃 → **不同步**；
+ * - **其余 <1.17 版本（如 1.12.2 / 1.8.9 / 1.7.10）** 尚未在 OpenGLv4 下实测 → **保守返回 true**
+ *   （需要时可在额外环境变量中手动设 `MEOW_GUARD_SYNC=none`）。
+ * 认不出/26.x 及更高版本 → 保守返回 true（同步）。
  */
 export function guardNeedsSync(mcVersion: string): boolean {
-  // legacy（<1.17）默认走 gl4es、根本不经过守卫；但用户可把后端强制成 OpenGLv4（compat profile）
-  // ——那条组合未实测，保守按"要同步"处理（宁可慢，不可崩）。
-  if (isLegacyVersion(mcVersion)) {
+  // legacy（<1.17）默认走 gl4es、不经过守卫；若用户强制切到 OpenGLv4（compat profile），
+  // 仅放行已实测的 1.16.5，其余版本仍保守同步（宁可慢，不可崩）。
+  if (isLegacyVersion(mcVersion) && mcVersion !== '1.16.5') {
     return true;
   }
   const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
