@@ -1,4 +1,4 @@
-# Minecraft 1.16.5：GLv4 四边形绘制对照
+# Minecraft 1.16.x（实测样本 1.16.5）：GLv4 四边形绘制对照
 
 在本次实机对照中，把符合条件的 `GL_QUADS` 改用索引三角形提交后，主菜单副标题恢复正常，
 世界中的水面和云层不再穿透前景地形。同一视角下，稳态帧率从 1.97 提升到 10.31 FPS。
@@ -40,8 +40,8 @@
 
 ## 启用、回退与复核
 
-- 启动器仅对 1.16.5 的 GLv4 兼容路径设置 `MEOW_GL_QUADS=1.16.5`。
-  原生端仅在 ARM64 OHOS 启用，启动时记录一次 `guard: GLv4 compatibility QUADS enabled for 1.16.5`。
+- 启动器对 1.16.x 的 GLv4 兼容路径设置 `MEOW_GL_QUADS=1.16`（原生端兼容旧值 `1.16.5`）。
+  原生端仅在 ARM64 OHOS 启用，启动时记录一次 `guard: GLv4 compatibility QUADS enabled for 1.16.x`。
   在额外渲染环境变量中设置 `MEOW_GL_QUADS=0` 并重启游戏，即可关闭；移除覆盖后恢复默认。
 - [转换实现](../../libs/meowcraftlib/src/main/cpp/meowcraftbridge/meowglquads.h)按激发顶点约定选择对角线，
   保留原 `first` 作为基顶点。仅处理符合条件的固定管线填充绘制，提交前确认当前 VAO 未绑定索引缓冲；

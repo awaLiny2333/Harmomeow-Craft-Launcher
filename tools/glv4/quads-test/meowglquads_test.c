@@ -16,7 +16,7 @@ static const char LOG_TAG[]="MeowGlGuard";
 static int logs;
 static void OH_LOG_Print(int app,int level,int domain,const char *tag,const char *text, ...) {
     CHECK(app==LOG_APP && level==LOG_INFO && domain==LOG_DOMAIN && tag==LOG_TAG);
-    if (strstr(text,"QUADS enabled for 1.16.5")) ++logs;
+    if (strstr(text,"QUADS enabled for 1.16.x")) ++logs;
 }
 #include "../../../libs/meowcraftlib/src/main/cpp/meowcraftbridge/meowglquads.h"
 
@@ -235,7 +235,7 @@ int main(int argc,char **argv) {
     const char *symbols[]={"glDrawArrays","glDrawRangeElementsBaseVertex","glGetIntegerv","glGetString"};
     for (int i=0;i<4;++i) { missing=symbols[i]; start("1.16.5",0); }
     missing=NULL; recursive=1; start("1.16.5",0); recursive=0;
-    start("1.16.5",1);
+    start("1.16",1); start("1.16.5",1);
     for (int i=0;i<65536;++i) state[i]=-1234;
     const int keys[]={0x9126,0xb33,0xc40,0x8e24,0x8b8d,0x825a,0xb40,0xb41,0x8f9d,0x8d69,0x8e4f,0x8e4c,0x8895};
     for (unsigned i=0;i<sizeof keys/sizeof keys[0];++i) state[keys[i]]=0;

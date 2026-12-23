@@ -922,7 +922,7 @@ static void quads_hook_pop_client_attrib(void) {
 static void quads_init(void) {
     if (!MEOW_QUADS_TARGET) return;
     const char *version = getenv("MEOW_GL_QUADS");
-    if (!version || strcmp(version, "1.16.5")) return;
+    if (!version || (strcmp(version, "1.16") && strcmp(version, "1.16.5"))) return;
     const char *renderer = getenv("MEOWCRAFT_RENDERER");
     const char *profile = getenv("MEOWCRAFT_GL_PROFILE");
     if (!renderer || strcmp(renderer, "openglv4") || !profile || strcmp(profile, "compat")) return;
@@ -962,7 +962,7 @@ static void quads_init(void) {
         }
     }
     quads_original = draw;
-    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "guard: GLv4 compatibility QUADS enabled for 1.16.5");
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "guard: GLv4 compatibility QUADS enabled for 1.16.x");
 }
 
 static void quads_multi_draw_arrays(unsigned mode, const int *first, const int *count,

@@ -34,9 +34,11 @@ export function isDesktopGlExpected(): boolean {
  *   见 [`已知限制与待解.md`] §A8 / §B11）。
  * - **1.17–26.2**：有系统桌面 GL 的设备（2in1/tablet）→ **GL guard**（`libmeowglguard.so`，透传到
  *   `libGLv4.so`/Zink）；其它设备（如 phone）→ **gl4es core**（ES 3.2）。
- * - **≤1.16**：MC 用固定管线 GL → **gl4es**（自编，桌面 GL→原生 GLES 翻译层）。gl4es 在 GLES
- *   context 上仿真固定管线，绕开系统 `libGLv4.so`（Mesa Zink）compat 路径的渲染错乱。此路径下
- *   `glProfile` 无意义（桥走 GLES 分支），仍传 `compat` 以保持桌面回落行为。
+ * - **≤1.16**：MC 用固定管线 GL。**1.16.x 在 2in1/tablet 的自动档改走系统桌面 GL（OpenGLv4 compat，
+ *   由 GL guard 的 `GL_QUADS` 兼容路径兜底）**；其余 ≤1.16（以及无桌面 GL 的手机等设备上的 1.16.x）
+ *   → **gl4es**（自编，桌面 GL→原生 GLES 翻译层）。gl4es 在 GLES context 上仿真固定管线，绕开系统
+ *   `libGLv4.so`（Mesa Zink）compat 路径的渲染错乱。此路径下 `glProfile` 无意义（桥走 GLES 分支），
+ *   仍传 `compat` 以保持桌面回落行为。
  *
  * 显式「OpenGLv4 / GL4ES / Vulkan」覆盖不做版本强制改写（除 auto）。
  *
@@ -133,10 +135,11 @@ function isLegacyVersion(mcVersion: string): boolean {
   return false;
 }
 
-/** MC 1.16.5（允许 `1.16.5-forge-...` / `1.16.5+...` 这类带后缀的版本号；真 MC 版本号由
- * `readVersionId()` 解析，实例名/目录名不应传进来）。仅用于已实测的 1.16.5 放行。 */
-export function isMc1165(mcVersion: string): boolean {
-  return /^1\.16\.5(?:$|[-+])/.test(mcVersion);
+/** 是否为已实测的 legacy GLv4 兼容版本（固定管线 + compat profile；当前覆盖 1.16.x，允许
+ * `1.16.5-forge-...` / `1.16.5+...` 等带后缀的已解析版本号）。用于 guardNeedsSync 例外与
+ * GLv4 GL_QUADS 注入、1.16.x 自动档的桌面 GL 分流。 */
+export function isLegacyGlv4CompatVersion(mcVersion: string): boolean {
+  return /^1\.16(?:\.\d+)?(?:$|[-+])/.test(mcVersion);
 }
 
 /**
@@ -147,7 +150,7 @@ export function isMc1165(mcVersion: string): boolean {
  *   延后到 flush 才读）间歇崩溃（~50%）→ **必须每次同步**；
  * - **1.17–1.21.x** 从未因它崩过（数十次实机），而 1.21.10 主菜单会以 **~2800 次/秒**的小图上传
  *   （1x1…32x32）把「每次同步」放大成灾难性掉帧 → **必须不同步**（glthread 的收益照拿）；
- * - **1.16.5（强制走 OpenGLv4 时）** 实测模组包 ~1130 次/秒动画纹理上传下，每次 `glFlush()`
+ * - **1.16.x（强制走 OpenGLv4 时）** 实测模组包 ~1130 次/秒动画纹理上传下，每次 `glFlush()`
  *   触发海量 Zink `vkQueueSubmit` / HVGR `ioctl`，占去 ~65% 帧时间；关闭后帧率由 ~10 升至 ~42 FPS
  *   且未观察到崩溃 → **不同步**；
  * - **其余 <1.17 版本（如 1.12.2 / 1.8.9 / 1.7.10）** 尚未在 OpenGLv4 下实测 → **保守返回 true**
@@ -156,8 +159,8 @@ export function isMc1165(mcVersion: string): boolean {
  */
 export function guardNeedsSync(mcVersion: string): boolean {
   // legacy（<1.17）默认走 gl4es、不经过守卫；若用户强制切到 OpenGLv4（compat profile），
-  // 仅放行已实测的 1.16.5（含带后缀的版本号），其余版本仍保守同步（宁可慢，不可崩）。
-  if (isLegacyVersion(mcVersion) && !isMc1165(mcVersion)) {
+  // 放行 1.16.x（含带后缀的版本号），其余 legacy 版本仍保守同步（宁可慢，不可崩）。
+  if (isLegacyVersion(mcVersion) && !isLegacyGlv4CompatVersion(mcVersion)) {
     return true;
   }
   const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
@@ -204,9 +207,18 @@ export function rendererForVersion(mcVersion: string, backend: string): Renderer
   if (effectiveBackend === RENDERER_ENV) {
     return new RendererChoice(RENDERER_LIB, RENDERER_ENV, glProfile, '', '');
   }
-  // auto（推荐，仅剩 <26.3）：≤1.16 → gl4es；1.17–26.2 → 有系统桌面 GL 的设备（2in1/tablet）
-  // 走桌面 GL，否则（手机等）落到本地 GLES（gl4es 档）。
+  // 自动（推荐）在 <26.3 上的分流：
+  //   1. legacy 且属于 GLv4 兼容版本（当前 1.16.x；profile 仍为 compat）：
+  //      - 2in1 / tablet → 系统桌面 GL（OpenGLv4 compat，靠 GL guard 的 GL_QUADS 兼容路径兜底）
+  //      - 其它设备（无桌面 GL，如 phone）→ gl4es FPE
+  //   2. 其余 legacy（<1.16）→ gl4es FPE
+  //   3. 现代版本（1.17–26.2）：
+  //      - 2in1 / tablet → 系统桌面 GL（core）
+  //      - 其它设备 → gl4es core（MEOW_GL3）
   if (legacy) {
+    if (isLegacyGlv4CompatVersion(mcVersion) && isDesktopGlExpected()) {
+      return new RendererChoice(RENDERER_LIB, RENDERER_ENV, glProfile, '', '');
+    }
     return new RendererChoice(RENDERER_LIB_GL4ES, RENDERER_ENV_GL4ES, glProfile, '', '');
   }
   return isDesktopGlExpected()
