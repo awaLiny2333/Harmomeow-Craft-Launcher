@@ -249,7 +249,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
   - `[meow-gl4es] mda(QUADS) first=0 count=152 primcount=7 uint=1`
   - 进世界稳定无崩溃；1.7.10 冒烟仍待做。
 
-## Meowcraft delta：`GL_QUADS` 静态 GPU EBO + 状态提升 + 相邻范围合并（2026-12-23；当前随包件 = `2026-12-23-depth24-r2-sodium-ebo2`）
+## Meowcraft delta：`GL_QUADS` 静态 GPU EBO + 状态提升 + 相邻范围合并（2026-12-23；上一版 = `2026-12-23-depth24-r2-sodium-ebo2`）
 
 **背景**：`2026-12-23-depth24-r2-sodium` 在 MatePad Edge（`gl4es3 + glthread=on` + Sodium `0.2.0` `Oneshot`）下稳态为 **45–48 FPS**（vsync 60 Hz）。剖析 `drawing.c` 后发现 `gl4es_glMultiDrawArrays(GL_QUADS)` 和 `gl4es_glDrawArrays(GL_QUADS)` 在每次子绘制中均：
 1. 向 `gles_glDrawElements` 传入 CPU 客户端索引指针（`GL_ELEMENT_ARRAY_BUFFER=0`），迫使 Mesa Zink `glthread` 每次将索引表 `memcpy` 进瞬态上传缓冲；
@@ -282,4 +282,39 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 **历史：`2026-12-23-depth24-r2-sodium-ebo`（原评审件，已被 `-sodium-ebo2` 取代）**：
 - 原 tag `2026-12-23-depth24-r2-sodium-ebo`，sha256 `04d1a5c2db90dac1ec80df928f3ccf0a4e33254670219f400d558583b66ffee4` / **1,280,960 B**（Windows OHOS SDK 26.0.0 / Clang 15.0.4；源路径 `C:/Users/shenjack/.gemini/antigravity/brain/…/scratch/meow-gl4es-src`），曾在 MatePad Edge 上报告 56–57 FPS。
+- **记录问题（2026-12-23 评审）**：其 `delta-content-sha256` 记录为 `ddc4750b…`，但按脚本口径对提交树（`ca6df8d`）复算为 `5acd0d97…`；且该件为 Windows 个人路径构建、本仓库配方无法复现，源↔产物↔清单链未闭合。故已被 `-sodium-ebo2` 取代，原 `-sodium-ebo` 数字不再作为可复现基准。
+
+## Meowcraft delta：支持 `GL_TEXTURE_MAX_LEVEL` 与 mipmap 完整性修复，消除远景雪地偏色（2026-12-24；当前随包件 = `2026-12-24-depth24-r2-sodium-ebo2-maxlevel`）
+
+**触发场景**：`gl4es3` 后端运行 MC 1.16.5（`openglv4` 无此问题）时，远处平缓雪地在大掠射角下呈现明显**偏棕/偏肉粉**（`mipmapLevels: 4` 时约 `RGB=(180,170,160), R-G=+10.0, G-B=+9.9`）；把 `Mipmap Levels` 设为 `0` 并冷启动后，远景雪地反而更亮更粉（`RGB=(219,199,196), R-G=+19.7`），且中远景石头/煤矿仍呈模糊状态（对比 `openglv4 mm0` 为锐利 `GL_NEAREST`）。
+
+**根因**：
+1. MC 1.16.5 对 16×16 方块图集调用 `glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, mipmapLevels)`（默认 `4`，因为 `16 >> 4 == 1`，level 4 恰好每方块 `1×1`，level 5 起就会跨图集把相邻不同方块混合；`mipmapLevels=0` 时设为 `0`），并只上传 `0..mipmapLevels` 级；同时 `RenderPhase.MIPMAP_BLOCK_SHEET` 始终把 `GL_TEXTURE_MIN_FILTER` 设为 `GL_NEAREST_MIPMAP_LINEAR`（桌面 GL 依靠 `GL_TEXTURE_MAX_LEVEL=0` 钳制在 level 0 保持 `GL_NEAREST`）；
+2. 上游 gl4es（`v1.1.6-91-g81547d98`）在 `src/gl/texture_params.c:305` 把 `GL_TEXTURE_MAX_LEVEL` 仅记在 `texture->max_level` 后直接丢弃（`return; // not on GLES`），即使底层 GLES 已是 OpenGL ES 3.2 或支持 `GL_APPLE_texture_max_level`；
+3. `texture.c` 在 `glTexImage2D`/`glTexSubImage2D` 收到 `level == max_level`（如 `4`）时继续用 CPU `pixel_halfscale` 强行生成 `5..10` 级直至 `1×1`（跨 sprite 混合相邻方块颜色）；且其抑制 `max_level==0` 的判断写作 `max_level==base_level && max_level==0`，而 MC 未显式设 `GL_TEXTURE_BASE_LEVEL`（默认 `-1`）导致该守卫失效；
+4. `texture_params.c` 的 `realize_textures(1)` 未检查 `max_level==0`，且 `glTexImage2D` 仅在 `bound->mipmap_need` 为真且 `level == maxlevel(w,h)` 时才置 `mipmap_done=1` ⇒ 首次绘制时 `realize_textures(1)` 会对整个方块图集调用 `gles_glGenerateMipmap(GL_TEXTURE_2D)`，不仅在 `mm0` 下强行生成 `1..10` 级（导致中远景模糊+远景雪地发粉），还会在 `mm4` 下覆盖 MC 自算的 alpha-aware mipmap；同时 `gl4es_glTexParameterfv` 走 `samplerParameterfv` 分支时不递增 `bound_changed`，且 `realize_textures(1)` 调用 `gles_glGenerateMipmap` 前未保证 `gleshard->active == i`。
+
+**改法**（覆盖式 delta，新增 `texture_params.c`，更新 `texture.c` 与 `fog.c` tag）：
+- `deltas/glcore/src/gl/texture_params.c`：
+  - 新增 `meow_gles_has_tex_max_level()`（进程内原子缓存一次探测，支持 `hardext.esversion>=3`、`GL_VERSION` 含 `"OpenGL ES 3."` 或 `GL_EXTENSIONS` 含 `GL_APPLE_texture_max_level`，打印一行自证日志 `[meow-gl4es] tex-max-level=<0|1> (es3=... apple_ext=... ver=...)`）与运行期回滚开关 `MEOW_TEX_MAX_LEVEL=0`；
+  - `gl4es_glTexParameterfv(GL_TEXTURE_MAX_LEVEL)` 在支持时经 `realize_bound` 转发 `gles_glTexParameteri(rtarget, GL_TEXTURE_MAX_LEVEL, param)` 并刷新 `bound_changed`；`samplerParameterfv` 命中分支同样刷新 `bound_changed`；
+  - `get_texture_min_filter()` 与 `realize_textures(1)` 在 `max_level==0 && base_level<=0` 时将 `*_MIPMAP_*` 折叠为 `GL_NEAREST`/`GL_LINEAR` 并置 `mipmap_need=0`（纯 ES2 无扩展驱动上同样修好 `mm0`）；
+  - `realize_textures(1)` 在调用 `gles_glGenerateMipmap(target)` 前同步 `gleshard->active = i`。
+- `deltas/glcore/src/gl/texture.c`：
+  - 底层支持 `GL_TEXTURE_MAX_LEVEL` 时，`glTexImage2D`/`glTexSubImage2D` 不再合成 `> max_level` 的跨图集 mipmap（若 `GL_GENERATE_MIPMAP` 开启，循环上限亦钳制在 `max_level`），并跳过已显式上传完整 `0..max_level` 纹理在 `glTexSubImage2D` 动画帧上的冗余 `pixel_halfscale`；
+  - 修正 `max_level==0` 抑制条件为 `base_level<=0 && max_level==0`；
+  - `glTexImage2D` 在 `level==0` 尺寸变化或 `max_level==0` 时重置 `mipmap_done=0`，在 `level>0 && level>=max_level` 时置 `mipmap_done=1`（防止 `realize_textures(1)` 用 `glGenerateMipmap` 覆盖 MC 自算 mipmap）；
+  - `glTexStorage2D` 在截取 `levels-1` 为 `max_level` 时同步转发 `GL_TEXTURE_MAX_LEVEL`。
+- `deltas/glcore/src/gl/fog.c`：`MEOW_GL4ES_BUILD_TAG` 更新为 `2026-12-24-depth24-r2-sodium-ebo2-maxlevel`。
+
+**产物 / 校验（当前随包件）**：
+- tag = `2026-12-24-depth24-r2-sodium-ebo2-maxlevel`
+- sha256 = `69dc4bd54b7a863c5b295fe1b604e06d0837da1be64baee98c70ffe8fd666bbc`，**1,284,184 B**（Windows OHOS SDK 26.0.0 / Clang 15.0.4 构建，同路径 **2× 干净重建 + `cmp` 逐字节一致**；`DT_NEEDED: libc.so`，`1235` 个导出 `gl*` 符号，`install_natives.sh --verify` 13/13 通过；如需 Linux 配方逐字节复现，合并前可在 Linux 按 `build_gl4es_meow.sh` 重建并同步刷新 digest）
+- `delta-content-sha256`（Linux LF + 双空格口径）= `830852b787a4008c739b24d42bc292edb9ceec0d713928a48476c3e5bcfb4edd`
+- **实机验证（2026-12-24 MatePad Edge，`1.16.5-fabric-0194`，`gl4es3 + glthread=on`，Sodium `0.2.0`，`snowy_tundra` 同机位）**：
+  - `[meow-gl4es] tex-max-level=1 (es3=1 apple_ext=1 ver=OpenGL ES 3.2 Mesa 25.0.1 (git-daae09003a))`
+  - `[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`
+  - `[meow-gl4es] build=2026-12-24-depth24-r2-sodium-ebo2-maxlevel force_radial=1`
+  - `[meow-gl4es] mda(QUADS) ebo=1 primcount=5 raw=4 merged=2 u16=4 u32=0 max16=1512 max32=0`
+  - `mipmapLevels=0`（冷启动）与 `mipmapLevels=4`（热切与冷启动复验）：远景雪地偏粉/偏棕完全消失（同 906 像素掩码：`mm0` 修复前 `R-G=+19.7` → 修复后 `R-G=-1.1`；`mm4` 修复后 `RGB=(244.8,246.5,244.9), R-G=-1.7`，与 `openglv4` `R-G=-1.7` 一致）；`mm0` 恢复与桌面 GL 一致的锐利像素，`mm4` 保留 0..4 级平滑 mipmap，全程零非 PBO `LIBGL:`/GL 报错。
 - **记录问题（2026-12-23 评审，2026-12-24 定位根因）**：其 `delta-content-sha256` 当时记录为 `ddc4750b…`，按 Linux 口径对提交树（`ca6df8d`）复算为 `5acd0d97…` —— 已确认系 Windows 工作区 18/24 文件为 CRLF（索引内为 LF）且 Git Bash MSYS2 `sha256sum` 输出二进制 `*` 标记（`<hash> *./path` 而非 `<hash>  ./path`）所致；Git 索引 LF 字节 + Linux 双空格口径复算与 `5acd0d97…` 逐字符一致。不过该件为 Windows 个人路径构建、Linux 配方无法复现，故已被 `-sodium-ebo2` 取代。

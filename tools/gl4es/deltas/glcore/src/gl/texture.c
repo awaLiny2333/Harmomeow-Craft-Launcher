@@ -10,7 +10,10 @@
  *
  * Scope: GL_DEPTH_COMPONENT16 stays 16-bit only when type==GL_UNSIGNED_SHORT;
  * internalformat=GL_DEPTH_COMPONENT24 still has no swizzle_internalformat() mapping
- * (upstream gap). Line-number shifts change the binary -> rebuild + update digests.
+ * (upstream gap). Also honors GL_TEXTURE_MAX_LEVEL (via texture_params.c): skips
+ * synthesizing cross-sprite mip levels > max_level when GLES supports max_level,
+ * marks mipmap_done once max_level is uploaded, and guards base_level<=0 && max_level==0.
+ * Line-number shifts change the binary -> rebuild + update digests.
  * ============================================================================ */
 #include "texture.h"
 
@@ -29,6 +32,10 @@
 #include "matrix.h"
 #include "pixel.h"
 #include "raster.h"
+
+/* Meowcraft (texture_params.c): GL_TEXTURE_MAX_LEVEL support & toggle. */
+extern int meow_tex_max_level_enabled(void);
+extern int meow_gles_has_tex_max_level(void);
 
 //#define DEBUG
 #ifdef DEBUG
@@ -1417,6 +1424,10 @@ void APIENTRY_GL4ES gl4es_glTexImage2D(GLenum target, GLint level, GLint interna
             bound->mipmap_auto = 0;
 
         if (level == 0) {
+            if (!bound->valid || bound->width != width || bound->height != height
+                || (meow_tex_max_level_enabled() && bound->max_level == 0)) {
+                bound->mipmap_done = 0;
+            }
             bound->width = width;
             bound->height = height;
             bound->nwidth = nwidth;
@@ -1509,13 +1520,21 @@ void APIENTRY_GL4ES gl4es_glTexImage2D(GLenum target, GLint level, GLint interna
             if(globals4es.automipmap==5 && !level)
                 bound->mipmap_done = 0;
             // check if max_level is set... and calculate higher level mipmap
-            if(((bound->max_level == level && (level || bound->mipmap_need)) || (callgeneratemipmap && level==0) || (globals4es.automipmap==5 && level && !bound->mipmap_done)) && !(bound->max_level==bound->base_level && bound->max_level==0)) {
+            int has_max_level = meow_gles_has_tex_max_level();
+            int max_level_enabled = meow_tex_max_level_enabled();
+            int suppress_zero_max = max_level_enabled
+                ? (bound->base_level <= 0 && bound->max_level == 0)
+                : (bound->max_level == bound->base_level && bound->max_level == 0);
+            if((((!has_max_level && bound->max_level == level && (level || bound->mipmap_need))
+                 || (callgeneratemipmap && level==0)
+                 || (globals4es.automipmap==5 && level && !bound->mipmap_done))
+                && !suppress_zero_max)) {
                 if(globals4es.automipmap==5 && level==1)
                     bound->mipmap_done = 1;
                 int leveln = level, nw = nwidth, nh = nheight, nww=width, nhh=height;
                 int pot = (nh==nhh && nw==nww);
                 void *ndata = pixels;
-                while(nw!=1 || nh!=1) {
+                while((nw!=1 || nh!=1) && !(has_max_level && bound->max_level >= 0 && leveln >= bound->max_level)) {
                     if(pixels) {
                         GLvoid *out = ndata;
                         pixel_halfscale(ndata, &out, nww, nhh, format, type);
@@ -1547,6 +1566,11 @@ void APIENTRY_GL4ES gl4es_glTexImage2D(GLenum target, GLint level, GLint interna
                 bound->mipmap_done = 1;
             if(level == maxlevel(bound->width, bound->height))
                 bound->mipmap_done = 1;
+        }
+        if (meow_tex_max_level_enabled() && !bound->mipmap_done && level > 0
+            && ((bound->max_level > 0 && level >= bound->max_level)
+                || level == maxlevel(bound->width, bound->height))) {
+            bound->mipmap_done = 1;
         }
     }
     if ((target==GL_TEXTURE_2D) && globals4es.texcopydata && ((globals4es.texstream && !bound->streamed) || !globals4es.texstream)) {
@@ -1763,17 +1787,22 @@ void APIENTRY_GL4ES gl4es_glTexSubImage2D(GLenum target, GLint level, GLint xoff
                 free(ndata);
         }
         // check if max_level is set... and calculate higher level mipmap
+        int has_max_level = meow_gles_has_tex_max_level();
+        int max_level_enabled = meow_tex_max_level_enabled();
         int genmipmap = 0;
-        if(((bound->max_level == level) && (level || bound->mipmap_need)))
+        if(!has_max_level && ((bound->max_level == level) && (level || bound->mipmap_need)))
             genmipmap = 1;
-        if(callgeneratemipmap && ((level==0) || (level==bound->max_level)))
+        if(callgeneratemipmap
+           && !(has_max_level && bound->max_level >= 0 && !bound->mipmap_auto && bound->mipmap_done)
+           && ((level==0) || (!has_max_level && level==bound->max_level)))
             genmipmap = 1;
-        if((bound->max_level==bound->base_level) && (bound->base_level==0))
+        if(max_level_enabled ? (bound->base_level<=0 && bound->max_level==0)
+                             : ((bound->max_level==bound->base_level) && (bound->base_level==0)))
             genmipmap = 0;
         if(genmipmap && (globals4es.automipmap!=3)) {
             int leveln = level, nw = width, nh = height, xx=xoffset, yy=yoffset;
             void *ndata = pixels;
-            while(nw!=1 || nh!=1) {
+            while((nw!=1 || nh!=1) && !(has_max_level && bound->max_level >= 0 && leveln >= bound->max_level)) {
                 if(pixels) {
                     GLvoid *out = ndata;
                     pixel_halfscale(ndata, &out, nw, nh, format, type);
@@ -1890,6 +1919,14 @@ void APIENTRY_GL4ES gl4es_glTexStorage2D(GLenum target, GLsizei levels, GLenum i
     // no more compressed format here...
     if(mlevel>levels-1) {
         bound->max_level = levels-1;
+        if(meow_gles_has_tex_max_level()) {
+            GLenum rtarget = map_tex_target(target);
+            if(rtarget == GL_TEXTURE_2D || rtarget == GL_TEXTURE_CUBE_MAP) {
+                void gles_glTexParameteri(glTexParameteri_ARG_EXPAND);
+                realize_bound(glstate->texture.active, target);
+                gles_glTexParameteri(rtarget, GL_TEXTURE_MAX_LEVEL, bound->max_level);
+            }
+        }
         if(levels>1 && globals4es.automipmap!=3)
             bound->mipmap_need = 1;
     }
