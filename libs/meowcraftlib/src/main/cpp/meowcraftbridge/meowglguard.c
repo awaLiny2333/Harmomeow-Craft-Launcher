@@ -37,9 +37,10 @@
  * glXGetProcAddressARB (no eglGetProcAddress; LWJGL falls back to dlsym on the
  * handle, which our resolver mirrors) and forwards every name to the real
  * libGLv4, except that the CLIENT-MEMORY TEXTURE UPLOAD family gets a wrapper
- * which closes the enqueue->flush window. Selected by MEOW_GUARD_SYNC (only
- * applied when GALLIUM_THREAD is on; otherwise every wrapper is a thin forward
- * with no measurable cost):
+ * which closes the enqueue->flush window. Selected by MEOW_GUARD_SYNC. The
+ * wrappers are only installed when GALLIUM_THREAD is on and MEOW_GUARD_SYNC is
+ * not "none"; otherwise the resolver returns the real libGLv4 pointer directly
+ * (zero trampoline cost):
  *
  *   none    no sync    (pure passthrough)
  *   flush   glFlush    (default: drains the threaded-context queue so the driver
@@ -64,11 +65,15 @@
  *     transparent with GALLIUM_THREAD=1 and fine with it off.
  *   - Separately, 1.16.5 GLv4 compatibility can replace safe GL_QUADS draws with
  *     indexed triangles (meowglquads.h); this does not change texture synchronization.
- *   - Deliberately NOT wrapped (hot per-frame paths, no evidence yet):
+ *   - Deliberately NOT wrapped by the texture-sync scope (hot per-frame paths,
+ *     no evidence yet):
  *     glBufferData / glBufferSubData, glMapBuffer and friends (map/unmap), client
  *     vertex arrays, glReadPixels, glShaderSource. The resolve path LOGS the first
  *     use of such an entry (once per name) so the next occurrence is self-diagnosing
  *     instead of guesswork.
+ *     (With MEOW_GL_QUADS enabled for 1.16.5, meowglquads.h additionally hooks a
+ *     small set of buffer/state entries for its GL_QUADS conversion and state-cache
+ *     validation; that is separate from the texture-sync wrappers above.)
  *   - The gl4es path (MC <=1.16 / legacy) uses libgl4es.so and is unaffected.
  *   - Rollback: point RENDERER_LIB back at RENDERER_LIB_REAL_GL (libGLv4.so), or
  *     switch off the per-version "threaded rendering" toggle.
@@ -147,7 +152,10 @@ static void *meow_gl_current_context(void) {
         void *mesa_egl = dlopen("libEGL_mesa.so", RTLD_NOW | RTLD_NOLOAD);
         if (mesa_egl != NULL) {
             FnEglCurrentContext fn = (FnEglCurrentContext)dlsym(mesa_egl, "eglGetCurrentContext");
-            if (fn != NULL && fn() != NULL) {
+            /* Adopt the function pointer even if no context is current *right now*:
+             * the call itself returns the current context on later calls. Bailing out
+             * here would burn the one-shot probe and lose the lock-free preference. */
+            if (fn != NULL) {
                 g_mesaEglCurrentContext = fn;
             }
         }

@@ -77,6 +77,25 @@ static void namedBufDataFn(unsigned buf,ptrdiff_t size,const void *data,unsigned
 static void copyBufSubDataFn(unsigned rt,unsigned wt,ptrdiff_t ro,ptrdiff_t wo,ptrdiff_t sz) {
     (void)rt; (void)wt; (void)ro; (void)wo; (void)sz;
 }
+static void copyNamedBufSubDataFn(unsigned rb,unsigned wb,ptrdiff_t ro,ptrdiff_t wo,ptrdiff_t sz) {
+    (void)rb; (void)wb; (void)ro; (void)wo; (void)sz;
+}
+static void clearBufDataFn(unsigned t,unsigned ifmt,unsigned fmt,unsigned type,const void *d) {
+    (void)t; (void)ifmt; (void)fmt; (void)type; (void)d;
+}
+static void clearBufSubDataFn(unsigned t,unsigned ifmt,ptrdiff_t off,ptrdiff_t sz,
+                              unsigned fmt,unsigned type,const void *d) {
+    (void)t; (void)ifmt; (void)off; (void)sz; (void)fmt; (void)type; (void)d;
+}
+static void clearNamedBufDataFn(unsigned b,unsigned ifmt,unsigned fmt,unsigned type,const void *d) {
+    (void)b; (void)ifmt; (void)fmt; (void)type; (void)d;
+}
+static void clearNamedBufSubDataFn(unsigned b,unsigned ifmt,ptrdiff_t off,ptrdiff_t sz,
+                                   unsigned fmt,unsigned type,const void *d) {
+    (void)b; (void)ifmt; (void)off; (void)sz; (void)fmt; (void)type; (void)d;
+}
+static void invalidateBufFn(unsigned b) { (void)b; }
+static void invalidateBufSubFn(unsigned b,ptrdiff_t off,ptrdiff_t len) { (void)b; (void)off; (void)len; }
 static void *mapBufFn(unsigned target,unsigned access) { (void)target; (void)access; return NULL; }
 static void mdiOrigFn(unsigned mode,const void *indirect,int dc,int stride) {
     (void)mode; (void)indirect; (void)dc; (void)stride; ++mdiOrig;
@@ -159,6 +178,7 @@ static GlProc meow_gl_real_proc(const char *name) {
     if (!strcmp(name,"glBufferData")) return (GlProc)bufDataFn;
     if (!strcmp(name,"glGetBufferParameteriv")) return (GlProc)getBufParam;
     if (!strcmp(name,"glIsBuffer")) return (GlProc)isBuf;
+    if (!strcmp(name,"glDeleteBuffers")) return (GlProc)delBufs;
     if (!strcmp(name,"glMultiDrawElementsIndirect")) return (GlProc)mdeiFn;
     return NULL;
 }
@@ -176,6 +196,8 @@ static void start(const char *sw,int enabled) {
     quads_original=NULL; quads_get=NULL; quads_range=NULL; quads_string=NULL;
     quads_gen_buffers=NULL; quads_bind_buffer=NULL; quads_buffer_data=NULL;
     quads_get_buffer_param=NULL; quads_is_buffer=NULL; quads_mdei=NULL;
+    quads_delete_buffers=NULL;
+    quads_multi_logged=0; quads_mdi_logged=0; quads_mdi_fallback_logged=0;
     quads_reset_mdi_gl_state();
     memset(&quads_tls,0,sizeof(quads_tls));
     mock_ctx=NULL; boundEbo=0; boundArray=0; boundIndirect=0; boundCopyWrite=0;
@@ -351,6 +373,84 @@ int main(int argc,char **argv) {
         CHECK(mdiOrig==o0+6 && quads_mdi.tracked_buf==0 && quads_mdi.elem_cmd_buf==0);
         mock_ctx=&ctx1;
         hUse(0);
+    }
+
+    /* 评审收尾新增：首次 MDI / 换上下文不丢影子、无 EGLContext 仍转换、写入口钩子失效。 */
+    {
+        QuadsBufferData hBufData=(QuadsBufferData)quads_wrap("glBufferData",(GlProc)bufDataFn);
+        QuadsBufferData hBufDataArb=(QuadsBufferData)quads_wrap("glBufferDataARB",(GlProc)bufDataFn);
+        QuadsClearBufferData hClear=(QuadsClearBufferData)quads_wrap("glClearBufferData",(GlProc)clearBufDataFn);
+        QuadsClearBufferSubData hClearSub=(QuadsClearBufferSubData)quads_wrap("glClearBufferSubData",(GlProc)clearBufSubDataFn);
+        QuadsClearNamedBufferData hClearNamed=(QuadsClearNamedBufferData)quads_wrap("glClearNamedBufferData",(GlProc)clearNamedBufDataFn);
+        QuadsClearNamedBufferSubData hClearNamedSub=(QuadsClearNamedBufferSubData)quads_wrap("glClearNamedBufferSubData",(GlProc)clearNamedBufSubDataFn);
+        QuadsCopyNamedBufferSubData hCopyNamed=(QuadsCopyNamedBufferSubData)quads_wrap("glCopyNamedBufferSubData",(GlProc)copyNamedBufSubDataFn);
+        QuadsInvalidateBufferData hInv=(QuadsInvalidateBufferData)quads_wrap("glInvalidateBufferData",(GlProc)invalidateBufFn);
+        QuadsInvalidateBufferSubData hInvSub=(QuadsInvalidateBufferSubData)quads_wrap("glInvalidateBufferSubData",(GlProc)invalidateBufSubFn);
+        CHECK(hBufDataArb && hClear && hClearSub && hClearNamed && hClearNamedSub && hCopyNamed && hInv && hInvSub);
+        QuadsMultiDrawArraysIndirect hMdi=(QuadsMultiDrawArraysIndirect)quads_wrap("glMultiDrawArraysIndirect",(GlProc)mdiOrigFn);
+        CHECK(hMdi==quads_multi_draw_arrays_indirect);
+        int ctx3=3, ctx4=4;
+        uint32_t cmds1[1][4]={{8u,1u,2u,4u}};
+        uint32_t cmds2[1][4]={{16u,1u,0u,0u}};
+        /* 该线程此前从未在 ctx3 下绘制：先 bind/upload 再首次 MDI，必须转换。 */
+        mock_ctx=&ctx3;
+        hBind(0x8F3F,88);
+        hBind(0x8892,88);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        int m0=mdeiCalls, o0=mdiOrig;
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdeiCalls==m0+1 && mdiOrig==o0 && boundEbo==0);
+        /* 换到 ctx4 后先 bind/upload 再 MDI：不得在 MDI 调用点清掉刚建的影子。 */
+        mock_ctx=&ctx4;
+        hBind(0x8F3F,90);
+        hBind(0x8892,90);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds2),cmds2,0x88E0);
+        m0=mdeiCalls; o0=mdiOrig;
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdeiCalls==m0+1 && mdiOrig==o0 && boundEbo==0);
+        /* ARB 上传仍更新影子并转换。 */
+        hBufDataArb(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        m0=mdeiCalls;
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdeiCalls==m0+1 && lastMdeiCmds[0][0]==12u);
+        /* Clear / Invalidate / CopyNamed 写 tracked_buf 后必须失效并回退原函数。 */
+        hClear(0x8892,0x8229u,0x1908u,0x1406u,NULL);
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdiOrig==o0+1 && mdeiCalls==m0+1);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        m0=mdeiCalls; hMdi(7,(const void *)0,1,0); CHECK(mdeiCalls==m0+1);
+        hInv(90);
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdiOrig==o0+2 && mdeiCalls==m0+1);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hCopyNamed(0u,90u,0,0,16);
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdiOrig==o0+3);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hClearSub(0x8892,0x8229u,0,16,0x1908u,0x1406u,NULL);
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdiOrig==o0+4);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hClearNamed(90u,0x8229u,0x1908u,0x1406u,NULL);
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdiOrig==o0+5);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hClearNamedSub(90u,0x8229u,0,16,0x1908u,0x1406u,NULL);
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdiOrig==o0+6);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        hInvSub(90u,0,16);
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdiOrig==o0+7);
+        /* 上下文探测返回 NULL 时仍应转换：走临时 EBO/命令缓冲，绘制后删除。 */
+        mock_ctx=NULL;
+        hBind(0x8F3F,91);
+        hBind(0x8892,91);
+        hBufData(0x8892,(ptrdiff_t)sizeof(cmds1),cmds1,0x88E0);
+        m0=mdeiCalls; o0=mdiOrig;
+        hMdi(7,(const void *)0,1,0);
+        CHECK(mdeiCalls==m0+1 && mdiOrig==o0 && boundEbo==0 && boundIndirect==91);
+        mock_ctx=&ctx1;
     }
     mock_ctx=NULL;
     CHECK(logs==1);

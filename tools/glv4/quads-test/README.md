@@ -8,4 +8,6 @@ pwsh -NoProfile -File tools/glv4/quads-test/run.ps1
 
 测试直接包含生产头文件，模拟真实 GL 入口；不依赖设备、图形库或应用构建。四种平台宏组合应依次输出三次 `target-off PASS` 和一次 `target-on PASS`。正向组还会检查版本和渲染器开关、未写回的状态、当前 VAO 的 EBO 切换、双面填充、两种激发顶点、极限计数、索引内容及每次调用恰好提交一次。
 
-宿主模拟不证明目标编译器宏、设备画面或性能。正式包另需确认 ARM64 OHOS 启动日志 `guard: GLv4 compatibility QUADS enabled for 1.16.5`，并检查标题及世界遮挡。用户可在额外渲染环境变量中设 `MEOW_GL_QUADS=0` 后重启游戏关闭。
+Sodium 的 `glMultiDrawArrays`（Oneshot）与 `glMultiDrawArraysIndirect`（Multidraw）路径同在正向组内：覆盖首次 MDI、换上下文后先 bind/upload 再 MDI、`MEOW_QUADS_CURRENT_CTX` 返回 NULL 时仍转换（临时 EBO/命令缓冲，绘制后删除）、`glBufferDataARB`/`glBufferSubDataARB` 更新影子，以及 `glClearBuffer*`/`glClearNamedBuffer*`/`glCopyNamedBufferSubData`/`glInvalidateBuffer*` 写入口的失效回退。
+
+宿主模拟不证明目标编译器宏、设备画面或性能。正式包另需确认 ARM64 OHOS 启动日志 `guard: GLv4 compatibility QUADS enabled for 1.16.5`、`multiDrawArraysIndirect(QUADS) … ok=1`，并检查标题、世界遮挡与 Sodium Oneshot/Multidraw 场景；若日志出现 `multiDrawArraysIndirect(QUADS) fallback to original (<reason>)`，表示该次 MDI 回退到了原始 `GL_QUADS` 调用（已知边界：首次上传前无影子、映射/直接写等未跟踪路径），需记录原因。用户可在额外渲染环境变量中设 `MEOW_GL_QUADS=0` 后重启游戏关闭。

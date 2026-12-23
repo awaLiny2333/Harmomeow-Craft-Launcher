@@ -43,12 +43,15 @@ typedef struct {
     int cap_u16;
     GLuint ebo_u32;
     int cap_u32;
+    int failed_u16;
+    int failed_u32;
 } meow_quad_ebo_t;
 
 extern glstate_t default_glstate;
 static pthread_mutex_t g_meow_quad_ebo_lock = PTHREAD_MUTEX_INITIALIZER;
 static meow_quad_ebo_t g_meow_quad_ebos[MEOW_QUAD_EBO_SLOTS];
 static __thread meow_quad_ebo_t *tls_meow_quad_ebo = NULL;
+static int g_meow_quad_ebo_full_logged = 0;
 
 static meow_quad_ebo_t *meow_get_quad_ebo(void) {
     glstate_t *st = glstate;
@@ -68,10 +71,46 @@ static meow_quad_ebo_t *meow_get_quad_ebo(void) {
     }
     if (slot && slot->owner == NULL)
         slot->owner = st;
+    if (!slot && !g_meow_quad_ebo_full_logged) {
+        g_meow_quad_ebo_full_logged = 1;
+        fprintf(stderr,
+                "[meow-gl4es] quad EBO slots full (%d); GL_QUADS keeps the client-index fallback\n",
+                MEOW_QUAD_EBO_SLOTS);
+    }
     pthread_mutex_unlock(&g_meow_quad_ebo_lock);
     if (slot)
         tls_meow_quad_ebo = slot;
     return slot;
+}
+
+/* Upload one static quad-index table and let the driver confirm the data store.
+ * A failed glBufferData must not leave a half-created EBO latched in the cache. */
+static int meow_upload_quad_ebo(GLuint ebo, const void *data, GLsizeiptr bytes) {
+    LOAD_GLES(glBufferData);
+    LOAD_GLES(glGetBufferParameteriv);
+    if (!gles_glBufferData)
+        return 0;
+    gles_glBufferData(GL_ELEMENT_ARRAY_BUFFER, bytes, data, GL_STATIC_DRAW);
+    if (!gles_glGetBufferParameteriv)
+        return 1;   /* older/limited loaders: cannot verify, keep the old trust path */
+    GLint actual = 0;
+    gles_glGetBufferParameteriv(GL_ELEMENT_ARRAY_BUFFER, GL_BUFFER_SIZE, &actual);
+    return ((GLsizeiptr)actual == bytes) ? 1 : 0;
+}
+
+static void meow_drop_quad_ebo(GLuint *ebo) {
+    if (!ebo || !*ebo)
+        return;
+    /* If this EBO is the realized one, unbind it before deleting so glstate's
+     * bind_buffer cache never points at a deleted name. */
+    if (glstate->bind_buffer.index == *ebo) {
+        wantBufferIndex(0);
+        realize_bufferIndex();
+    }
+    LOAD_GLES(glDeleteBuffers);
+    if (gles_glDeleteBuffers)
+        gles_glDeleteBuffers(1, ebo);
+    *ebo = 0;
 }
 
 static GLuint meow_ensure_quad_ebo(meow_quad_ebo_t *slot, int need_verts, int is_u32) {
@@ -82,6 +121,8 @@ static GLuint meow_ensure_quad_ebo(meow_quad_ebo_t *slot, int need_verts, int is
             return 0;
         if (slot->ebo_u16 && slot->cap_u16 >= need_verts)
             return slot->ebo_u16;
+        if (slot->failed_u16)
+            return 0;
         const int alloc_verts = MEOW_QUAD_EBO_U16_MAX_VERTS;
         const size_t nidx = ((size_t)alloc_verts / 4u) * 6u;
         GLushort *tmp = (GLushort *)malloc(nidx * sizeof(GLushort));
@@ -97,8 +138,7 @@ static GLuint meow_ensure_quad_ebo(meow_quad_ebo_t *slot, int need_verts, int is
             *(p++) = (GLushort)(j + 3);
         }
         LOAD_GLES(glGenBuffers);
-        LOAD_GLES(glBufferData);
-        if (!gles_glGenBuffers || !gles_glBufferData) {
+        if (!gles_glGenBuffers) {
             free(tmp);
             return 0;
         }
@@ -110,7 +150,12 @@ static GLuint meow_ensure_quad_ebo(meow_quad_ebo_t *slot, int need_verts, int is
         }
         wantBufferIndex(slot->ebo_u16);
         realize_bufferIndex();
-        gles_glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(nidx * sizeof(GLushort)), tmp, GL_STATIC_DRAW);
+        if (!meow_upload_quad_ebo(slot->ebo_u16, tmp, (GLsizeiptr)(nidx * sizeof(GLushort)))) {
+            free(tmp);
+            slot->failed_u16 = 1;
+            meow_drop_quad_ebo(&slot->ebo_u16);
+            return 0;
+        }
         free(tmp);
         slot->cap_u16 = alloc_verts;
         return slot->ebo_u16;
@@ -119,6 +164,8 @@ static GLuint meow_ensure_quad_ebo(meow_quad_ebo_t *slot, int need_verts, int is
             return 0;
         if (slot->ebo_u32 && slot->cap_u32 >= need_verts)
             return slot->ebo_u32;
+        if (slot->failed_u32)
+            return 0;
         long long want = ((long long)need_verts + 4095LL) & ~4095LL;
         long long doubled = (long long)slot->cap_u32 * 2LL;
         if (want < doubled)
@@ -142,8 +189,7 @@ static GLuint meow_ensure_quad_ebo(meow_quad_ebo_t *slot, int need_verts, int is
             *(p++) = j + 3u;
         }
         LOAD_GLES(glGenBuffers);
-        LOAD_GLES(glBufferData);
-        if (!gles_glGenBuffers || !gles_glBufferData) {
+        if (!gles_glGenBuffers) {
             free(tmp);
             return 0;
         }
@@ -155,7 +201,12 @@ static GLuint meow_ensure_quad_ebo(meow_quad_ebo_t *slot, int need_verts, int is
         }
         wantBufferIndex(slot->ebo_u32);
         realize_bufferIndex();
-        gles_glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(nidx * sizeof(GLuint)), tmp, GL_STATIC_DRAW);
+        if (!meow_upload_quad_ebo(slot->ebo_u32, tmp, (GLsizeiptr)(nidx * sizeof(GLuint)))) {
+            free(tmp);
+            slot->failed_u32 = 1;
+            meow_drop_quad_ebo(&slot->ebo_u32);
+            return 0;
+        }
         free(tmp);
         slot->cap_u32 = alloc_verts;
         return slot->ebo_u32;
@@ -901,8 +952,10 @@ void APIENTRY_GL4ES gl4es_glDrawArrays(GLenum mode, GLint first, GLsizei count) 
         free_renderlist(list);
     } else {
         if (mode==GL_QUADS) {
-            /* Meowcraft delta: fast path using per-glstate static GPU EBO for quad-aligned draws. */
+            /* Meowcraft delta: fast path using per-glstate static GPU EBO for quad-aligned draws.
+             * glLockArraysEXT (vao->locked) keeps the ToBuffer path in glDrawElementsCommon. */
             if (!glstate->raster.bm_drawing && hardext.esversion > 1 &&
+                glstate->vao->locked == 0 &&
                 glstate->render_mode != GL_SELECT &&
                 first >= 0 && (first & 3) == 0 &&
                 (long long)first + (long long)count <= (long long)MEOW_QUAD_EBO_U16_MAX_VERTS &&
@@ -1012,6 +1065,7 @@ void APIENTRY_GL4ES gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, co
      * Falls through cleanly to the original loop for unaligned / BGRA / DOUBLE / OOM cases. */
     if (!compiling && !intercept && mode == GL_QUADS &&
         glstate->polygon_mode != GL_POINT &&
+        glstate->vao->locked == 0 &&
         glstate->render_mode != GL_SELECT &&
         hardext.esversion > 1 &&
         !glstate->raster.bm_drawing &&
@@ -1191,7 +1245,9 @@ void APIENTRY_GL4ES gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, co
                     fprintf(stderr, "[meow-gl4es] mda(QUADS) first=%d count=%d primcount=%d uint=%d\n",
                             first, count, primcount, hardext.elementuint);
                 }
-                if (first < 0 || (long long)first + (long long)count > 65535LL) {
+                /* GLushort holds 0..65535, so first+count <= 65536 still fits
+                 * (max index first+count-1); only > 65536 needs the u32 table. */
+                if (first < 0 || (long long)first + (long long)count > 65536LL) {
                     if (hardext.elementuint && first >= 0) {
                         static GLuint *uindices = NULL;
                         static int uindcnt = 0;
@@ -1203,9 +1259,15 @@ void APIENTRY_GL4ES gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, co
                         }
                         if ((uindcnt < count) || (uindfirst != first)) {
                             if (uindcnt < count) {
-                                uindcnt = count;
+                                GLuint *nu = (GLuint*)malloc(sizeof(GLuint)*((size_t)count*3/2));
+                                if (!nu) {
+                                    errorShim(GL_OUT_OF_MEMORY);
+                                    pthread_mutex_unlock(&quads_lock);
+                                    continue;
+                                }
                                 if (uindices) free(uindices);
-                                uindices = (GLuint*)malloc(sizeof(GLuint)*((size_t)uindcnt*3/2));
+                                uindices = nu;
+                                uindcnt = count;
                             }
                             uindfirst = first;
                             GLuint *p = uindices;
@@ -1233,9 +1295,15 @@ void APIENTRY_GL4ES gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, co
                 int realcount = count + (first-realfirst);
                 if((indcnt < realcount) || (indfirst!=realfirst)) {
                     if(indcnt < realcount) {
-                        indcnt = realcount;
+                        GLushort *ni = (GLushort*)malloc(sizeof(GLushort)*((size_t)realcount*3/2));
+                        if (!ni) {
+                            errorShim(GL_OUT_OF_MEMORY);
+                            pthread_mutex_unlock(&quads_lock);
+                            continue;
+                        }
                         if (indices) free(indices);
-                        indices = (GLushort*)malloc(sizeof(GLushort)*(indcnt*3/2));
+                        indices = ni;
+                        indcnt = realcount;
                     }
                     indfirst = realfirst;
                     GLushort *p = indices;

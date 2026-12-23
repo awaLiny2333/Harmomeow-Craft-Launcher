@@ -28,6 +28,13 @@ typedef void (*QuadsBufferStorage)(unsigned, ptrdiff_t, const void *, unsigned);
 typedef void (*QuadsNamedBufferData)(unsigned, ptrdiff_t, const void *, unsigned);
 typedef void (*QuadsNamedBufferSubData)(unsigned, ptrdiff_t, ptrdiff_t, const void *);
 typedef void (*QuadsCopyBufferSubData)(unsigned, unsigned, ptrdiff_t, ptrdiff_t, ptrdiff_t);
+typedef void (*QuadsCopyNamedBufferSubData)(unsigned, unsigned, ptrdiff_t, ptrdiff_t, ptrdiff_t);
+typedef void (*QuadsClearBufferData)(unsigned, unsigned, unsigned, unsigned, const void *);
+typedef void (*QuadsClearBufferSubData)(unsigned, unsigned, ptrdiff_t, ptrdiff_t, unsigned, unsigned, const void *);
+typedef void (*QuadsClearNamedBufferData)(unsigned, unsigned, unsigned, unsigned, const void *);
+typedef void (*QuadsClearNamedBufferSubData)(unsigned, unsigned, ptrdiff_t, ptrdiff_t, unsigned, unsigned, const void *);
+typedef void (*QuadsInvalidateBufferData)(unsigned);
+typedef void (*QuadsInvalidateBufferSubData)(unsigned, ptrdiff_t, ptrdiff_t);
 typedef void *(*QuadsMapBuffer)(unsigned, unsigned);
 typedef void *(*QuadsMapBufferRange)(unsigned, ptrdiff_t, ptrdiff_t, unsigned);
 typedef void (*QuadsDrawRange)(unsigned, unsigned, unsigned, int, unsigned, const void *, int);
@@ -55,6 +62,15 @@ static QuadsNamedBufferData quads_real_named_buffer_data;
 static QuadsNamedBufferSubData quads_real_named_buffer_sub_data;
 static QuadsNamedBufferData quads_real_named_buffer_storage;
 static QuadsCopyBufferSubData quads_real_copy_buffer_sub_data;
+static QuadsCopyNamedBufferSubData quads_real_copy_named_buffer_sub_data;
+static QuadsBufferData quads_real_buffer_data_arb;
+static QuadsBufferSubData quads_real_buffer_sub_data_arb;
+static QuadsClearBufferData quads_real_clear_buffer_data;
+static QuadsClearBufferSubData quads_real_clear_buffer_sub_data;
+static QuadsClearNamedBufferData quads_real_clear_named_buffer_data;
+static QuadsClearNamedBufferSubData quads_real_clear_named_buffer_sub_data;
+static QuadsInvalidateBufferData quads_real_invalidate_buffer_data;
+static QuadsInvalidateBufferSubData quads_real_invalidate_buffer_sub_data;
 static QuadsMapBuffer quads_real_map_buffer;
 static QuadsMapBufferRange quads_real_map_buffer_range;
 static QuadsMapBuffer quads_real_map_named_buffer;
@@ -65,6 +81,7 @@ static int quads_mdi_logged;
 
 /* 追踪 GL_DRAW_INDIRECT_BUFFER 的 CPU 镜像（Sodium 1.16.5 每帧经 ARRAY_BUFFER 上传该缓冲）。 */
 typedef struct {
+    void *mdi_ctx;
     unsigned tracked_buf;
     unsigned cur_array_buf;
     unsigned cur_indirect_buf;
@@ -85,6 +102,7 @@ static QuadsBindBuffer quads_bind_buffer;
 static QuadsBufferData quads_buffer_data;
 static QuadsGetBufferParam quads_get_buffer_param;
 static QuadsIsBuffer quads_is_buffer;
+static QuadsDeleteFn quads_delete_buffers;
 
 /* 仅拦截会改变 quads_select 所查 11 项状态的 GL 入口，置脏后透传真实函数。 */
 static QuadsBindBuffer quads_real_bind_buffer_arb;
@@ -149,6 +167,7 @@ static void quads_mark_dirty(void) {
 }
 
 static void quads_reset_mdi_gl_state(void) {
+    quads_mdi.mdi_ctx = 0;
     quads_mdi.tracked_buf = 0;
     quads_mdi.cur_array_buf = 0;
     quads_mdi.cur_indirect_buf = 0;
@@ -185,6 +204,17 @@ static void *quads_current_context(void) {
 #else
     return NULL;
 #endif
+}
+
+/* 影子缓冲/跟踪状态按 EGLContext 隔离：某次 hook 发现当前 context 变了就先清空旧状态，
+ * 这样新 context 里先 bind/upload 再首次 MDI 时，不会在 MDI 调用点刚建立的状态又被清掉。 */
+static void *quads_mdi_note_context(void) {
+    void *ctx = quads_current_context();
+    if (ctx != NULL && quads_mdi.mdi_ctx != ctx) {
+        quads_reset_mdi_gl_state();
+        quads_mdi.mdi_ctx = ctx;
+    }
+    return ctx;
 }
 
 /* 仅用于单值查询；未写回时不得把未知状态当作 0。 */
@@ -277,7 +307,6 @@ static int quads_select_mode(int first, int count, void **out_ctx) {
     QuadsThreadCache *c = &quads_tls;
     if (c->ctx != ctx) {
         memset(c, 0, sizeof(*c));
-        quads_reset_mdi_gl_state();
         c->ctx = ctx;
         c->ctx_ok = (unsigned char)quads_probe_context(&c->ctx_has_fixed_restart, &c->ctx_quads_follow_pv);
         c->dirty = 1;
@@ -323,10 +352,41 @@ static unsigned quads_ensure_ebo(QuadsThreadCache *c, int pv_first, int use_shor
     quads_get_buffer_param(0x8893, 0x8764, &actual); /* GL_BUFFER_SIZE */
     quads_bind_buffer(0x8893, 0);
     if (!quads_is_buffer(id) || (ptrdiff_t)actual != bytes) {
+        if (quads_delete_buffers) {
+            unsigned dead = id;
+            quads_delete_buffers(1, &dead);
+        }
         *failed = 1;
         return 0;
     }
     *slot = id;
+    return id;
+}
+
+/* 拿不到 EGLContext（无法挂每线程缓存）时的 MDI 临时静态 EBO：每次创建、绘制后删除。
+ * 只在上下文探测失败/未接 EGL 时使用，避免 MDI 因拿不到 ctx 直接回退原始 GL_QUADS 调用。 */
+static unsigned quads_ensure_temp_ebo(int pv_first, int use_short) {
+    if (!quads_gen_buffers || !quads_bind_buffer || !quads_buffer_data ||
+        !quads_get_buffer_param || !quads_is_buffer || !quads_delete_buffers) {
+        return 0;
+    }
+    unsigned id = 0;
+    quads_gen_buffers(1, &id);
+    if (!id) return 0;
+    const void *src = use_short ? (const void *)quads_indices_u16[pv_first]
+                                : (const void *)quads_indices[pv_first];
+    ptrdiff_t bytes = use_short ? (ptrdiff_t)sizeof(quads_indices_u16[0])
+                                : (ptrdiff_t)sizeof(quads_indices[0]);
+    quads_bind_buffer(0x8893, id);
+    quads_buffer_data(0x8893, bytes, src, 0x88E4);
+    int actual = 0;
+    quads_get_buffer_param(0x8893, 0x8764, &actual);
+    quads_bind_buffer(0x8893, 0);
+    if (!quads_is_buffer(id) || (ptrdiff_t)actual != bytes) {
+        unsigned dead = id;
+        quads_delete_buffers(1, &dead);
+        return 0;
+    }
     return id;
 }
 
@@ -364,15 +424,18 @@ static unsigned quads_mdi_target_buf(unsigned target) {
 }
 
 static void quads_mdi_invalidate_target(unsigned target) {
+    quads_mdi_note_context();
     unsigned buf = quads_mdi_target_buf(target);
     if (buf && buf == quads_mdi.tracked_buf) quads_mdi.shadow_valid = 0;
 }
 
 static void quads_mdi_invalidate_buf(unsigned buf) {
+    quads_mdi_note_context();
     if (buf && buf == quads_mdi.tracked_buf) quads_mdi.shadow_valid = 0;
 }
 
 static void quads_mdi_shadow_data(unsigned target, ptrdiff_t size, const void *data) {
+    quads_mdi_note_context();
     unsigned buf = quads_mdi_target_buf(target);
     if (!buf || buf != quads_mdi.tracked_buf) return;
     if (target != 0x8F3F && target != 0x8892) {
@@ -403,6 +466,7 @@ static void quads_mdi_shadow_data(unsigned target, ptrdiff_t size, const void *d
 
 static void quads_mdi_shadow_subdata(unsigned target, ptrdiff_t offset, ptrdiff_t size,
                                      const void *data) {
+    quads_mdi_note_context();
     unsigned buf = quads_mdi_target_buf(target);
     if (!buf || buf != quads_mdi.tracked_buf) return;
     if ((target != 0x8F3F && target != 0x8892) ||
@@ -425,6 +489,18 @@ static void quads_hook_buffer_sub_data(unsigned target, ptrdiff_t offset, ptrdif
                                        const void *data) {
     quads_mdi_shadow_subdata(target, offset, size, data);
     quads_real_buffer_sub_data(target, offset, size, data);
+}
+
+static void quads_hook_buffer_data_arb(unsigned target, ptrdiff_t size, const void *data,
+                                       unsigned usage) {
+    quads_mdi_shadow_data(target, size, data);
+    quads_real_buffer_data_arb(target, size, data, usage);
+}
+
+static void quads_hook_buffer_sub_data_arb(unsigned target, ptrdiff_t offset, ptrdiff_t size,
+                                           const void *data) {
+    quads_mdi_shadow_subdata(target, offset, size, data);
+    quads_real_buffer_sub_data_arb(target, offset, size, data);
 }
 
 static void quads_hook_buffer_storage(unsigned target, ptrdiff_t size, const void *data,
@@ -458,6 +534,51 @@ static void quads_hook_copy_buffer_sub_data(unsigned read_target, unsigned write
     quads_real_copy_buffer_sub_data(read_target, write_target, read_off, write_off, size);
 }
 
+static void quads_hook_copy_named_buffer_sub_data(unsigned read_buffer, unsigned write_buffer,
+                                                  ptrdiff_t read_off, ptrdiff_t write_off,
+                                                  ptrdiff_t size) {
+    quads_mdi_invalidate_buf(write_buffer);
+    quads_real_copy_named_buffer_sub_data(read_buffer, write_buffer, read_off, write_off, size);
+}
+
+static void quads_hook_clear_buffer_data(unsigned target, unsigned internalformat,
+                                         unsigned format, unsigned type, const void *data) {
+    quads_mdi_invalidate_target(target);
+    quads_real_clear_buffer_data(target, internalformat, format, type, data);
+}
+
+static void quads_hook_clear_buffer_sub_data(unsigned target, unsigned internalformat,
+                                             ptrdiff_t offset, ptrdiff_t size,
+                                             unsigned format, unsigned type, const void *data) {
+    quads_mdi_invalidate_target(target);
+    quads_real_clear_buffer_sub_data(target, internalformat, offset, size, format, type, data);
+}
+
+static void quads_hook_clear_named_buffer_data(unsigned buffer, unsigned internalformat,
+                                               unsigned format, unsigned type, const void *data) {
+    quads_mdi_invalidate_buf(buffer);
+    quads_real_clear_named_buffer_data(buffer, internalformat, format, type, data);
+}
+
+static void quads_hook_clear_named_buffer_sub_data(unsigned buffer, unsigned internalformat,
+                                                   ptrdiff_t offset, ptrdiff_t size,
+                                                   unsigned format, unsigned type,
+                                                   const void *data) {
+    quads_mdi_invalidate_buf(buffer);
+    quads_real_clear_named_buffer_sub_data(buffer, internalformat, offset, size, format, type, data);
+}
+
+static void quads_hook_invalidate_buffer_data(unsigned buffer) {
+    quads_mdi_invalidate_buf(buffer);
+    quads_real_invalidate_buffer_data(buffer);
+}
+
+static void quads_hook_invalidate_buffer_sub_data(unsigned buffer, ptrdiff_t offset,
+                                                  ptrdiff_t length) {
+    quads_mdi_invalidate_buf(buffer);
+    quads_real_invalidate_buffer_sub_data(buffer, offset, length);
+}
+
 static void *quads_hook_map_buffer(unsigned target, unsigned access) {
     quads_mdi_invalidate_target(target);
     return quads_real_map_buffer(target, access);
@@ -480,23 +601,45 @@ static void *quads_hook_map_named_buffer_range(unsigned buffer, ptrdiff_t offset
     return quads_real_map_named_buffer_range(buffer, offset, length, access);
 }
 
+static int quads_mdi_fallback_logged;
+
+static void quads_mdi_fallback(unsigned mode, const void *indirect, int drawcount, int stride,
+                               const char *reason) {
+    if (!quads_mdi_fallback_logged) {
+        quads_mdi_fallback_logged = 1;
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "guard: multiDrawArraysIndirect(QUADS) fallback to original (%{public}s) dc=%{public}d",
+                     reason, drawcount);
+    }
+    if (quads_mdi_original)
+        quads_mdi_original(mode, indirect, drawcount, stride);
+}
+
 static void quads_multi_draw_arrays_indirect(unsigned mode, const void *indirect,
                                              int drawcount, int stride) {
+    if (!quads_mdi_original) return;
     if (mode != 7 || drawcount <= 0 || !quads_mdei || !quads_gen_buffers ||
-        !quads_bind_buffer || !quads_buffer_data || !quads_mdi.tracked_buf ||
-        quads_mdi.cur_indirect_buf != quads_mdi.tracked_buf || !quads_mdi.shadow_valid) {
-        quads_mdi_original(mode, indirect, drawcount, stride);
+        !quads_bind_buffer || !quads_buffer_data) {
+        quads_mdi_fallback(mode, indirect, drawcount, stride, "unsupported");
+        return;
+    }
+    /* 先按当前 EGLContext 校正影子状态：换上下文后若新上下文里已先 bind/upload，
+     * 这里的 note 不会清掉它；只有旧状态跨上下文残留时才会清空并回退。 */
+    void *ctx = quads_mdi_note_context();
+    if (!quads_mdi.tracked_buf || quads_mdi.cur_indirect_buf != quads_mdi.tracked_buf ||
+        !quads_mdi.shadow_valid) {
+        quads_mdi_fallback(mode, indirect, drawcount, stride, "no-shadow");
         return;
     }
     size_t step = stride == 0 ? 16u : (size_t)stride;
     size_t off = (size_t)(uintptr_t)indirect;
     if (stride < 0 || step < 16u || (size_t)drawcount > (SIZE_MAX - 16u) / step) {
-        quads_mdi_original(mode, indirect, drawcount, stride);
+        quads_mdi_fallback(mode, indirect, drawcount, stride, "stride");
         return;
     }
     size_t need = (size_t)(drawcount - 1) * step + 16u;
     if (off > quads_mdi.shadow_size || need > quads_mdi.shadow_size - off) {
-        quads_mdi_original(mode, indirect, drawcount, stride);
+        quads_mdi_fallback(mode, indirect, drawcount, stride, "range");
         return;
     }
     uint32_t max_count = 0;
@@ -506,26 +649,22 @@ static void quads_multi_draw_arrays_indirect(unsigned mode, const void *indirect
         if (cmd[0] == 0) continue;
         if (cmd[0] > (uint32_t)QUADS_MAX_VERTICES || (cmd[0] & 3u) ||
             cmd[2] > (uint32_t)INT_MAX - (cmd[0] - 1u)) {
-            quads_mdi_original(mode, indirect, drawcount, stride);
+            quads_mdi_fallback(mode, indirect, drawcount, stride, "cmd");
             return;
         }
         if (cmd[0] > max_count) max_count = cmd[0];
     }
     if (max_count == 0) return;
 
-    void *ctx = quads_current_context();
     int pv_first = 0, ok = 0, prog = -1;
     if (ctx) {
         QuadsThreadCache *c = &quads_tls;
         if (c->ctx != ctx) {
             memset(c, 0, sizeof(*c));
-            quads_reset_mdi_gl_state();
             c->ctx = ctx;
             c->ctx_ok = (unsigned char)quads_probe_context(&c->ctx_has_fixed_restart,
                                                            &c->ctx_quads_follow_pv);
             c->dirty = 1;
-            quads_mdi_original(mode, indirect, drawcount, stride);
-            return;
         }
         if (c->ctx_ok) {
             if (c->dirty) {
@@ -539,6 +678,13 @@ static void quads_multi_draw_arrays_indirect(unsigned mode, const void *indirect
             ok = c->safe_prog;
             pv_first = c->pv_first;
         }
+    } else {
+        /* 拿不到 EGLContext 时仍按次查询 GL 状态，避免整条 MDI 修复永久失效；
+         * 索引走临时 EBO（绘制后即删），只在异常探测路径上付出分配成本。 */
+        unsigned char has_fixed = 0, follow_pv = 0;
+        if (quads_probe_context(&has_fixed, &follow_pv)) {
+            ok = quads_probe_mutable_ex(has_fixed, follow_pv, &prog, &pv_first);
+        }
     }
     if (!quads_mdi_logged) {
         quads_mdi_logged = 1;
@@ -550,23 +696,18 @@ static void quads_multi_draw_arrays_indirect(unsigned mode, const void *indirect
                      c0[0], c0[1], c0[2], c0[3]);
     }
     if (!ok) {
-        quads_mdi_original(mode, indirect, drawcount, stride);
+        quads_mdi_fallback(mode, indirect, drawcount, stride, "state");
         return;
     }
 
     int use_short = max_count <= (uint32_t)QUADS_SHORT_MAX_VERTICES;
     unsigned index_type = use_short ? 0x1403u : 0x1405u;
-    unsigned ebo = quads_ensure_ebo(&quads_tls, pv_first, use_short);
-    if (!ebo) {
-        quads_mdi_original(mode, indirect, drawcount, stride);
-        return;
-    }
     size_t dst_count = (size_t)drawcount;
     if (dst_count > quads_mdi.elem_cmds_cap) {
         size_t new_cap = dst_count < 256u ? 256u : dst_count * 2u;
         uint32_t *nb = (uint32_t *)realloc(quads_mdi.elem_cmds, new_cap * 5u * sizeof(uint32_t));
         if (!nb) {
-            quads_mdi_original(mode, indirect, drawcount, stride);
+            quads_mdi_fallback(mode, indirect, drawcount, stride, "elem-cmds");
             return;
         }
         quads_mdi.elem_cmds = nb;
@@ -582,35 +723,72 @@ static void quads_multi_draw_arrays_indirect(unsigned mode, const void *indirect
         dst[3] = src[2];
         dst[4] = src[3];
     }
-    if (!quads_mdi.elem_cmd_buf) {
-        quads_gen_buffers(1, &quads_mdi.elem_cmd_buf);
+    unsigned cmd_buf = 0;
+    int temp_cmd = 0;
+    if (ctx) {
         if (!quads_mdi.elem_cmd_buf) {
-            quads_mdi_original(mode, indirect, drawcount, stride);
+            quads_gen_buffers(1, &quads_mdi.elem_cmd_buf);
+            if (!quads_mdi.elem_cmd_buf) {
+                quads_mdi_fallback(mode, indirect, drawcount, stride, "elem-cmdbuf");
+                return;
+            }
+        }
+        cmd_buf = quads_mdi.elem_cmd_buf;
+    } else {
+        /* 无 EGLContext 时无法安全复用/校验旧 context 的命令缓冲：本调用临时建、画完删。 */
+        if (!quads_delete_buffers) {
+            quads_mdi_fallback(mode, indirect, drawcount, stride, "elem-cmdbuf");
             return;
         }
+        quads_gen_buffers(1, &cmd_buf);
+        if (!cmd_buf) {
+            quads_mdi_fallback(mode, indirect, drawcount, stride, "elem-cmdbuf");
+            return;
+        }
+        temp_cmd = 1;
+    }
+    unsigned ebo = ctx ? quads_ensure_ebo(&quads_tls, pv_first, use_short)
+                       : quads_ensure_temp_ebo(pv_first, use_short);
+    if (!ebo) {
+        if (temp_cmd) {
+            unsigned dead = cmd_buf;
+            quads_delete_buffers(1, &dead);
+        }
+        quads_mdi_fallback(mode, indirect, drawcount, stride, "ebo");
+        return;
     }
     unsigned prev_indirect = quads_mdi.cur_indirect_buf;
-    quads_bind_buffer(0x8F3F, quads_mdi.elem_cmd_buf);
+    quads_bind_buffer(0x8F3F, cmd_buf);
     quads_buffer_data(0x8F3F, (ptrdiff_t)(dst_count * 5u * sizeof(uint32_t)),
                       quads_mdi.elem_cmds, 0x88E0); /* GL_STREAM_DRAW */
     quads_bind_buffer(0x8893, ebo);
     quads_mdei(4, index_type, (const void *)0, drawcount, 0);
     quads_bind_buffer(0x8893, 0);
     quads_bind_buffer(0x8F3F, prev_indirect);
+    if (!ctx) {
+        unsigned dead_ebo = ebo;
+        unsigned dead_cmd = cmd_buf;
+        quads_delete_buffers(1, &dead_ebo);
+        quads_delete_buffers(1, &dead_cmd);
+    }
 }
 
-/* ---------------- 状态变更钩子（仅置脏并透传） ---------------- */
+/* 状态变更钩子：仅置脏并透传；MDI 相关缓冲的写入口同时失效影子并跟踪上下文。 */
 
 static void quads_track_bind_buffer(unsigned target, unsigned buffer) {
-    if (target == 0x8893) quads_mark_dirty();
-    else if (target == 0x8892) quads_mdi.cur_array_buf = buffer;
-    else if (target == 0x8F37) quads_mdi.cur_copy_write_buf = buffer;
-    else if (target == 0x8F3F) {
-        quads_mdi.cur_indirect_buf = buffer;
-        if (buffer != 0 && buffer != quads_mdi.elem_cmd_buf && quads_mdi.tracked_buf != buffer) {
-            quads_mdi.tracked_buf = buffer;
-            quads_mdi.shadow_size = 0;
-            quads_mdi.shadow_valid = 0;
+    if (target == 0x8893) {
+        quads_mark_dirty();
+    } else if (target == 0x8892 || target == 0x8F37 || target == 0x8F3F) {
+        quads_mdi_note_context();
+        if (target == 0x8892) quads_mdi.cur_array_buf = buffer;
+        else if (target == 0x8F37) quads_mdi.cur_copy_write_buf = buffer;
+        else {
+            quads_mdi.cur_indirect_buf = buffer;
+            if (buffer != 0 && buffer != quads_mdi.elem_cmd_buf && quads_mdi.tracked_buf != buffer) {
+                quads_mdi.tracked_buf = buffer;
+                quads_mdi.shadow_size = 0;
+                quads_mdi.shadow_valid = 0;
+            }
         }
     }
 }
@@ -633,11 +811,13 @@ static void quads_hook_vao_ebo(unsigned vaobj, unsigned buffer) {
 }
 static void quads_hook_delete_buffers(int n, const unsigned *buffers) {
     quads_mark_dirty();
+    quads_mdi_note_context();
     quads_drop_deleted_ebos(n, buffers);
     quads_real_delete_buffers(n, buffers);
 }
 static void quads_hook_delete_buffers_arb(int n, const unsigned *buffers) {
     quads_mark_dirty();
+    quads_mdi_note_context();
     quads_drop_deleted_ebos(n, buffers);
     quads_real_delete_buffers_arb(n, buffers);
 }
@@ -763,6 +943,9 @@ static void quads_init(void) {
     if (!quads_mdei) {
         quads_mdei = (QuadsMultiDrawElementsIndirect)meow_gl_real_proc("glMultiDrawElementsIndirectARB");
     }
+    quads_delete_buffers = (QuadsDeleteFn)meow_gl_real_proc("glDeleteBuffers");
+    if (!quads_delete_buffers)
+        quads_delete_buffers = (QuadsDeleteFn)meow_gl_real_proc("glDeleteBuffersARB");
 
     /* Mesa 25.0.1 zink_compiler.c 的 mapping_last / mapping_first：既保留激发
      * 顶点，又保留非共面四边形及纹理插值所用的对角线。 */
@@ -809,7 +992,6 @@ static void quads_multi_draw_arrays(unsigned mode, const int *first, const int *
         QuadsThreadCache *c = &quads_tls;
         if (c->ctx != ctx) {
             memset(c, 0, sizeof(*c));
-            quads_reset_mdi_gl_state();
             c->ctx = ctx;
             c->ctx_ok = (unsigned char)quads_probe_context(&c->ctx_has_fixed_restart,
                                                            &c->ctx_quads_follow_pv);
@@ -887,11 +1069,26 @@ static GlProc quads_wrap(const char *name, GlProc real) {
         quads_real_buffer_sub_data = (QuadsBufferSubData)real;
         return (GlProc)quads_hook_buffer_sub_data;
     }
+    if (!strcmp(name, "glBufferDataARB")) {
+        quads_real_buffer_data_arb = (QuadsBufferData)real;
+        return (GlProc)quads_hook_buffer_data_arb;
+    }
+    if (!strcmp(name, "glBufferSubDataARB")) {
+        quads_real_buffer_sub_data_arb = (QuadsBufferSubData)real;
+        return (GlProc)quads_hook_buffer_sub_data_arb;
+    }
     if (!strcmp(name, "glBufferStorage")) { quads_real_buffer_storage = (QuadsBufferStorage)real; return (GlProc)quads_hook_buffer_storage; }
     if (!strcmp(name, "glNamedBufferData")) { quads_real_named_buffer_data = (QuadsNamedBufferData)real; return (GlProc)quads_hook_named_buffer_data; }
     if (!strcmp(name, "glNamedBufferSubData")) { quads_real_named_buffer_sub_data = (QuadsNamedBufferSubData)real; return (GlProc)quads_hook_named_buffer_sub_data; }
     if (!strcmp(name, "glNamedBufferStorage")) { quads_real_named_buffer_storage = (QuadsNamedBufferData)real; return (GlProc)quads_hook_named_buffer_storage; }
     if (!strcmp(name, "glCopyBufferSubData")) { quads_real_copy_buffer_sub_data = (QuadsCopyBufferSubData)real; return (GlProc)quads_hook_copy_buffer_sub_data; }
+    if (!strcmp(name, "glCopyNamedBufferSubData")) { quads_real_copy_named_buffer_sub_data = (QuadsCopyNamedBufferSubData)real; return (GlProc)quads_hook_copy_named_buffer_sub_data; }
+    if (!strcmp(name, "glClearBufferData")) { quads_real_clear_buffer_data = (QuadsClearBufferData)real; return (GlProc)quads_hook_clear_buffer_data; }
+    if (!strcmp(name, "glClearBufferSubData")) { quads_real_clear_buffer_sub_data = (QuadsClearBufferSubData)real; return (GlProc)quads_hook_clear_buffer_sub_data; }
+    if (!strcmp(name, "glClearNamedBufferData")) { quads_real_clear_named_buffer_data = (QuadsClearNamedBufferData)real; return (GlProc)quads_hook_clear_named_buffer_data; }
+    if (!strcmp(name, "glClearNamedBufferSubData")) { quads_real_clear_named_buffer_sub_data = (QuadsClearNamedBufferSubData)real; return (GlProc)quads_hook_clear_named_buffer_sub_data; }
+    if (!strcmp(name, "glInvalidateBufferData")) { quads_real_invalidate_buffer_data = (QuadsInvalidateBufferData)real; return (GlProc)quads_hook_invalidate_buffer_data; }
+    if (!strcmp(name, "glInvalidateBufferSubData")) { quads_real_invalidate_buffer_sub_data = (QuadsInvalidateBufferSubData)real; return (GlProc)quads_hook_invalidate_buffer_sub_data; }
     if (!strcmp(name, "glMapBuffer")) { quads_real_map_buffer = (QuadsMapBuffer)real; return (GlProc)quads_hook_map_buffer; }
     if (!strcmp(name, "glMapBufferRange")) { quads_real_map_buffer_range = (QuadsMapBufferRange)real; return (GlProc)quads_hook_map_buffer_range; }
     if (!strcmp(name, "glMapNamedBuffer")) { quads_real_map_named_buffer = (QuadsMapBuffer)real; return (GlProc)quads_hook_map_named_buffer; }

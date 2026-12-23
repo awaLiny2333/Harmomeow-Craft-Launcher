@@ -46,5 +46,9 @@
 - [转换实现](../../libs/meowcraftlib/src/main/cpp/meowcraftbridge/meowglquads.h)按激发顶点约定选择对角线，
   保留原 `first` 作为基顶点。仅处理符合条件的固定管线填充绘制，提交前确认当前 VAO 未绑定索引缓冲；
   状态不符、索引范围不安全或单次超过 262,144 个顶点时，沿用原调用。
+- 同一转换头也承接 Sodium 0.2.0 的 `glMultiDrawArrays`（Oneshot）与 `glMultiDrawArraysIndirect`
+  （Multidraw，支持着色器，经 `glMultiDrawElementsIndirect` 派发）；`GL_QUADS` 单绘制仍只处理固定管线
+  （`CURRENT_PROGRAM == 0`）。MDI 依赖上传影子：无影子（如尚未上传、经 map/未跟踪入口写入）或状态不满足时
+  回退原始调用，并打一行 `multiDrawArraysIndirect(QUADS) fallback to original (<reason>)`。
 - 在仓库根目录运行 `pwsh -NoProfile -File tools/glv4/quads-test/run.ps1` 做[本地桩测试](quads-test/README.md)。
   实机复核需分别检查标题字样、世界遮挡以及同视角的稳定帧率；桩测试不验证 GPU 输出。

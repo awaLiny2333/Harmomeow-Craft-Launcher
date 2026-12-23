@@ -133,10 +133,16 @@ function isLegacyVersion(mcVersion: string): boolean {
   return false;
 }
 
+/** MC 1.16.5（允许 `1.16.5-forge-...` / `1.16.5+...` 这类带后缀的版本号；真 MC 版本号由
+ * `readVersionId()` 解析，实例名/目录名不应传进来）。仅用于已实测的 1.16.5 放行。 */
+export function isMc1165(mcVersion: string): boolean {
+  return /^1\.16\.5(?:$|[-+])/.test(mcVersion);
+}
+
 /**
  * GL guard 是否需要「每次 glTexSubImage2D 后同步」（= 不给它 `MEOW_GUARD_SYNC=none` 时的默认行为）。
  *
- * 实测（见 notes 20-design/glthread-B方案-GL-guard.md §2.2、§2.4）：
+ * 实测（见 notes 20-design/perf/glthread-GL-guard-方案.md §2.2、§2.4）：
  * - **26.x** 在 glthread 下会因 Mesa 的 glthread UAF（`tc_texture_subdata` 不拷贝客户端数据，
  *   延后到 flush 才读）间歇崩溃（~50%）→ **必须每次同步**；
  * - **1.17–1.21.x** 从未因它崩过（数十次实机），而 1.21.10 主菜单会以 **~2800 次/秒**的小图上传
@@ -150,8 +156,8 @@ function isLegacyVersion(mcVersion: string): boolean {
  */
 export function guardNeedsSync(mcVersion: string): boolean {
   // legacy（<1.17）默认走 gl4es、不经过守卫；若用户强制切到 OpenGLv4（compat profile），
-  // 仅放行已实测的 1.16.5，其余版本仍保守同步（宁可慢，不可崩）。
-  if (isLegacyVersion(mcVersion) && mcVersion !== '1.16.5') {
+  // 仅放行已实测的 1.16.5（含带后缀的版本号），其余版本仍保守同步（宁可慢，不可崩）。
+  if (isLegacyVersion(mcVersion) && !isMc1165(mcVersion)) {
     return true;
   }
   const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
