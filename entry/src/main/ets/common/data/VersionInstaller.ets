@@ -13,10 +13,11 @@ import { ASSET_HASH_PREFIX_LENGTH, assetObjectPath, assetsIndexesDir, FORGE_INST
   NEO_INSTALLER_DIR, NEO_JVM_RESULT, NEO_JVM_TOOL_LOG, versionDir, versionJarPath,
   versionJsonPath } from '../constants/Paths';
 import { NEO_INSTALL_ABILITY, NEO_INSTALL_PROCESS_SUFFIX } from '../constants/LaunchContract';
-// 工具 JVM 的平台伪装前缀（**与游戏启动路径同源**的唯一事实源）：定义处是 `LaunchDefaults.ets`
-// 的 `TOOL_JVM_PLATFORM_SPOOF_ARGS`（内含 `SPOOF_OS_NAME` / `SPOOF_OS_VERSION`；游戏侧用法见
-// `MinecraftLauncher.buildLaunchArgv`）。Forge（`runForgeProcessors`）与 NeoForge
-// （`runNeoForgeProcessors`）两处工具 JVM 的 argv 都复用本前缀——工具 JVM 与游戏 JVM 必须伪装成同一个平台。
+// 工具 JVM 的平台伪装前缀与编码参数（**与游戏启动路径同源**的唯一事实源）：定义处是 `LaunchDefaults.ets`
+// 的 `TOOL_JVM_PLATFORM_SPOOF_ARGS`（内含 `SPOOF_OS_NAME` / `SPOOF_OS_VERSION`）与 `JVM_ENCODING_ARGS`
+// （内含 `JVM_FILE_ENCODING`；游戏侧用法见 `MinecraftLauncher.buildLaunchArgv`）。Forge（`runForgeProcessors`）
+// 与 NeoForge（`runNeoForgeProcessors`）两处工具 JVM 的 argv 都复用这两份——工具 JVM 与游戏 JVM 必须伪装成
+// 同一个平台、用同一套编码参数。
 import { TOOL_JVM_PLATFORM_SPOOF_ARGS, JVM_ENCODING_ARGS } from '../constants/LaunchDefaults';
 import { buildNeoForgeProcessorPlans, libraryNames, NeoForgeExpandContext, NeoForgeInstallProfileJson,
   NeoForgeLaunchJson, NeoForgeMergeModuleEntry, NeoForgeProcessorJob, NeoForgeProcessorPlan,
@@ -1546,7 +1547,7 @@ interface ToolJvmRunRequest {
 }
 
 /**
- * 工具 JVM 的完整 argv（`[java, -Dos.*, -Djava.io.tmpdir, -cp, <cp>, <mainClass>, ...args]`）。
+ * 工具 JVM 的完整 argv（`[java, -Dos.*, -D*encoding*, -Djava.io.tmpdir, -cp, <cp>, <mainClass>, ...args]`）。
  *
  * **平台伪装：工具 JVM 与游戏 JVM 必须伪装成同一个平台**。前缀 = 同源常量
  * `TOOL_JVM_PLATFORM_SPOOF_ARGS`（定义处 `constants/LaunchDefaults.ets`，内含 `SPOOF_OS_NAME` /
@@ -1570,6 +1571,8 @@ interface ToolJvmRunRequest {
  * `-Dos.*` 排在其余 `-D` 之前：平台属性须在任何类初始化用到文件系统之前生效。
  * `-Djava.io.tmpdir` 必须指可写沙箱目录（鸿蒙无 /tmp，与游戏路径的注入保持一致）：部分工具
  * （解压 / 落盘中间产物）会用它，默认值在设备上不可写。
+ * 编码参数 `JVM_ENCODING_ARGS` 与游戏同源（见 `LaunchDefaults.ets`）：工具在 Java 8 上会用
+ * `file.encoding` 改默认字符集，在 JDK 26 上 `file.encoding` 是 no-op、`stdout/stderr.encoding` 生效。
  */
 function toolJvmArgv(workDir: string, classpath: string[], mainClass: string, args: string[]): string[] {
   const argv: string[] = ['java', ...TOOL_JVM_PLATFORM_SPOOF_ARGS, ...JVM_ENCODING_ARGS,
