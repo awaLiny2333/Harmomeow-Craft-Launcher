@@ -32,7 +32,7 @@ cd <ws>/ref/lwjgl && git diff > <ws>/Harmomeow-Craft-Launcher/tools/lwjgl2/patch
 
 ## 验证「补丁完整表达改动」（实测 2026-09-11，PASS）
 
-铁律（`notes/00-current/工程与规范.md`）：**断言前自己实跑**。三种检查，从弱到强：
+铁律（[`可复现性标准.md`](../../../../notes/50-engineering/可复现性标准.md)）：**断言前自己实跑**。三种检查，从弱到强：
 
 1. **能应用**：`git -C ref/lwjgl apply --check --cached <patch>`（对 pristine 索引）。
 2. **== 工作区改动**：`git -C ref/lwjgl diff` 与补丁正文（首个 `diff --git` 起）**逐字节一致**；

@@ -3,8 +3,8 @@
 产出 **`liblwjgl.so`**（aarch64 只找此名，不带 64），顶替 MC 1.6.x–1.12.2 缺失的 LWJGL2 native。
 **只编 native**，不重编 MC 的 `lwjgl-2.9.x.jar`。
 
-- **完整设计**：[`../../notes/20-design/lwjgl/LWJGL2自编-方案.md`](../../notes/20-design/lwjgl/LWJGL2自编-方案.md)
-- **完整战役记录（来源/编译/魔改/逐条根因与证据）**：[`../../notes/20-design/lwjgl/LWJGL2-legacy适配-复盘.md`](../../notes/20-design/lwjgl/LWJGL2-legacy适配-复盘.md)
+- **完整设计**：[`../../../notes/20-design/lwjgl/LWJGL2自编-方案.md`](../../../notes/20-design/lwjgl/LWJGL2自编-方案.md)
+- **完整战役记录（来源/编译/魔改/逐条根因与证据）**：[`../../../notes/20-design/lwjgl/LWJGL2-legacy适配-复盘.md`](../../../notes/20-design/lwjgl/LWJGL2-legacy适配-复盘.md)
 - 本地补丁说明：[`patches/README.md`](patches/README.md)
 
 > **JNI_VERSION=19** 跨 2.9.0/2.9.1/2.9.3/2.9.4 一致、JNI 符号稳定 → 一份 native 服务 **1.6.x–1.12.2**（用户实机：**1.6.1 / 1.6.4** / 1.7.10 / 1.8.9 / 1.12.2 可玩）。
@@ -195,11 +195,10 @@ Sys native 在 `DefaultSysImplementation`（`LinuxSysImplementation extends J2SE
 - **全屏动态调整**（15）与**多显示器 B/C 档**（共享块 ABI + 实时监听 + 可能 JNI 自愈）未做。
 - **1.7.10 主菜单偶发局部闪一帧**：用户明确"可先搁置"。
 
-## 8. 可复现性（已实测，非"应该"）
+## 8. 可复现性
 
-**规则**（项目铁律，`notes/00-current/工程与规范.md:126-127`）：声称"逐字节一致 / 可复现 / 已验证"前，必须**本次会话自己实跑**；
-可复现编译的标准 = **≥2（建议 3）次干净重建 + `cmp` 逐字节比对**（不能只比哈希）。历史教训见
-`notes/40-adaptation/openal-ohos.md:112-113`。
+**规则**（[`可复现性标准.md`](../../../notes/50-engineering/可复现性标准.md)）：默认口径 = **同一受控环境**；声称"逐字节一致 / 可复现 / 已验证"前，必须**本次会话自己实跑**；
+可复现验证 = **≥2（建议 3）次独立 clean 重建 + `cmp` 逐字节比对 + 与当前随包/入账件逐字节一致**（见标准全文；不能只比哈希）。
 
 **一键校验**（base 脚本环境无关：源码树与 SDK 都由参数传入）：
 ```sh
@@ -210,14 +209,14 @@ sh tools/lwjgl2/verify_reproducible.sh --src <lwjgl2-src> --sdk-native <sdk-nati
 - **B（`--with-generator`，需 JDK、由人跑）**：快照 `src/generated`/`src/native/generated`/`src/hdrs-meow`
   → 重跑 `generate_sources.sh` → `diff -r`。
 
-**实测（2026-09-11）**：
+**当次验证记录（2026-09-11；现行口径见 §8 / [`可复现性标准.md`](../../../notes/50-engineering/可复现性标准.md)）**：
 - `liblwjgl.so` **3 次干净重建逐字节一致**（`cmp` 通过），sha256
   `df8864669dfc1703598903ae29a9ab70a733f603e8a8600a715939209eb47b11`，322600 B；
 - **不嵌绝对路径、不嵌编译期时间戳**；与随包/装机件**同哈希**；
 - ⇒ 在**同 tag + 同 SDK + 同源码路径**下可复现（输出不含路径/时间，故**构建目录无关**）。
 - **生成物（B 段，实测 2026-09-11，用户跑）**：重跑 `generate_sources.sh` 后
   `src/generated` **472 文件**、`src/native/generated` **222 文件**、`src/hdrs-meow` **25 文件** 全部
-  `diff -r` **逐字节一致** ⇒ **全链（生成 → 编译 → 随包）可复现**。
+  `diff -r` **逐字节一致** ⇒ **当次全链（生成 → 编译 → 随包）一致**。
 
 **共享上下文改动后的单次构建记录（2026-09-29，agent 跑；非复现校验）**：
 - 源码 = 加入"共享上下文"改动（§6 第 17 条）后的 `src-ohos`；命令同 §1 ③（SDK 取 §1「本机配方」）；

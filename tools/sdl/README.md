@@ -316,7 +316,7 @@ Then clean the module build and redeploy (`hvigor` does not track `libs/` add/re
 ```sh
 rm -rf libs/{meowlwjgls,meowjre,meowjrelegacy,meowcraftlib}/build entry/build
 devecocli build --modules entry meowjre meowjrelegacy
-# 部署顺序见 notes/00-current/工程与规范.md §3.1：先装两个 HSP，再装 entry HAP
+# 部署顺序见 notes/50-engineering/构建安装与设备.md §4.1：同版本先装两个 HSP，再装 entry HAP
 ```
 
 ## 6. Limitations / not provided
@@ -336,7 +336,7 @@ devecocli build --modules entry meowjre meowjrelegacy
   and the no-dialog alternative, the paste control, only exists in ArkTS UI).
 - **Opening links**: **implemented** (2026-09-21) — MC >= 26.3 calls `SDLMisc.SDL_OpenURL`,
   which `src/misc/ohos/SDL_sysurl.c` turns into a request file that the ArkTS side picks up
-  (see notes `00-current/架构决策与踩坑.md` §13.3). **MC <= 26.2 is not supported**: there MC
+  (see notes `00-current/决策与不变量.md` §13.3). **MC <= 26.2 is not supported**: there MC
   bypasses every library and runs `xdg-open` itself through `Runtime.exec`, and OHOS exposes
   no native "open a link / start another app" API (see `已知限制与待解.md` §H6).
 - **messagebox / tray**: not implemented by this driver.

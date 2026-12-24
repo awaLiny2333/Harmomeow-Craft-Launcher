@@ -1,8 +1,9 @@
 # tools/ — 自编资产构建工具（总索引）
 
 本目录把 Meowcraft **所有自编/魔改随包件**的构建与打包固化下来，每个子目录自成一体、**路径全参数化**
-（不假设调用者布局），可脱离本工程复用。目标：**别人接手也能 100% 复现**（同 tag + 同 SDK + 同构建路径 →
-逐字节可复现，见各 README 的校验和）。
+（不假设调用者布局），可脱离本工程复用。可复现目标与验收口径见
+[`notes/50-engineering/可复现性标准.md`](../../notes/50-engineering/可复现性标准.md)：**同环境逐字节可复现**
+（同源码 + 同工具链/路径/环境指纹；跨机/换 SDK/换路径不保证），见各 README 的校验和。
 
 > 约定：**javac 必须由人跑**（沙箱内 shell 无可用 JVM）；native(C/C++/CMake/交叉编译) 与 python 打包 agent 可跑。
 > 所有临时/调研产物进 `stuffs/`（勿用 `~/deveco/`）。
@@ -211,7 +212,7 @@ python3 tools/jre8/pack_jre_data.py --home stuffs/research/jdk8/out/home \
 - **native 可复现**：同 tag + 同 SDK + **同 `--src`/`--out` 绝对路径** → 逐字节一致（链接器把输出路径写进 `.dynstr`；换路径同功能、哈希不同）。本工具链的新原生已 **3× 干净重建 `cmp` 一致**（对照 2026-09-11 盘上随包件）：`libSDL3.so`(`5fe4d5d4…`（历史件）；2026-09-21 已并入 Vulkan、失焦暂停、剪贴板写与打开网址，各阶段**从零 3 轮 15 次**逐字节重验；2026-09-23 **输入收尾（最小必需集）轮**：游戏发起的指针移动/归中一律无条件 no-op（`OHOS_WarpMouse`、桥 `meowGrabReset`、`glfwSetCursorPos` 都不写光标槽/不发 motion），出 grab（1→0）边沿强制一次绝对上报（服务「返回游戏」按钮高亮）；同时移除本轮试错/诊断改动（含其共享状态字段，状态块布局回归 HEAD），仅保留一条低频 `WARP ignored` 证明 no-op 生效；1× 重建即 `5f8b551f…`。**2026-09-23 复核修复轮**：出 grab 上报在无事件窗（`win==NULL`）时不再推进 `cLast`（改为可重试，不再退化为 HEAD hover）；`WARP ignored` 加「与 target 无关的硬 1 秒门」（同 1 秒至多一条）；1× 重建即 `5fe4d5d4…`；**2026-09-23 定稿轮：同 tag/SDK/路径 3× 干净重建 `cmp` 逐字节一致（并与随包件一致）**；权威清单见 [`notes/30-supply-chain/assets-digests.txt`](../../notes/30-supply-chain/assets-digests.txt))、`libshaderc.so`(`38f301ba…`〔2026-12-15 为 26.4 SPV 校验重编；3× 干净重建一致〕)、`libspirv-cross.so`(`93ad9907…`)、`liblwjgl.so`(`df886466…`〔2026-09-11 件〕；**当前随包件 = `b6f9106c…`**〔`nCreate` 契约修正后重编，323,368 B；见 `tools/lwjgl2/README.md` §8〕)；其中 `spirv-cross` 需 `SOURCE_DATE_EPOCH`（`tools/shaderc/build_shaderc_meow.sh` 已内置，取 pinned 提交时间）。`libgl4es.so`(`f96d54a5…`；r16，`SONAME=libGL.so.1`) 同路径下**可复现**（见 `tools/gl4es/README.md`；2026-09-27 r16 **2× 干净重建 `cmp` 一致且与随包件一致**）——⚠️ **此结论仅对 r16 成立**：随包件此后已连续换件 —— **雾兜底版** `5c01567d…`（1,259,800 B，tag `2026-09-29-fogfix-reentrant`；取代 `87fc358b…`〔1,260,408 B，tag `2026-09-29-cleanup`〕）⇒ 再换成**每 EGL 上下文隔离版**（tls `f5c2d61f…` → tls2 `ea15f779…`，1,292,568 B，tag `2026-09-29-ctxiso-tls2`）⇒ **r16 = 历史基准；当前随包件 = `ea15f779…`**（该件已同 SDK + 同路径 3× 干净重建 `cmp` 一致）。**VMA / F2 单件**：`liblwjgl_vma.so` release(`479a619f…`，默认 `WORK=stuffs/research/vulkan/vma_build`) 与随包件 `cmp` 一致、`liblwjgl_343.so` F2(`2a6fcf99…`，`libs/meowlwjgls/libs/arm64-v8a/`) —— 见 §2「单件脚本」；VMA 诊断版(`64cba35f…`)仅存在于 `stuffs/`、**不随包**。`tools/jna/rebuild_for_meowcraft.sh` 的 `libjnidispatch.so` 配方 **2× 干净重建一致**（`b8f4c4e8…`，145,024 B；JNA 5.15.0 / ABI 7.0.2），**当前随包件已切换为该产物（2026-12-15，已重做 HSP；26.4 于 2026-12-16 在 2in1 与手机复验通过）**；旧 PoC（`7f7ce2ea…`，170,264 B）只用于 26.4 首次验证（见 `tools/jna/README.md`）。
 - **构建期断言（缺件在发包时拦下，运行期不加防护）**：`pack_extras.py --require <member>`（断言 tar 成员齐，如 `lwjgl-3.4.3.jar`）；
   `install_natives.sh --verify`（断言 `natives.manifest` 每项在盘且 sha 匹配）。缺件属"我们发包可掌控"→ 只在构建期拦，不在运行时查（省开销）。
-- **javac**：任何 `.jar` 步骤沙箱内不可跑，须人在有 JDK 的 shell 执行。
+- **javac**：任何需要编译 Java 源码的 `.jar` 步骤沙箱内不可跑，须人在有 JDK 的 shell 执行（纯 Python 重打/覆盖 jar 如 `pack_jar.py` / `pack_overlay_jar.py` 不受此限）。
 
 ## 5. 权威文档
 
@@ -222,7 +223,7 @@ python3 tools/jre8/pack_jre_data.py --home stuffs/research/jdk8/out/home \
 - 设计/流程：`notes/20-design/launch/launcher净室-设计.md`、`notes/20-design/render/GLFW净室桥-设计.md`、`notes/20-design/lwjgl/LWJGL3世代管理-方案.md`、`notes/20-design/lwjgl/LWJGL3单代收敛-决策依据.md`、`notes/20-design/lwjgl/LWJGL2自编-方案.md`
 - 适配/移植：`notes/40-adaptation/{openal-ohos,ohaudio-backend,freetype-ohos,oshi-cpu-info,launcher-rebuild}.md`
 - 溯源/校验和：`notes/30-supply-chain/{provenance-master.md,assets-digests.txt,per-so-catalog.md}`
-- 现状总览：`notes/00-current/{现状基线.md,架构决策与踩坑.md}`
+- 现状总览：`notes/00-current/{现状基线.md,决策与不变量.md}`
 
 ## 6. 可安全删除的 scratch / 缓存（按配方重建）
 

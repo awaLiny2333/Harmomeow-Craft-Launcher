@@ -125,7 +125,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 
 **The app itself**: open this project in **DevEco** → `devecocli build` (or IDE Build). **Signing material is not committed** — generate it locally via DevEco "Project Structure → Signing Configs → Automatically generate signature".
 
-**Self-built bundled components (`tools/`)**: everything we build or patch ourselves is captured under [`tools/`](tools/), **fully path-parameterized, reusable independently of this project, and byte-reproducible**:
+**Self-built bundled components (`tools/`)**: everything we build or patch ourselves is captured under [`tools/`](tools/), **fully path-parameterized and reusable independently of this project**; the reproducibility goal is **same-environment byte-identical output** (see [`可复现性标准.md`](../notes/50-engineering/可复现性标准.md)):
 
 | Tool | Artifact |
 |---|---|
@@ -138,7 +138,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 
 - Index: [`tools/README.md`](tools/README.md)
 - Convention: **`javac` must be run by a human in a JDK-equipped shell** (DevEco Code in the hiShell cannot use a JVM on HarmonyOS 7.0.0.105 yet); native (CMake / cross-compilation) and python packaging are scriptable.
-- **Reproducibility**: same tag + same SDK + same **absolute** build path → **byte-identical** (most artifacts verified with 3× clean rebuilds + `cmp`).
+- **Reproducibility**: default = **same environment** (same source + toolchain/path/environment fingerprint; see [`可复现性标准.md`](../notes/50-engineering/可复现性标准.md)) → **byte-identical**. Same tag/SDK/path alone is not enough; cross-machine or changed SDK/path is not promised.
 - **Deploy order (3 packages)**: build with `devecocli build --modules entry meowjre meowjrelegacy`; install the two JRE HSPs (`meowjre`, `meowjrelegacy`) first, then the `entry` HAP. `meowcraftlib` / `meowlwjgls` are HARs compiled into the HSPs and are not installed separately. Do not install only the HAP: on 26.4 that can leave the old JRE HSP without the current JNA native and fail with `Loading JNA`. After changing natives, clean the module build and rebuild the HSPs. For a same-version reinstall install HSPs then HAP; when increasing `versionCode` install HAP then HSPs.
 
 ## License
