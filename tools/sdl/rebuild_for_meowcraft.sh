@@ -1,7 +1,7 @@
 #!/bin/sh
 # Meowcraft wrapper around the standalone build_sdl_meow.sh.
 #
-# Uses the SDL fork worktree at ref/SDL-3.4.14 (release-3.4.14), applies the
+# Uses the SDL fork worktree at ref/SDL-3.4.22 (release-3.4.22), applies the
 # OHOS patcher in place, builds libSDL3.so with the native "ohos" video driver,
 # and drops the artifact plus a full log into stuffs/research/sdl/.
 #
@@ -16,8 +16,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJ="$(cd "$HERE/../.." && pwd)"      # Meowcraft project dir
 WS="$(cd "$PROJ/.." && pwd)"           # workspace: holds ref/ and stuffs/
 
-TAG="release-3.4.14"
-SRC="$WS/ref/SDL-3.4.14"
+TAG="release-3.4.22"
+SRC="$WS/ref/SDL-3.4.22"
 BUILD="$WS/stuffs/research/sdl/build-ohos"
 OUT="$WS/stuffs/research/sdl/out"
 LOG="$WS/stuffs/research/sdl/build-ohos.log"

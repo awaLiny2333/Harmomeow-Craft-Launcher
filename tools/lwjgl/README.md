@@ -11,7 +11,7 @@ MC 1.13–26.x), the 3.4.3 natives, the `libffi.a` the 3.4.x core links, and the
 | `lwjgl-3.4.3.jar` (fat merge + the 3.4.x compat shims) | `entry/.../rawfile/meowcraft_extras.tar.gz` member | `build_lwjgl_jar.sh` (+ `pack_extras.py` to assemble the bundle) |
 | `liblwjgl_343.so` / `liblwjgl_343_opengl.so` / `liblwjgl_343_stb.so` (3.4.3) | `libs/meowlwjgls/libs/arm64-v8a/` | `rebuild_for_meowcraft.sh` → `install_natives.sh` (core also carries the **F2** alignment clamp, `build_lwjgl_core_aligned_alloc_fix.sh`) |
 | `liblwjgl_vma.so` (VMA; gen-agnostic) | `libs/meowlwjgls/libs/arm64-v8a/` | `build_lwjgl_vma.sh` (`--release` default = pristine + shipped; `--diagnostic` never shipped) |
-| `libffi.a` (3.8.0) | build input only | `build_libffi.sh` |
+| `libffi.a` (3.8.3) | build input only | `build_libffi.sh` |
 
 > `libmeowcraftbridge.so` (our GLFW/input/render bridge) is **separate** — it supplies
 > every `nglfwXXX` symbol, so there is deliberately **no `liblwjgl_glfw.so`**.
@@ -23,10 +23,10 @@ MC 1.13–26.x), the 3.4.3 natives, the `libffi.a` the 3.4.x core links, and the
 git clone https://github.com/LWJGL/lwjgl3.git ref/lwjgl3
 git -C ref/lwjgl3 worktree add --detach "$PWD/ref/lwjgl3-3.4.3" 3.4.3   # 3.4.x source tree (absolute: -C chdirs first)
 
-# libffi source (3.8.0) for the 3.4.x core native
-curl -sL -o stuffs/research/libffi/libffi-3.8.0.tar.gz \
-  https://github.com/libffi/libffi/releases/download/v3.8.0/libffi-3.8.0.tar.gz
-tar -C stuffs/research/libffi -xzf stuffs/research/libffi/libffi-3.8.0.tar.gz
+# libffi source (3.8.3) for the 3.4.x core native
+curl -sL -o stuffs/research/libffi/libffi-3.8.3.tar.gz \
+  https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz
+tar -C stuffs/research/libffi -xzf stuffs/research/libffi/libffi-3.8.3.tar.gz
 ```
 The stock LWJGL module jars (Maven Central `org.lwjgl:<mod>:<ver>`), `jsr305` and
 `org.jspecify:jspecify` are fetched automatically by `build_lwjgl_jar.sh` (with the
@@ -205,7 +205,7 @@ ever added, carry the still-needed ones into its overlay.
 WS=<workspace>; SDK=<OHOS SDK native dir>      # e.g. SDK=$OHOS_SDK_NATIVE
 
 # --- 3.4.3 (the ONLY modern generation: serves MC 1.13–26.x) ---
-sh tools/lwjgl/build_libffi.sh --src "$WS/stuffs/research/libffi/libffi-3.8.0" \
+sh tools/lwjgl/build_libffi.sh --src "$WS/stuffs/research/libffi/libffi-3.8.3" \
     --sdk-native "$SDK" --out "$WS/stuffs/research/libffi/out-ohos"
 sh tools/lwjgl/build_lwjgl_jar.sh --version 3.4.3 \
     --work "$WS/stuffs/research/lwjgl_build-3.4.3" \
@@ -238,7 +238,8 @@ sh tools/lwjgl/build_lwjgl_core_aligned_alloc_fix.sh --src "$WS/ref/lwjgl3" --sd
   and installed by `install_natives.sh` with a manifest line tagged `common`.
 - **`libSDL3.so` is also generation-agnostic** (no generation tag): MC ≥ 26.3 dropped GLFW and drives
   window/input/GL through SDL3 (`org.lwjgl.sdl`, LWJGL ≥ 3.4.x). It is a **local SDL3 fork** built by
-  `tools/sdl/` (pin `release-3.4.14`, matching the official `libSDL3.so.git` that LWJGL 3.4.3 ships) and
+  `tools/sdl/` (pin `release-3.4.22` on the 3.4 patch line; its ABI stays compatible with the 3.4.14
+  official `libSDL3.so.git` that LWJGL 3.4.3 ships) and
   installed via `install_natives.sh --sdl <file>` (manifest tag `common`). `MeowBundledNameMapper` passes
   `SDL3` through unchanged, so the file keeps the plain name.
 - **`libshaderc.so` / `libspirv-cross.so` are also generation-agnostic** (no generation tag): MC ≥ 26.3's
@@ -299,9 +300,9 @@ cp stuffs/research/meowcraft_extras.tar.gz entry/src/main/resources/rawfile/
 | artifact | sha256 |
 |---|---|
 | `lwjgl-3.4.3.jar` (5 3.4.x compat shims; no `Multi-Release` claim; GL_VERSION-derived version groups; runtime capability-mask interface; NUL-safe self-evidence; **window-focus polling in the GLFW stub**) | `970dbec847d2736d55a1a8a60ef8690592e0722d0da31fb5ab59845c2d7db606` (12,953,332 B, 6185 classes) |
-| `liblwjgl_343.so` / `liblwjgl_343_opengl.so` / `liblwjgl_343_stb.so` (3.4.3; core = **F2** alignment clamp) | `2a6fcf99…` / `e1f1413b…` / `8eb4a1b8…` (pre-F2 core backup `16298280…`) |
+| `liblwjgl_343.so` / `liblwjgl_343_opengl.so` / `liblwjgl_343_stb.so` (3.4.3; core = **F2** alignment clamp) | `e0e321b2…` / `e1f1413b…` / `8eb4a1b8…` (previous core `2a6fcf99…`, pre-F2 `16298280…`) |
 | `liblwjgl_vma.so` (VMA; release = shipped) | `479a619f…` (506,288 B) |
-| `libffi.a` (3.8.0, aarch64-linux-ohos) | `238cadb7bfa70ca5b4f718cc66878f1f3d26107bc6f6b0e272380c3f3f1fda5b` |
+| `libffi.a` (3.8.3, aarch64-linux-ohos) | `af2e61cfd9b86ecf5fd49c9ba02738617247445a928fb9b68eca990215a4a4ad` (120,022 B) |
 | `meowcraft_extras.tar.gz` (shipped; single modern generation + bundled ASM 9.9.1 under `asm9/`; no `launcher.jar`/`gson-for-launcher.jar`; EXTRAS_VERSION=20261001-drop-meow-launcher) | `7c8aa39203ed3bf2c81165a8ac6e2a76195468bcd8a11e1b1267fa9ce60dad07` (12,403,320 B) |
 
 **Reproducibility (each measured by running it twice, 2026-09-20)**: two `build_lwjgl_jar.sh`
@@ -331,7 +332,7 @@ Reproducibility caveats (verified 2026-09-10):
 - `GLCapabilities.java` must be regenerated to match the version the natives are built from
   (slot index contract, above).
 - LWJGL 3.4.x needs `org.jspecify:jspecify` on the javac classpath (auto-fetched) and
-  libffi **3.8.0** at native link time (the stock 3.4.4 lacks `ffi_call_plan_*`).
+  libffi **3.8.0+** at native link time (the stock 3.4.4 lacks `ffi_call_plan_*`).
 - `lwjgl-lwjglx` and `nanovg` are dropped (dead for MC ≥ 1.17; `--with-lwjglx` re-adds lwjglx). For
   LWJGL ≥ 3.4.x the `sdl`/`vma`/`spvc`/`shaderc` bindings **are** merged (MC ≥ 26.3's SDL3 +
   `renderpearl`); their natives ship separately (`libSDL3.so`, `libshaderc.so`, `libspirv-cross.so`).

@@ -302,7 +302,7 @@
     },
     {
       "name": "version_edit_renderer_hint",
-      "value": "推荐 = ≥26.3 Vulkan；其余按版本/设备选 GL 或 GL4ES"
+      "value": "推荐 = ≥26.3 Vulkan（无桌面 GL 时 26.2 也推荐 Vulkan）；其余按版本/设备选 GL 或 GL4ES"
     },
     {
       "name": "version_edit_java_label",

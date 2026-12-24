@@ -36,8 +36,9 @@ export function isDesktopGlExpected(): boolean {
  * - **1.17–26.1**：有系统桌面 GL 的设备（2in1/tablet）→ **GL guard**（`libmeowglguard.so`，
  *   透传到 `libGLv4.so`/Zink）；其它设备（如 phone）→ **gl4es core**（ES 3.2）。26.1 / 26.1.2 实测
  *   GL4ES core 可正常进世界游玩。
- * - **26.2**：有系统桌面 GL 的设备 → **GL guard**；**无桌面 GL 的设备不支持**（GL4ES 在 26.2 启动期
- *   SIGSEGV，§C19）；Vulkan 可选（显式选）。自动档不会把 26.2 的其它设备导向 GL4ES。
+ * - **26.2**：有系统桌面 GL 的设备 → **GL guard**；**无桌面 GL 的设备（手机/其它）自动档 →
+ *   Vulkan**（GL4ES 在 26.2 启动期 SIGSEGV，§C19；系统桌面 GL 不存在 ⇒ 只能走 Vulkan）。
+ *   自动档不会把 26.2 的其它设备导向 GL4ES。
  * - **≤1.16**：MC 用固定管线 GL。**legacy GLv4 兼容版本（当前 1.15.x / 1.16.x）在 2in1/tablet 的自动档
  *   改走系统桌面 GL（OpenGLv4 compat，由 GL guard 的 `GL_QUADS` 兼容路径兜底）**；其余 ≤1.16
  *   （1.14 及更早，以及无桌面 GL 的手机等设备上的 1.15.x / 1.16.x）→ **gl4es**（自编，桌面 GL→原生
@@ -95,15 +96,25 @@ export function supportsVulkanBackend(mcVersion: string): boolean {
 }
 
 /**
- * 「自动（推荐）」是否该先试 Vulkan：**MC ≥26.3**（手机/2in1/tablet 一致）。
+ * 「自动（推荐）」是否该先试 Vulkan：
+ * - **MC ≥26.3**：手机/2in1/tablet 一致；
+ * - **MC 26.2**：仅当设备**没有系统桌面 GL**（如 phone；`isDesktopGlExpected()` 为假）时 → Vulkan；
+ *   有桌面 GL 的 2in1/tablet 仍走桌面 GL。
  *
  * 26.3 起 renderpearl 改用 SDL3 建 GL 上下文，旧 gl4es 桥（GLFW/EGL 路径）接不上；26.4 更是
  * 直接用 SDL 默认 GL 库，忽略 `-Dorg.lwjgl.opengl.libname`。因此把自动档改为 Vulkan 主选，
- * 避免自动落到不可用的 GL4ES；显式选择其它后端仍然尊重。
+ * 避免自动落到不可用的 GL4ES；26.2 在无桌面 GL 的设备上没有可用 GL（GL4ES 启动期 SIGSEGV），
+ * 同理自动改走 Vulkan。显式选择其它后端仍然尊重。
  */
 function autoPrefersVulkan(mcVersion: string): boolean {
   const v = parseMcMajorMinor(mcVersion);
-  return v !== null && (v.major > 26 || (v.major === 26 && v.minor >= 3));
+  if (v === null) {
+    return false;
+  }
+  if (v.major > 26 || (v.major === 26 && v.minor >= 3)) {
+    return true;
+  }
+  return v.major === 26 && v.minor === 2 && !isDesktopGlExpected();
 }
 
 /**
@@ -125,7 +136,7 @@ function isGl4esCoreSupported(mcVersion: string): boolean {
   return v.major === 26 && v.minor === 1;
 }
 
-/** 把 auto 在 ≥26.3 上解析成显式 Vulkan；其它情况原样返回。 */
+/** 把 auto 在 ≥26.3（以及无桌面 GL 设备上的 26.2）解析成显式 Vulkan；其它情况原样返回。 */
 function resolveRendererBackend(mcVersion: string, backend: string): string {
   return backend === RENDERER_AUTO && autoPrefersVulkan(mcVersion)
     ? RENDERER_BACKEND_VULKAN
@@ -136,7 +147,8 @@ function resolveRendererBackend(mcVersion: string, backend: string): string {
  * 启动时**是否真会要求 MC 去试 Vulkan** —— 唯一门控，`GameLauncher` 与 UI 副行共用。
  *
  * 两个条件：
- * 1. 生效后端为 `vulkan`：显式选择，或「自动（推荐）」在 ≥26.3 被解析成 Vulkan；
+ * 1. 生效后端为 `vulkan`：显式选择，或「自动（推荐）」在 ≥26.3（及无桌面 GL 设备上的 26.2）
+ *    被解析成 Vulkan；
  * 2. MC 版本 ≥26.2（`supportsVulkanBackend`）—— 更老的版本不认 `--graphicsBackend`，
  *    传了会让 MC 的参数解析失败。
  *
@@ -246,7 +258,7 @@ export function rendererForVersion(mcVersion: string, backend: string): Renderer
   // 「后端」覆盖只切换 lib/env，不改变 profile 语义（否则 1.16.5 选 OpenGLv4 会被 core 拒而崩）。
   const legacy = isLegacyVersion(mcVersion);
   const glProfile = legacy ? 'compat' : 'core';
-  // auto 在 ≥26.3 解析为 Vulkan；显式选择（含 GL4ES）不改写。
+  // auto 在 ≥26.3（及无桌面 GL 设备上的 26.2）解析为 Vulkan；显式选择（含 GL4ES）不改写。
   const effectiveBackend = resolveRendererBackend(mcVersion, backend);
   if (effectiveBackend === RENDERER_BACKEND_VULKAN) {
     // 要求 MC 先试 Vulkan；**GL 侧与 auto 同规则**（同一设备门）：2in1/tablet 用桌面 GL；
@@ -282,7 +294,7 @@ export function rendererForVersion(mcVersion: string, backend: string): Renderer
   if (effectiveBackend === RENDERER_ENV) {
     return new RendererChoice(RENDERER_LIB, RENDERER_ENV, glProfile, '', '');
   }
-  // 自动（推荐）在 <26.3 上的分流：
+  // 自动（推荐）在 <26.3 上的分流（26.2 且无桌面 GL 已在上方解析为 Vulkan）：
   //   1. legacy 且属于 GLv4 兼容版本（当前 1.15.x / 1.16.x；profile 仍为 compat）：
   //      - 2in1 / tablet → 系统桌面 GL（OpenGLv4 compat，靠 GL guard 的 GL_QUADS 兼容路径兜底）
   //      - 其它设备（无桌面 GL，如 phone）→ gl4es FPE
@@ -290,9 +302,9 @@ export function rendererForVersion(mcVersion: string, backend: string): Renderer
   //   3. 现代版本（1.17–26.1）：
   //      - 2in1 / tablet → 系统桌面 GL（core）
   //      - 其它设备 → gl4es core（MEOW_GL3）
-  //   4. 26.2：
+  //   4. 26.2（仅剩有桌面 GL 的情况）：
   //      - 2in1 / tablet → 系统桌面 GL（core）
-  //      - 其它设备 → 无可用 GL（GL4ES 在 26.2 启动期 SIGSEGV）；自动档不导向 GL4ES
+  //      （无桌面 GL 的 26.2 已在上方解析为 Vulkan；GL4ES 在 26.2 启动期 SIGSEGV）
   if (legacy) {
     if (isLegacyGlv4CompatVersion(mcVersion) && isDesktopGlExpected()) {
       return new RendererChoice(RENDERER_LIB, RENDERER_ENV, glProfile, '', '');
@@ -307,6 +319,6 @@ export function rendererForVersion(mcVersion: string, backend: string): Renderer
       'MEOW_GL3=1\nMEOW_STRICT_CAPS=1');
   }
   // 26.2+ 无桌面 GL：GL4ES 不支持；返回桌面 GL 选择，设备缺 libGLv4 时由启动期明确失败
-  // （Vulkan 需显式选择；≥26.3 的自动档已在上面解析为 Vulkan，不会到这里）。
+  // （≥26.3 与无桌面 GL 的 26.2 自动档已在上面解析为 Vulkan，不会到这里）。
   return new RendererChoice(RENDERER_LIB, RENDERER_ENV, glProfile, '', '');
 }

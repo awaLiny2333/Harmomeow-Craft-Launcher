@@ -82,14 +82,18 @@ REPLACEMENTS = [
         "using MeowBufferQueueState = SLOHBufferQueueState;\n"
         "using MeowDataLocator_BufferQueue = SLDataLocator_BufferQueue;\n"
         "#define MEOW_SL_IID_BUFFERQUEUE SL_IID_OH_BUFFERQUEUE\n"
+        "#define MEOW_SL_IID_BUFFERQUEUE_LOAD SL_IID_OH_BUFFERQUEUE\n"
         "#define MEOW_SL_DATALOCATOR_BUFFERQUEUE SL_DATALOCATOR_BUFFERQUEUE\n"
         "#else\n"
         "using MeowBufferQueueItf = SLAndroidSimpleBufferQueueItf;\n"
         "using MeowBufferQueueState = SLAndroidSimpleBufferQueueState;\n"
         "using MeowDataLocator_BufferQueue = SLDataLocator_AndroidSimpleBufferQueue;\n"
         "#define MEOW_SL_IID_BUFFERQUEUE SL_IID_ANDROIDSIMPLEBUFFERQUEUE\n"
+        "#define MEOW_SL_IID_BUFFERQUEUE_LOAD SL_IID_ANDROIDSIMPLEBUFFERQUEUE\n"
         "#define MEOW_SL_DATALOCATOR_BUFFERQUEUE SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE\n"
         "#endif\n"
+        "#define MEOW_STR2(x) #x\n"
+        "#define MEOW_STR(x) MEOW_STR2(x)\n"
         "\nnamespace {\n",
         1,
     ),
@@ -288,6 +292,19 @@ def patch(path):
     text = re.sub(r'[ \t]*MAGIC\(SL_IID_ANDROIDCONFIGURATION\);[ \t]*\\\n', '', text)
     text = re.sub(r'#define SL_IID_ANDROIDCONFIGURATION \(\*pSL_IID_ANDROIDCONFIGURATION\)\n',
                   '', text)
+
+    # 1.24.x stringifies the macro argument directly (#f), which does not expand
+    # MEOW_SL_IID_BUFFERQUEUE; it would dlsym "MEOW_SL_IID_BUFFERQUEUE" instead
+    # of the real OHOS/Android IID. Load through a separate alias and use
+    # two-level stringification for the dynload table.
+    text = text.replace("MAGIC(MEOW_SL_IID_BUFFERQUEUE);",
+                        "MAGIC(MEOW_SL_IID_BUFFERQUEUE_LOAD);")
+    text = text.replace("#define MEOW_SL_IID_BUFFERQUEUE (*pMEOW_SL_IID_BUFFERQUEUE)",
+                        "#define MEOW_SL_IID_BUFFERQUEUE (*pMEOW_SL_IID_BUFFERQUEUE_LOAD)")
+    text = text.replace("GetSymbol(sles_handle, #f)",
+                        "GetSymbol(sles_handle, MEOW_STR(f))")
+    text = text.replace('missing_syms += "\\n" #f;',
+                        'missing_syms += "\\n" MEOW_STR(f);')
 
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)

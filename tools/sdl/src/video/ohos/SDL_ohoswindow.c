@@ -189,6 +189,34 @@ void OHOS_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
     }
 }
 
+/*
+ * SDL 3.4.16 changed SDL_SetWindowBordered/Resizable/AlwaysOnTop to return
+ * SDL_Unsupported when the video driver leaves the hook NULL (3.4.14 returned
+ * true and only updated SDL's flags). Our window is the external ArkTS
+ * OHNativeWindow, so these properties cannot be changed from SDL; install
+ * no-op hooks to preserve the pre-3.4.16 return value and flag semantics.
+ */
+void OHOS_SetWindowBordered(SDL_VideoDevice *_this, SDL_Window *window, bool bordered)
+{
+    (void)_this;
+    (void)window;
+    (void)bordered;
+}
+
+void OHOS_SetWindowResizable(SDL_VideoDevice *_this, SDL_Window *window, bool resizable)
+{
+    (void)_this;
+    (void)window;
+    (void)resizable;
+}
+
+void OHOS_SetWindowAlwaysOnTop(SDL_VideoDevice *_this, SDL_Window *window, bool on_top)
+{
+    (void)_this;
+    (void)window;
+    (void)on_top;
+}
+
 /* MC's SDL_SetWindowFullscreen arrives here. We never resize an external window;
  * instead we forward the request to the ArkTS window owner (the same
  * maximize()/recover() chain the GLFW path used) and report success so SDL core

@@ -30,7 +30,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | 1.6.x – 1.12.2 | 自编 LWJGL2 + gl4es（GLES） | ✅ |
 | 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es（GLES）；2in1/tablet 自动档下 1.15.x/1.16.x 走系统桌面 GL（OpenGLv4 compat + `MEOW_GL_QUADS=1`） | ✅ |
 | 1.17 – 26.1 | LWJGL 3.4.3 + 系统桌面 GL（Zink） / 无桌面 GL 设备走 gl4es core | ✅ |
-| 26.2 | LWJGL 3.4.3 + 系统桌面 GL（Zink）；可选 Vulkan（GL4ES 不支持） | ✅ |
+| 26.2 | LWJGL 3.4.3 + 系统桌面 GL（Zink）；无桌面 GL 的设备（手机等）自动 Vulkan；GL4ES 不支持 | ✅ |
 | ≥ 26.3 | 自编 SDL3 + `ohos` 驱动（默认 Vulkan；可回退 GL） | ✅ |
 
 ## 功能
@@ -41,7 +41,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 **版本管理**
 - **在线下载 / 安装原版**任意版本（BMCLAPI／官方源切换、正式版/快照/其他过滤）。
 - **逐版本「版本隔离」**开关：存档 / 选项 / 日志落版本目录，与其它版本互不干扰（与 HMCL / PCL 同构，所以 `.minecraft` 目录互相兼容！）。
-- 逐版本**渲染后端**选择（根据版本推荐 / OpenGLv4（现代 / 桌面级） / GL4ES（低版本 / 兼容） / Vulkan（26.2+ / 实验））；**推荐在 MC ≥ 26.3 上默认使用 Vulkan**；GL4ES 覆盖 1.17–26.1（core 后端），26.2+ 不支持（26.2 用 GL4ES 启动期崩溃）。
+- 逐版本**渲染后端**选择（根据版本推荐 / OpenGLv4（现代 / 桌面级） / GL4ES（低版本 / 兼容） / Vulkan（26.2+ / 实验））；**推荐在 MC ≥ 26.3 上默认使用 Vulkan；26.2 在无桌面 GL 的设备（手机等）上也默认推荐 Vulkan**；GL4ES 覆盖 1.17–26.1（core 后端），26.2+ 不支持（26.2 用 GL4ES 启动期崩溃）。
 
 **Mod loader（模组加载器）**
 - **安装 Fabric**：列表实时取自 FabricMC 元数据 —— Fabric 官方提供 loader 的游戏版本都能装。Fabric 元数据 / 库取自 FabricMC、**支持 BMCLAPI 镜像**；且 **mod loader 下载源与游戏下载源相互独立**。
@@ -109,11 +109,11 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | OpenJDK / JRE（legacy） | 8u504-b01（Eclipse Adoptium Temurin 8，glibc；二进制魔改 + 自编 `libjli`/`libjvm`） | GPL-2.0 + Classpath-Exception | ✅ | **随包第二套 JRE（Java 8）**，服务 legacy 段（Forge ≤ 1.16）；**全自持（零黑箱）**——见 `tools/jre8/` |
 | LWJGL | 3.4.3 / 2.9.3 | BSD-3 | ✅ | **现代单代（3.4.3，含 3.4.x 兼容 shim）+ legacy LWJGL2**，按 MC 版本选代 |
 | OpenAL Soft | 1.24.3 | LGPL-2.0+ | ✅ | OHAudio 后端 |
-| FreeType | 2.13.3 | FTL | ✅ | 字体渲染 |
-| SDL3 | `release-3.4.14`（fork） | Zlib | ✅ | MC ≥ 26.3 平台绑定 |
+| FreeType | 2.15.0 | FTL | ✅ | 字体渲染 |
+| SDL3 | `release-3.4.22`（fork） | Zlib | ✅ | MC ≥ 26.3 平台绑定 |
 | shaderc / SPIRV-Cross | 按 LWJGL 3.4.3 钉版 | Apache-2.0 | ✅ | MC ≥ 26.3 `renderpearl` |
 | gl4es | v1.1.7 | MIT | ✅ | ≤ 1.16 / legacy 固定管线 + GL3 core 后端（1.17–26.1） |
-| libffi | 3.8.0 / 3.4.4 | MIT | （链接进 lwjgl / JNA native） | LWJGL ≥ 3.4 依赖；JNA 5.15.0 自带 3.4.4 |
+| libffi | 3.8.3 / 3.4.4 | MIT | （链接进 lwjgl / JNA native） | LWJGL ≥ 3.4 依赖；JNA 5.15.0 自带 3.4.4 |
 | JNA native | 5.15.0（native ABI 7.0.2） | Apache-2.0 | ✅ | 仅 `libjnidispatch.so`；JNA jar 由游戏的 libraries 提供——MC 26.4 启动时硬加载 JNA |
 | oshi | 5.7–6.9 + 7.7.2 FFM + 1.1 | MIT | ✅ | CPU 信息补丁（7.7.2 FFM 覆盖 `oshi-common`） |
 | ASM | 9.9.1（`org.ow2.asm` ×5） | BSD-3 | ✅ | 启动期 ASM 覆盖：让「声明的 ASM 读不懂随包 JRE 类文件」的 Forge 世代也能启动（见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) §7） |

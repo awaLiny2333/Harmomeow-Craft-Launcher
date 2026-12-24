@@ -182,8 +182,9 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     versionId, isolated ? 'on' : 'off', runDir);
   const cpuChip = readCpuChip();
   // 渲染后端按**版本 json 的内部 id**（真 MC 版本号）选：≥26.3 自动档 → Vulkan；
-  // 1.17–26.1 自动档 → 桌面 GL（无桌面 GL 设备 gl4es core）；26.2 → 仅桌面 GL
-  // （GL4ES 在 26.2 启动期 SIGSEGV；≥26.2 可选 Vulkan）；1.15.x/1.16.x 在桌面设备走 GLv4 compat；
+  // 1.17–26.1 自动档 → 桌面 GL（无桌面 GL 设备 gl4es core）；26.2 → 有桌面 GL 走桌面 GL，
+  // 无桌面 GL（手机等）自动档 → Vulkan（GL4ES 在 26.2 启动期 SIGSEGV；≥26.2 可选 Vulkan）；
+  // 1.15.x/1.16.x 在桌面设备走 GLv4 compat；
   // 其余 ≤1.16 → gl4es/GLES。
   // 注意：versionId 现在是实例名（目录名，玩家可任取），不能拿它判版本。
   const mcVersion = readVersionId(jsonPath);
