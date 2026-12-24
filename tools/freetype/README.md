@@ -42,7 +42,7 @@ SDK 不在默认位置时用 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOME/.harmonybr
 | 导出 | 220 个 `FT_/FTC_/TT_`；与 2.13.3 全量导出 diff 为空 |
 | 大小 / sha256 | 741,872 B；`2bf3b634ff2caf7f43329b10327a76d090f77349d5fe29aa056373cc8c5dc4fd` |
 | 可复现 | **2× 同路径 clean rebuild + `cmp` 一致**；候选件在当时 3 条不同路径构建亦同哈希 |
-| 实机 | **待用户验收**（旧 2.13.3 件曾验收 MC 字体正常） |
+| 实机 | 当前件随两个 HSP 装入；26.4/26.3 常规启动已确认；含 TTF 资源包的字体路径未专项验收（旧 2.13.3 件曾验收 MC 字体正常） |
 
 ## 相关
 - 溯源：`notes/30-supply-chain/provenance-master.md` §4、`per-so-catalog.md` §B

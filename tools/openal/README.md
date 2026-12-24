@@ -117,7 +117,7 @@ SDK 不在默认位置时用环境变量 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOM
 | 导出 | 33 个 `alc*` + 179 个 `al*`（含 3 个 `alcEvent*SOFT`） |
 | sha256 / 大小 | `a404ed8690afa7872404ced0c6b83a8df605e6f402e8e223176bdd20d8866ccf` / 1,201,920 B |
 | 可复现 | 2× clean rebuild + `cmp` 一致（2026-12-24） |
-| 实机 | 待用户验收（默认 OHAudio 路径与此前一致；OpenSL 回退需 `ALSOFT_DRIVERS=opensl` 专项验证） |
+| 实机 | 默认 OHAudio 路径与此前一致（26.4.1/26.4/26.3 常规启动已确认）；`ALSOFT_DRIVERS=opensl` 回退符号已修、待专项验证 |
 
 ## 相关
 

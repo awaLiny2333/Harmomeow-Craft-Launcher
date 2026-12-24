@@ -233,7 +233,7 @@ git -C ref/SDL-3.4.22 checkout -- .     # worktree back to pristine release-3.4.
 > built from SDL `release-3.4.22` + the current OHOS driver (including the 3.4.22
 > `SetWindowBordered`/`SetWindowResizable`/`SetWindowAlwaysOnTop` compatibility
 > hooks). Installed as `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so`; user device
-> verification pending. See §4e.
+> confirmed on 26.4.1/26.4 OpenGLv4, 26.3 OpenGLv4 and 26.4.1 Vulkan. See §4e.
 >
 > **Previous artifact (2026-12-16):** sha256 `0a06065a5afb7ee82be3c4917b0fe1d58ef69176d836a23d56a828a903642dfa`, 2,045,824 B,
 > with the 2026-12-15 per-window startup RESIZED announcement / shared-EGL-surface resize
