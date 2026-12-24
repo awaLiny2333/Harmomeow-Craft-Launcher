@@ -142,6 +142,9 @@ static SDL_VideoDevice *OHOS_CreateDevice(void)
     device->ShowWindow = OHOS_ShowWindow;
     device->HideWindow = OHOS_HideWindow;
     device->SetWindowFullscreen = OHOS_SetWindowFullscreen;
+    device->SetWindowBordered = OHOS_SetWindowBordered;
+    device->SetWindowResizable = OHOS_SetWindowResizable;
+    device->SetWindowAlwaysOnTop = OHOS_SetWindowAlwaysOnTop;
 
     /* We do not let SDL resize the window to the display mode; the real size comes
      * from ArkTS (maximize/recover) via OHOS_SyncSurfaceSize. Telling SDL we send

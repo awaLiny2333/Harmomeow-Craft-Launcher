@@ -110,7 +110,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | LWJGL | 3.4.3 / 2.9.3 | BSD-3 | ✅ | **现代单代（3.4.3，含 3.4.x 兼容 shim）+ legacy LWJGL2**，按 MC 版本选代 |
 | OpenAL Soft | 1.24.3 | LGPL-2.0+ | ✅ | OHAudio 后端 |
 | FreeType | 2.13.3 | FTL | ✅ | 字体渲染 |
-| SDL3 | `release-3.4.14`（fork） | Zlib | ✅ | MC ≥ 26.3 平台绑定 |
+| SDL3 | `release-3.4.22`（fork） | Zlib | ✅ | MC ≥ 26.3 平台绑定 |
 | shaderc / SPIRV-Cross | 按 LWJGL 3.4.3 钉版 | Apache-2.0 | ✅ | MC ≥ 26.3 `renderpearl` |
 | gl4es | v1.1.7 | MIT | ✅ | ≤ 1.16 / legacy 固定管线 + GL3 core 后端（1.17–26.1） |
 | libffi | 3.8.0 / 3.4.4 | MIT | （链接进 lwjgl / JNA native） | LWJGL ≥ 3.4 依赖；JNA 5.15.0 自带 3.4.4 |

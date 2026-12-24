@@ -45,6 +45,9 @@ extern void OHOS_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window);
 extern void OHOS_GetWindowSizeInPixels(SDL_VideoDevice *_this, SDL_Window *window, int *w, int *h);
 extern void OHOS_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window);
 extern void OHOS_HideWindow(SDL_VideoDevice *_this, SDL_Window *window);
+extern void OHOS_SetWindowBordered(SDL_VideoDevice *_this, SDL_Window *window, bool bordered);
+extern void OHOS_SetWindowResizable(SDL_VideoDevice *_this, SDL_Window *window, bool resizable);
+extern void OHOS_SetWindowAlwaysOnTop(SDL_VideoDevice *_this, SDL_Window *window, bool on_top);
 
 /* Fullscreen: forward MC's SDL_SetWindowFullscreen to the ArkTS maximize/recover
  * chain (via the bridge's plain-C request) and let SDL core track the flag/events. */

@@ -1,6 +1,6 @@
 # tools/sdl — self-built OHOS SDL3 (`libSDL3.so`) with a native `ohos` driver
 
-Builds our SDL fork (**tag `release-3.4.14`**) into a `libSDL3.so` whose video
+Builds our SDL fork (**tag `release-3.4.22`**) into a `libSDL3.so` whose video
 subsystem has a real, first-class **`ohos`** driver (external `OHNativeWindow` +
 desktop GL via our EGL recipe) plus mouse hooks, and an `ohos` input pump. This
 is the platform binding for **Minecraft 26.3**, which dropped GLFW for SDL3.
@@ -10,7 +10,7 @@ The driver bridges SDL to the window/EGL/input layer that Meowcraft's ArkTS +
 
 ## 0. Sources (where to pull what)
 
-The wrapper expects an SDL worktree at **`ref/SDL-3.4.14`** (workspace level,
+The wrapper expects an SDL worktree at **`ref/SDL-3.4.22`** (workspace level,
 never inside the app repo). It is **not kept in the tree** — it is a `git
 worktree` derived from `ref/SDL`, regenerable in one command (and the wrapper
 patches it in place, so remove it with `git worktree remove --force` when you do
@@ -20,14 +20,22 @@ not need it). Create it once:
 # from the workspace root (holds ref/ and stuffs/)
 git clone https://github.com/libsdl-org/SDL.git ref/SDL
 git -C ref/SDL worktree prune    # if the tree was ever deleted by hand ("missing but already registered"), clear it first
-git -C ref/SDL worktree add --detach "$PWD/ref/SDL-3.4.14" release-3.4.14   # 必须绝对路径：-C 会先 chdir，相对路径会在 ref/SDL 里再建一层
+git -C ref/SDL worktree add --detach "$PWD/ref/SDL-3.4.22" release-3.4.22   # 必须绝对路径：-C 会先 chdir，相对路径会在 ref/SDL 里再建一层
 ```
 
-**Why exactly `release-3.4.14`?** It is the revision LWJGL 3.4.3's official
-`libSDL3.so` was built from — read it from the natives jar marker
-(`org.lwjgl:lwjgl-sdl:3.4.3:natives-linux` → `libSDL3.so.git` = `147a8ee32dbf9ac02f3794964490687b6bbda1bc`
-= tag `release-3.4.14`). `org.lwjgl.sdl` → `Platform.mapLibraryNameBundled("SDL3")`
-→ `libSDL3.so`, so our build must be ABI-identical to that revision.
+**Why `release-3.4.22`?** LWJGL 3.4.3's official `libSDL3.so` was built from
+`release-3.4.14` (read from the natives jar marker
+`org.lwjgl:lwjgl-sdl:3.4.3:natives-linux` → `libSDL3.so.git` =
+`147a8ee32dbf9ac02f3794964490687b6bbda1bc` = tag `release-3.4.14`). We moved
+our 3.4.x pin to the latest 3.4 patch release. The ABI surface stays
+compatible with the 3.4.14 Java binding: `sizeof(SDL_Event)` is 128 on
+3.4.14/3.4.22 (checked), the exported `SDL_*` surface stays 1270 symbols, and
+3.4.22 only adds fields at the ends of pen-event structs. Our OHOS driver adds
+no-op `SetWindowBordered`/`SetWindowResizable`/`SetWindowAlwaysOnTop` hooks so
+3.4.16+'s new "unsupported when hook is NULL" behavior keeps the 3.4.14
+return/flag semantics for MC. `org.lwjgl.sdl` →
+`Platform.mapLibraryNameBundled("SDL3")` → `libSDL3.so`, so we still do not use
+the official SDL binary.
 
 > Our build does not use the official `libSDL3.so` — it supplies an `ohos`
 > backend, which upstream SDL3 does not have.
@@ -126,15 +134,20 @@ Key behaviours (all reasoned from Minecraft 26.3 + on-device findings):
   as sent and lost — otherwise the sync would silently degrade to a HEAD hover
   that needs a physical move to refresh.
 - **Size.** Mirrored from the bridge (`width`/`height` at `0x271dc`/`0x271e0`).
+- **Window property hooks.** `SetWindowBordered`/`SetWindowResizable`/
+  `SetWindowAlwaysOnTop` are no-ops: the external window's properties belong to
+  ArkTS, while the hooks preserve the return/flag semantics that 3.4.14 gave
+  MC (3.4.16+ returns `SDL_Unsupported` when a driver omits them). MC 26.3/26.4
+  call `SDL_SetWindowBordered` during startup.
 
 ## 2. Build
 
 ```sh
-# from the workspace root: requires ref/SDL-3.4.14 (see §0)
+# from the workspace root: requires ref/SDL-3.4.22 (see §0)
 sh Harmomeow-Craft-Launcher/tools/sdl/rebuild_for_meowcraft.sh
 ```
 
-The wrapper patches `ref/SDL-3.4.14` in place, builds into
+The wrapper patches `ref/SDL-3.4.22` in place, builds into
 `stuffs/research/sdl/build-ohos`, logs to `stuffs/research/sdl/build-ohos.log`,
 and drops the artifact in `stuffs/research/sdl/out/libSDL3.so`.
 
@@ -153,7 +166,7 @@ SDK path defaults to `$OHOS_SDK_NATIVE`, else
 ### The configure command (what the script runs)
 
 ```sh
-cmake -G Ninja -S ref/SDL-3.4.14 -B stuffs/research/sdl/build-ohos \
+cmake -G Ninja -S ref/SDL-3.4.22 -B stuffs/research/sdl/build-ohos \
   -DCMAKE_TOOLCHAIN_FILE=Harmomeow-Craft-Launcher/tools/sdl/sdl_ohos.toolchain.cmake \
   -DOHOS_SDK_NATIVE=$OHOS_SDK_NATIVE -DOHOS_ARCH=arm64-v8a \
   -DOHOS_STL=c++_shared -DOHOS_PLATFORM_LEVEL=23 \
@@ -201,12 +214,18 @@ reports "already present" — that is how a removed `hilog_ndk.z` link kept fail
 `DT_NEEDED` check until the tree was reset. To undo, reset and let the patcher re-apply:
 
 ```sh
-git -C ref/SDL-3.4.14 checkout -- .     # worktree back to pristine release-3.4.14
+git -C ref/SDL-3.4.22 checkout -- .     # worktree back to pristine release-3.4.22
 ```
 
 ## 4. Verified builds
 
-> **Current artifact (2026-12-16):** sha256 `0a06065a5afb7ee82be3c4917b0fe1d58ef69176d836a23d56a828a903642dfa`, 2,045,824 B,
+> **Current artifact (2026-12-24):** sha256 `f49a0023b5401ca725f75b227efbd0c52aeaffdc6ce510a88fcd14882d5d7a15`, 2,049,920 B,
+> built from SDL `release-3.4.22` + the current OHOS driver (including the 3.4.22
+> `SetWindowBordered`/`SetWindowResizable`/`SetWindowAlwaysOnTop` compatibility
+> hooks). Installed as `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so`; user device
+> verification pending. See §4e.
+>
+> **Previous artifact (2026-12-16):** sha256 `0a06065a5afb7ee82be3c4917b0fe1d58ef69176d836a23d56a828a903642dfa`, 2,045,824 B,
 > with the 2026-12-15 per-window startup RESIZED announcement / shared-EGL-surface resize
 > rebuild plus the 2026-12-16 EGL rebuild failure-recovery path (see §4d). Installed into both
 > JRE HSPs; user reports no visible issue after this artifact (2026-12-16, no hilog exported; failure injection not run).
@@ -279,7 +298,7 @@ only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
   regression. Mechanism/root-cause archive:
   `notes/20-design/render/sdl3/桥接-设计.md` §2.7–§2.8 and `notes/00-current/现状基线.md` §5 item 31.
 
-## 4d. Current artifact (2026-12-16) — EGL rebuild failure recovery
+## 4d. Previous artifact (2026-12-16) — EGL rebuild failure recovery
 
 - **Changes.** `OHOS_RebuildSharedEGLSurface` now releases/restores through `SDL_GL_MakeCurrent`
   so SDL TLS follows the actual EGL current state. If new-surface creation or context restore
@@ -305,6 +324,27 @@ only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
   fail to resolve `glFinish` because the GL guard exports only `glXGetProcAddress*` and SDL has
   no `RTLD_DEFAULT` fallback; default Vulkan and 26.4 GL are unaffected. See notes
   `已知限制与待解.md` §C21; user decided not to fix for now.
+
+## 4e. Current artifact (2026-12-24) — SDL 3.4.22 upgrade
+
+- **Source pin / compatibility.** `release-3.4.22` (was `release-3.4.14`); the 3.4.x
+  patch line has no OpenHarmony-specific fixes, and `SDL_Event` stays 128 bytes /
+  the `SDL_*` export set stays 1270 symbols. Added no-op window-property hooks for
+  the 3.4.16+ "driver hook required" behavior (see §1).
+- **Build/static check.** Patcher applied to a pristine 3.4.22 tree; configure/link
+  clean; video drivers `dummy offscreen ohos`; `DT_NEEDED` = `libnative_window.so
+  libc.so`; 1270 `SDL_*` exports; driver string present. **2× clean rebuild + `cmp`
+  byte-identical** (each round reset `ref/SDL-3.4.22` to pristine + removed untracked
+  `src/video/ohos/`, `src/misc/ohos/`, then `rm -rf` the build dir), at the same
+  absolute `--src` / `--out` paths.
+- **Artifact.** `stuffs/research/sdl/out/libSDL3.so`, sha256
+  `f49a0023b5401ca725f75b227efbd0c52aeaffdc6ce510a88fcd14882d5d7a15`, 2,049,920 B;
+  installed via `tools/lwjgl/install_natives.sh --sdl` into
+  `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so` (manifest digest updated); both JRE
+  HSPs and the entry HAP were rebuilt and installed (stripped HSP copy
+  `2b272b4c…`, 2,043,792 B). Build log: `stuffs/research/sdl/build-ohos.log`.
+- **Device verification.** Pending (user): 26.3/26.4 startup, resize/fullscreen,
+  mouse/grab, IME, clipboard, Vulkan and GL fallback.
 
 ## 5. Install into the app
 ```sh
@@ -346,7 +386,7 @@ devecocli build --modules entry meowjre meowjrelegacy
   rebuild), else the system loader. Instance extensions are reported as
   `{VK_KHR_surface, VK_OHOS_surface}` and the surface is created from the external
   OHNativeWindow the bridge publishes. Two things to know before touching it:
-  (a) SDL 3.4.14's bundled Khronos headers predate the OHOS surface extension, so the
+  (a) SDL 3.4.22's bundled Khronos headers still predate the OHOS surface extension, so the
   WSI symbols are declared locally in `SDL_ohosvulkan.c` (values match the upstream
   HarmonyOS port and the bridge); (b) the driver deliberately does **not** reproduce the
   bridge's pre-surface window policy (producer geometry pinning + file-driven

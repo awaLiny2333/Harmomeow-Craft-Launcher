@@ -238,7 +238,8 @@ sh tools/lwjgl/build_lwjgl_core_aligned_alloc_fix.sh --src "$WS/ref/lwjgl3" --sd
   and installed by `install_natives.sh` with a manifest line tagged `common`.
 - **`libSDL3.so` is also generation-agnostic** (no generation tag): MC ≥ 26.3 dropped GLFW and drives
   window/input/GL through SDL3 (`org.lwjgl.sdl`, LWJGL ≥ 3.4.x). It is a **local SDL3 fork** built by
-  `tools/sdl/` (pin `release-3.4.14`, matching the official `libSDL3.so.git` that LWJGL 3.4.3 ships) and
+  `tools/sdl/` (pin `release-3.4.22` on the 3.4 patch line; its ABI stays compatible with the 3.4.14
+  official `libSDL3.so.git` that LWJGL 3.4.3 ships) and
   installed via `install_natives.sh --sdl <file>` (manifest tag `common`). `MeowBundledNameMapper` passes
   `SDL3` through unchanged, so the file keeps the plain name.
 - **`libshaderc.so` / `libspirv-cross.so` are also generation-agnostic** (no generation tag): MC ≥ 26.3's

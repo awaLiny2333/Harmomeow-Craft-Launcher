@@ -7,7 +7,7 @@
 # CMAKE_SYSTEM_NAME=OHOS, which CMake does not treat as UNIX).
 #
 # Usage:
-#   cmake -G Ninja -S ref/SDL-3.4.14 -B <build> \
+#   cmake -G Ninja -S ref/SDL-3.4.22 -B <build> \
 #     -DCMAKE_TOOLCHAIN_FILE=$PWD/tools/sdl/sdl_ohos.toolchain.cmake
 #
 # The compile/link flags, compiler paths and sysroot all still come from the
