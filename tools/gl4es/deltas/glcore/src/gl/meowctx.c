@@ -2,7 +2,7 @@
  * Meowcraft gl4es delta: per-EGL-context glstate registry + bind hook.
  * (New file, no upstream counterpart; added to GL_SRC by deltas/glcore/src/CMakeLists.txt.)
  *
- * PROBLEM (root cause, 2026-09-29 — see notes/20-design/launch/
+ * PROBLEM (root cause, 2026-09-29 — see notes/90-archive/analysis/launch/
  * Forge-splash-崩溃根因与共享上下文修复.md §5.3 and notes/00-current/已知限制与待解.md C11):
  * FML 1.7.10's console splash drives TWO EGL contexts on TWO threads with no
  * cross-thread GL mutex: the splash thread renders on the main context while the

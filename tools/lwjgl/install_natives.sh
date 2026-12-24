@@ -144,7 +144,7 @@ for b in $BASES; do
 done
 mv "$MANIFEST.tmp" "$MANIFEST"
 
-# Generation-agnostic native: tinyfd (MC >= 1.22 NativeLibrariesBootstrap eagerly loads it).
+# Generation-agnostic native: tinyfd (MC 26.x NativeLibrariesBootstrap eagerly loads it).
 # No per-generation suffix (MeowBundledNameMapper passes "lwjgl_tinyfd" through); one file
 # serves every generation, recorded in the manifest with the pseudo-tag "common".
 if [ -f "$SRC/liblwjgl_tinyfd.so" ]; then

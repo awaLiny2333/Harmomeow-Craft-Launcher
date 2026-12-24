@@ -91,16 +91,17 @@ export const OFFLINE_USERNAME: string = 'Player';
 export const OFFLINE_TOKEN: string = '0';
 
 // ---- 渲染后端（与 native meowjrebridge.cpp / egl_gl.c 的 env 取值同源） ----
-// 现代版的 GL 侧（1.17–26.2 自动档；≥26.3 仅作 Vulkan 失败后的回退）：**GL guard**
+// 现代版的 GL 侧（1.17–26.x 桌面 GL 路径；≥26.3 仅作 Vulkan 失败后的回退）：**GL guard**
 // （`libmeowglguard.so`，B1 纯透传）→ 内部转发到系统桌面 GL `libGLv4.so`（Mesa Zink），
 // env `openglv4`。guard 是后续给少数"客户端内存入口"补同步拷贝、规避 Mesa glthread UAF 的落点
-// （见 notes 20-design/glthread-B方案-GL-guard.md）。
+// （见 notes 20-design/perf/glthread-GL-guard-方案.md）。
 // **回滚 = 把 RENDERER_LIB 改回 RENDERER_LIB_REAL_GL**。
 export const RENDERER_LIB: string = 'libmeowglguard.so';
 export const RENDERER_LIB_REAL_GL: string = 'libGLv4.so';
 export const RENDERER_ENV: string = 'openglv4';
-// 老版（≤1.16，固定管线）：自编 gl4es（桌面 GL→GLES 翻译层），env `gl4es`。
+// 老版（≤1.16，固定管线）与无桌面 GL 的现代路径：自编 gl4es（桌面 GL→GLES 翻译层），env `gl4es`。
 // gl4es 跑在原生 GLES 上，由桥建 GLES context，绕开 Zink 的 compat 固定管线缺陷。
+// GL3 core 后端支持 1.17–26.1；26.2 起不支持（见下方 RENDERER_BACKEND_GL4ES3）。
 // 例外：legacy GLv4 兼容版本（1.15.x/1.16.x）在桌面设备自动档走 OpenGLv4 compat，见 RendererPolicy。
 export const RENDERER_LIB_GL4ES: string = 'libgl4es.so';
 export const RENDERER_ENV_GL4ES: string = 'gl4es';
@@ -115,10 +116,11 @@ export const JAVA_ENV_AUTO: string = 'auto';
 // `--graphicsBackend vulkan`；MC 的候选列表因此变成 {VulkanBackend, GlBackend} ⇒ Vulkan 失败照样回退 GL。
 // 见方案文 §5.5（后端选择）与 §7.5（开关与回退）。
 export const RENDERER_BACKEND_VULKAN: string = 'vulkan';
-// 逐版本「渲染后端」第五档：**GL3 核心后端**（MC 1.17–26.2 走 gl4es fork 的 core 后端 → 原生 GLES 3.2；
+// 逐版本「渲染后端」第五档：**GL3 核心后端**（MC 1.17–26.1 走 gl4es fork 的 core 后端 → 原生 GLES 3.2；
 // 用于没有系统桌面 GL 的设备，2in1 上亦作可选档）。复用 gl4es 的 lib/env（桥据此走 GLES 分支），
-// 额外注入 `MEOW_GL3=1` 以启用 core 后端。≥26.3 的自动档改走 Vulkan（renderpearl/SDL3 路径接不上
-// 旧 gl4es 桥）；显式 GL4ES 仍可选但当前不可用。方案见 notes/20-design/render/GL33到GLES32-后端-方案.md。
+// 额外注入 `MEOW_GL3=1` 以启用 core 后端。26.2 起不可用（26.2 启动期 SIGSEGV；≥26.3 的
+// renderpearl/SDL3 路径接不上旧 gl4es 桥）；显式 GL4ES 仍可选但当前不可用。
+// 方案见 notes/20-design/render/gl4es/GL33到GLES32后端-方案.md。
 export const RENDERER_BACKEND_GL4ES3: string = 'gl4es3';
 // 26.2 新增 NativeLibrariesBootstrap：一旦探测到 Vulkan loader，就会强载 lwjgl-shaderc/spvc/vma
 // （本工程不随包这些模块）。**未选 Vulkan 且 auto 未解析为 Vulkan 时**把 LWJGL 的 Vulkan 库名指向
@@ -131,7 +133,7 @@ export const VULKAN_LIB_DISABLED: string = 'libmeow-no-vulkan.so';
 // `-Dorg.lwjgl.vulkan.libname` 指向本库 —— "选哪个库"本身就是参数，**不再有 MEOW_VK_SHIM=1 注入**；
 // shim 一经加载即默认挂钩（g_hooks=1）。逃生口：在「额外渲染环境变量」里写 `MEOW_VK_SHIM=0`（或空）
 // = 纯透传，行为与系统 loader 一致。回退阶梯见
-// notes/20-design/render/Vulkan后端-绕过可行性-调研与方案.md §7.5 / §13。
+// notes/20-design/render/vulkan/后端-机制.md。
 export const VULKAN_LIB_SHIM: string = 'libmeowvulkan.so';
 
 // ---- 启动器标识（品牌：Harmomeow Craft Launcher，HarmonyOS + meow）----
@@ -167,14 +169,14 @@ export const EXPECTED_ASM_JARS: string[] = [
 // ---- LWJGL（**现代只随包一代**：3.4.3 服务全部 LWJGL3 版本；legacy ≤1.12.2 仍走 MC 的 LWJGL2）----
 // 命名约定与 tools/lwjgl 一致：jar = `lwjgl-<gen>.jar`；native = `liblwjgl_<gen 去点>{,_opengl,_stb}.so`
 // （由 tools/lwjgl/install_natives.sh 铺进扁平目录）。世代选择表见 MinecraftLauncher.lwjglGeneration。
-// 注：3.4.3 之所以能服务 1.13–1.21.x，靠我们 overlay 里的 **3.4.x 兼容 shim**
+// 注：3.4.3 之所以能服务 1.13–26.x，靠我们 overlay 里的 **3.4.x 兼容 shim**
 // （struct mallocStack ×3 / STBImageResize.nstbir_resize_uint8 / tinyfd_messageBox）——
-// 见 tools/lwjgl/README.md「3.4.x compat shims」与 notes 20-design/lwjgl3-并代可行性.md。
+// 见 tools/lwjgl/README.md「3.4.x compat shims」与 notes 20-design/lwjgl/LWJGL3世代管理-方案.md。
 export const LWJGL_JAR_PREFIX: string = 'lwjgl-';
 /** bundled 库名映射器类：把 native 名映射成"世代号紧跟基名"的形式（与 legacy 的无后缀 `liblwjgl.so` 共存）。
  *  实现见 tools/lwjgl/deltas/overlay/org/lwjgl/system/MeowBundledNameMapper.java。 */
 export const LWJGL_NAME_MAPPER: string = 'org.lwjgl.system.MeowBundledNameMapper';
-/** 唯一 LWJGL3 世代：3.4.3（服务 MC 1.13.x–1.21.x 与 ≥1.22 / 26.x）。 */
+/** 唯一 LWJGL3 世代：3.4.3（服务 MC 1.13.x–26.x）。 */
 export const LWJGL_GEN_343: string = '3.4.3';
 /** 我们随包的 LWJGL 世代 jar 名（= `meowcraft_extras.tar.gz` 里那一代合并 jar）。
  *  classpath 平铺目录里必须**只有一个** `org.lwjgl` 提供者 → `ClasspathStager` 用它精确裁决

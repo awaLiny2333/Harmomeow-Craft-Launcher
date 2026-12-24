@@ -277,7 +277,7 @@ only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
   startup mouse mapping correct without resizing; shrink/grow/continuous-drag fills the
   window with no black band; mouse mapping stays correct; F11 fullscreen enter/exit no
   regression. Mechanism/root-cause archive:
-  `notes/20-design/render/SDL3桥接-设计.md` §7.4 and `notes/00-current/现状基线.md` §5 item 31.
+  `notes/20-design/render/sdl3/桥接-设计.md` §2.7–§2.8 and `notes/00-current/现状基线.md` §5 item 31.
 
 ## 4d. Current artifact (2026-12-16) — EGL rebuild failure recovery
 
@@ -336,7 +336,7 @@ devecocli build --modules entry meowjre meowjrelegacy
   and the no-dialog alternative, the paste control, only exists in ArkTS UI).
 - **Opening links**: **implemented** (2026-09-21) — MC >= 26.3 calls `SDLMisc.SDL_OpenURL`,
   which `src/misc/ohos/SDL_sysurl.c` turns into a request file that the ArkTS side picks up
-  (see notes `00-current/决策与不变量.md` §13.3). **MC <= 26.2 is not supported**: there MC
+  (see notes `20-design/launch/决策与不变量.md` §22.2). **MC <= 26.2 is not supported**: there MC
   bypasses every library and runs `xdg-open` itself through `Runtime.exec`, and OHOS exposes
   no native "open a link / start another app" API (see `已知限制与待解.md` §H6).
 - **messagebox / tray**: not implemented by this driver.
@@ -383,7 +383,7 @@ devecocli build --modules entry meowjre meowjrelegacy
 
 ## 7. Related
 
-- Design/plan: `notes/20-design/render/SDL3桥接-设计.md`, `notes/20-design/render/SDL3适配-复盘.md`.
+- Design/plan: `notes/20-design/render/sdl3/桥接-设计.md`; retrospective archived at `notes/90-archive/analysis/render/SDL3适配-复盘.md`.
 - Research reports: `stuffs/research/sdl/reports/*.md` (incl. `vulkan-mc263.md`).
 - Upstream reference for OHOS (read-only; only on `main`, entering no 3.4.x release):
   `stuffs/research/sdl/upstream-openharmony/`.

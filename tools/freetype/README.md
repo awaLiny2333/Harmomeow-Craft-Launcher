@@ -44,6 +44,6 @@ SDK 不在默认位置时用 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOME/.harmonybr
 | 实机 | **MC 字体正常** ✅ | — |
 
 ## 相关
-- 溯源：`notes/30-supply-chain/provenance-master.md` §4.3、`per-so-catalog.md` §B
+- 溯源：`notes/30-supply-chain/provenance-master.md` §4、`per-so-catalog.md` §B
 - 上游：`ref/freetype`（完整 clone，含 `VER-2-13-3` tag）
 - 对照（同类自编）：`tools/openal/`

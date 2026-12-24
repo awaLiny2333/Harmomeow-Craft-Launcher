@@ -5,7 +5,7 @@ import { MEOW_TRASH_DIR } from '../constants/Constants';
 /**
  * 版本实例的删除操作（纯数据层，不依赖 UI）。
  *
- * 删除语义（与主流启动器一致，见 notes/10-research/启动器目录模型与版本隔离.md）：
+ * 删除语义（与主流启动器一致，见 notes/90-archive/research/启动器目录模型与版本隔离.md）：
  * 删除 <gameRoot>/versions/<id>/ 整个实例目录。`assets/` 与 `libraries/` 是共享池，
  * **不**随版本删除。启用「版本隔离」后该目录同时承载存档/选项/日志 → 会一并删除；
  * 调用方必须先向用户二次确认（见 GameVersionsView）。

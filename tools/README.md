@@ -47,7 +47,7 @@ tar（`OpenJDK8U-jdk_aarch64_linux_hotspot_8u504b01.tar.gz`，sha256 `57b7ed8af9
 |---|---|---|
 | `lwjgl/` | `lwjgl-3.4.3.jar`、`liblwjgl_343{,_opengl,_stb}.so`、`liblwjgl_vma.so`、`libffi.a`、`meowcraft_extras.tar.gz` | LWJGL 现代**单代 3.4.3**（含 3.4.x 兼容 shim；旧 3.3.3 已于 2026-09-14 退役）；含净室 overlay、GLCapabilities 生成器、libffi 交叉编、`install_natives.sh`（扁平目录治理）、多件打包 |
 | `lwjgl2/` | `liblwjgl.so` | 自编 **LWJGL2** OHOS native（aarch64 裸名 `liblwjgl.so`，不带后缀）；**MC 1.6.x–1.12.2** 的 legacy 平台绑定（JNI_VERSION=19 跨 2.9.x 稳定）；只编 native，不重编 MC 的 `lwjgl-2.9.x.jar` |
-| `gl4es/` | `libgl4es.so` | 自编 **gl4es v1.1.7** OHOS 移植（桌面固定管线 GL → 原生 GLES 翻译层）；**MC ≤1.16**（含 1.6.x–1.12.2，经 LWJGL2 `extgl` 取址）的渲染翻译层 |
+| `gl4es/` | `libgl4es.so` | 自编 **gl4es v1.1.7** OHOS 移植（桌面 GL → 原生 GLES 翻译层）；**MC ≤1.16 固定管线**（含 1.6.x–1.12.2，经 LWJGL2 `extgl` 取址）与 **1.17–26.1 的 GL3 core 后端**（26.2+ 不支持） |
 | `openal/` | `libopenal.so` | OpenAL Soft **1.24.3** OHOS 移植（OHAudio 默认后端 + 导出 `ALC_SOFT_system_events`） |
 | `freetype/` | `libfreetype.so` | FreeType 2.13.3 OHOS 交叉编 |
 | `jre26/` | 随包 JRE 集（`libs/*.so` + `java.home` 数据） | **魔改官方 OpenJDK 26.0.2.1(glibc) 跑 OHOS(musl)，零黑箱**：官方 26 lib **原地改 `.dynstr`** + `libc6.so` 兼容层 + **自编 `libjli`** + **自编 `libjvm`**（openEuler 容器编，两件均带 OHOS 分体 patch，源 = 更新仓 `jdk26u` @ `jdk-26.0.2.1-ga`）；数据经 jlink 瘦身；另含 `lib/patch/jdk.zipfs`（best-effort chmod 类补丁，`--patch-module` 投放，见该 README §6）。见 `tools/jre26/README.md` |
@@ -123,7 +123,7 @@ sh tools/lwjgl2/generate_sources.sh --src ref/lwjgl                             
 sh tools/lwjgl2/build_lwjgl2_meow.sh --src ref/lwjgl --sdk-native $SDK \
     --out stuffs/research/lwjgl2/out --with-display                                         # ③ 编 liblwjgl.so（stage 2）
 sh tools/lwjgl/install_natives.sh --native liblwjgl.so=stuffs/research/lwjgl2/out/liblwjgl.so  # ④ 随包（tag common）
-#   gl4es：≤1.16 的 GL→GLES 翻译层（1.6.x–1.12.2 经 LWJGL2 extgl 取址；见 tools/gl4es/README.md）
+#   gl4es：≤1.16 FPE + 1.17–26.1 GL3 core 的 GL→GLES 翻译层（1.6.x–1.12.2 经 LWJGL2 extgl；见 tools/gl4es/README.md）
 sh tools/gl4es/rebuild_for_meowcraft.sh                                        # libgl4es.so
 sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out/libgl4es.so
 
@@ -219,11 +219,11 @@ python3 tools/jre8/pack_jre_data.py --home stuffs/research/jdk8/out/home \
 - **工具内详解**：`tools/lwjgl/README.md` §1（**overlay 机制**：为什么要覆盖 / 5 步流水线 / 两层判据 / 加代清单），§2–§4（3.4.3 构建 / 打包 / digests）。
 - **JRE 收编**：`tools/jre26/README.md`（现役：输入/工序/可复现/digests/与 25 差异；源 = 更新仓 `jdk26u` @ `jdk-26.0.2.1-ga`）、`tools/jre8/README.md`（**第二套**：legacy Forge 段；触发链/输入溯源/M0 静态验证/与 26 的差异清单）、`tools/jre25/README.md`（历史）。
 - **legacy（MC 1.6.x–1.16.x）**：`tools/lwjgl2/README.md`（LWJGL2 `liblwjgl.so`：生成/编译/随包/踩坑/可复现）、`tools/gl4es/README.md`（gl4es `libgl4es.so`：NOEGL 宿主自持上下文）。
-- **SDL3 / shaderc**：`tools/sdl/README.md`（拉取/补丁/驱动文件/digest）、`tools/shaderc/README.md`；复盘 `notes/20-design/render/SDL3适配-复盘.md`（§一 时间线、**§七 Vulkan 接通**）、方案 `notes/20-design/render/SDL3桥接-设计.md`。
-- 设计/流程：`notes/20-design/launch/launcher净室-设计.md`、`notes/20-design/render/GLFW净室桥-设计.md`、`notes/20-design/lwjgl/LWJGL3世代管理-方案.md`、`notes/20-design/lwjgl/LWJGL3单代收敛-决策依据.md`、`notes/20-design/lwjgl/LWJGL2自编-方案.md`
-- 适配/移植：`notes/40-adaptation/{openal-ohos,ohaudio-backend,freetype-ohos,oshi-cpu-info,launcher-rebuild}.md`
+- **SDL3 / shaderc**：`tools/sdl/README.md`（拉取/补丁/驱动文件/digest）、`tools/shaderc/README.md`；复盘 `notes/90-archive/analysis/render/SDL3适配-复盘.md`（§一 时间线、**§七 Vulkan 接通**）、方案 `notes/20-design/render/sdl3/桥接-设计.md`。
+- 设计/流程：`notes/90-archive/analysis/project/launcher净室-设计.md`、`notes/90-archive/analysis/project/launcher-rebuild.md`、`notes/20-design/render/glfw/净室桥-设计.md`、`notes/20-design/lwjgl/LWJGL3世代管理-方案.md`、`notes/90-archive/analysis/lwjgl/LWJGL3单代收敛-决策依据.md`、`notes/20-design/lwjgl/LWJGL2自编-方案.md`
+- 适配/移植：`notes/40-adaptation/{openal-ohos,ohaudio-backend,freetype-ohos,oshi-cpu-info}.md`
 - 溯源/校验和：`notes/30-supply-chain/{provenance-master.md,assets-digests.txt,per-so-catalog.md}`
-- 现状总览：`notes/00-current/{现状基线.md,决策与不变量.md}`
+- 现状总览：`notes/00-current/现状基线.md`、`notes/20-design/launch/决策与不变量.md`
 
 ## 6. 可安全删除的 scratch / 缓存（按配方重建）
 

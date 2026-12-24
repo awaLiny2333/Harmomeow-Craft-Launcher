@@ -368,7 +368,8 @@ export function buildLaunchArgv(opts: LaunchOptions): string[] {
   // **本段无条件执行**（原 `if (opts.meowcraftLaunch === true || neoForge)` 守卫已随 `meowcraftLaunch`
   //  恒真钩子一并删除，2026-10-01 —— 它从未起过筛选作用；各形态都需要这一段）。
   // GL 侧渲染库（Vulkan 失败时的回退；见 RendererPolicy）：≥26.3 自动档主选 Vulkan，GL 侧按设备
-  // 选（2in1/tablet 桌面 GL，手机等 gl4es core）；1.17–26.2 自动档按设备选桌面 GL / gl4es；
+  // 选（2in1/tablet 桌面 GL；无桌面 GL 设备仅在 GL4ES 支持面内回退 gl4es core，26.2+ 无可用 GL 回退）；
+  // 1.17–26.1 自动档按设备选桌面 GL / gl4es core；26.2 仅桌面 GL；
   // ≤1.16 → gl4es(libgl4es.so，GLES 上的固定管线翻译)。必须与 startJvm 传的 rendererLib 一致；
   // glfwstub 不自建 EGL，交给渲染后端（桥按 MEOWCRAFT_RENDERER 决定 GL/GLES）。
   const rendererLib = (opts.rendererLib !== undefined && opts.rendererLib.length > 0)

@@ -11,7 +11,7 @@
  *   MEOW_FOG_TRACE=1   print each fog STATE CHANGE (capped) + the first few glFogCoord calls
  *
  * Inert (zero output, one getenv) when the variable is unset — safe to keep in the shipped
- * build. Evidence/plan: notes/20-design/launch/Forge-splash-崩溃根因与共享上下文修复.md §9.3.
+ * build. Evidence/plan: notes/90-archive/analysis/launch/Forge-splash-崩溃根因与共享上下文修复.md.
  */
 #include "fog.h"
 
@@ -31,7 +31,7 @@
 /* Meowcraft workaround（2026-09-29，**默认开启**）：**忽略 App 的距离模式设置，一律按
  * `GL_EYE_RADIAL_NV`（径向）走**。设为 `MEOW_FOG_FORCE_RADIAL=0` 可关（回到忠实实现）。
  *
- * 依据（实机取证，见 notes `20-design/render/gl4es固定管线雾-取证与修复.md`）：
+ * 依据（实机取证，见 notes `90-archive/analysis/render/gl4es固定管线雾-取证与修复.md`）：
  *  · OptiFine `Fog: Fancy`（RADIAL：`FogSrc = vertex.xyz` + `length()`）画面**正常**；
  *  · OptiFine `Fog: Fast`（PLANE_ABS：`FogSrc = vertex.z` + `abs()`）画面**几何被撕成条** ✗；
  *  · 两者的**唯一**差别就是这个距离模式（OF 字节码：Fancy 设 0x855B、Fast 设 0x855C）；
@@ -101,7 +101,7 @@ static const char *meow_fog_pname_str(GLenum pname) {
  *   ① **前提是错的**：`loader.h:205-211` 的 `LOAD_GLES_FPE` 在 ES2 下把
  *      `gles_glDrawArrays/Elements` 直接指向 `fpe_glDrawArrays/Elements` ⇒ 显示列表回放
  *      **本来就会**走 `realize_glenv()`、每次绘制都上传雾 uniform（另有对已装机 .so 的
- *      反汇编实证；见 notes `20-design/render/gl4es固定管线雾-取证与修复.md`）。
+ *      反汇编实证；见 notes `90-archive/analysis/render/gl4es固定管线雾-取证与修复.md`）。
  *   ② **它本身有害**：`GoUniformfv()`（`uniform.c:163-209`）不绑定程序，写的是"此刻绑定的那个
  *      程序"；一旦此刻绑的不是目标程序，就会把雾值写进**别的程序的同号 uniform**（第一版正是
  *      这样踩出"巨大黑面片"）。

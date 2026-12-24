@@ -13,7 +13,7 @@ const LOG_TAG = 'NeoForgeVersionList';
  * NeoForge（mod loader）**版本列表**数据层（纯逻辑，无 UI / 无落盘）。
  *
  * 支持范围：**MC 1.20.2+**（制品 `net.neoforged:neoforge`；1.20.1 及更早的 `forge` 制品不做）。
- * 依据：真 installer 实测 + HMCL 实现，见 notes `20-design/launch/NeoForge支持-调研.md` §1。
+ * 依据：真 installer 实测 + HMCL 实现，见 notes `90-archive/analysis/launch/NeoForge支持-调研.md` §1。
  *
  * 两条源的形状**不同**（这是 NeoForge 与 Fabric 最大的差别）：
  *  - **官方**：`/api/maven/versions/releases/net/neoforged/neoforge` → `{isSnapshot, versions:[裸版本号]}`

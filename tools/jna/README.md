@@ -90,5 +90,5 @@ libffi 3.4.4 为 MIT。许可全文/声明见主仓
 - 现象、JNA 5.15.0 → 5.19.1 版本矩阵、启动链：
   [`notes/40-adaptation/jna-ohos.md`](../../../notes/40-adaptation/jna-ohos.md)
 - 历史全栈配方（2026-09-09 PoC 及当时的 SDK/工具链）：
-  [`notes/90-archive/supply-chain-retired/jna-selfbuild-recipe.md`](../../../notes/90-archive/supply-chain-retired/jna-selfbuild-recipe.md)
+  [`notes/90-archive/analysis/supply-chain/supply-chain-retired/jna-selfbuild-recipe.md`](../../../notes/90-archive/analysis/supply-chain/supply-chain-retired/jna-selfbuild-recipe.md)
 - 供应链：`notes/30-supply-chain/per-so-catalog.md` §B、`provenance-master.md` §2/§3

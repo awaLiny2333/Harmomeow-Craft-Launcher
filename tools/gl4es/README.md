@@ -1,8 +1,10 @@
-# tools/gl4es/ — 自编 OHOS gl4es（≤1.16/legacy FPE + 1.17–1.21.x GL3 core）
+# tools/gl4es/ — 自编 OHOS gl4es（≤1.16/legacy FPE + 1.17–26.1 GL3 core）
+
+> **当前 GL4ES 支持范围**：≤1.16/legacy 走 FPE；**1.17–26.1 走 GL3 core**（26.1 / 26.1.2 用户实机可玩）；**26.2 不支持**（用户实测启动期 Render 线程 SIGSEGV，未进入世界）；26.2 走桌面 GL / 可选 Vulkan，≥26.3 自动档默认 Vulkan。详见 `notes/00-current/已知限制与待解.md` §C19、`notes/00-current/现状基线.md` §5 第 26 条。
 
 上游：**ptitSeb/gl4es**（MIT）。用途：给 **MC ≤1.16**（用固定管线 GL；`RendererPolicy` 对所有 `<1.17` 生效）提供
 "桌面 GL 1.x/2.x → 原生 OpenGL ES" 的固定管线翻译层，绕开系统 `libGLv4.so`（Mesa Zink）
-compat 路径的渲染错乱。详见 `notes/20-design/render/legacy渲染-gl4es-落地方案.md`。
+compat 路径的渲染错乱。详见 `notes/20-design/render/gl4es/legacy渲染-方案.md`。
 
 > 同一 `libgl4es.so` 也是 **MC 1.6.x–1.12.2**（`tools/lwjgl2/` 的 LWJGL2 legacy 路径）的 GL 提供者：
 > LWJGL2 native 的 `extgl` 经 `MEOW_LWJGL2_GL`（默认 `libgl4es.so`）取址，见 `tools/lwjgl2/README.md` §3。
@@ -12,7 +14,7 @@ compat 路径的渲染错乱。详见 `notes/20-design/render/legacy渲染-gl4es
 > （GL 3.2/3.3 → 原生 GLES 3.2）。core 路径的着色器翻译在**运行期 `dlopen`** 与 `libgl4es.so` **同目录**的
 > `libshaderc.so` + `libspirv-cross.so`（随包在 `meowjre` HSP 的 `libs/arm64/`，两者都已登记进
 > `natives.manifest`；自编配方见 `tools/shaderc/`）⇒ `libgl4es.so` 自身 `DT_NEEDED` 仍仅 `libc.so`。
-> 需要新增"ES 非法用法"规则时的落点与清单见 `notes/20-design/render/GL33到GLES32-后端-方案.md` §16–§18。
+> 需要新增"ES 非法用法"规则时的落点与清单见 `notes/20-design/render/gl4es/GL33到GLES32后端-方案.md` §3（入口映射）/ §6（错误修面）。
 > 不使用已归档的 `ref/NG-GL4ES` fork（它是黑盒 `libng_gl4es.so` 的出处）。
 
 ## 产物
@@ -67,7 +69,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 ## Meowcraft delta：固定管线雾（2026-09-29，**已落地**）
 
-> 背景与全部取证：[`notes/20-design/render/gl4es固定管线雾-取证与修复.md`](../../../notes/20-design/render/gl4es固定管线雾-取证与修复.md)。
+> 背景与全部取证：[`notes/90-archive/analysis/render/gl4es固定管线雾-取证与修复.md`](../../../notes/90-archive/analysis/render/gl4es固定管线雾-取证与修复.md)。
 > 触发场景：**MC 1.7.10 + OptiFine「Fog: Fast」**（显示列表画区块 + 逐区块改雾）⇒ 世界全透明/零碎面片。
 > 状态口径（与 `notes/00-current/已知限制与待解.md` **C12** 一致）：**根因定案 + 已收敛为默认兜底**（该定稿产物 `5c01567d…`，tag `2026-09-29-fogfix-reentrant`；**其后随包件已换成上下文隔离版 `ea15f779…`**，见下节）＝**已落地**；**定稿件**已做同 SDK + 同构建路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-09-29 实测），本轮各**中间变体**只构建过一次。
 
@@ -106,7 +108,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 ## Meowcraft delta：每 EGL 上下文隔离 glstate（2026-09-29；状态见 `notes/00-current/现状基线.md` §5 第 26 条）
 
-> 背景/取证：[`notes/20-design/launch/Forge-splash-崩溃根因与共享上下文修复.md`](../../../notes/20-design/launch/Forge-splash-崩溃根因与共享上下文修复.md) §5.3 与 [`notes/00-current/已知限制与待解.md`](../../../notes/00-current/已知限制与待解.md) **C11**。
+> 背景/取证：[`notes/90-archive/analysis/launch/Forge-splash-崩溃根因与共享上下文修复.md`](../../../notes/90-archive/analysis/launch/Forge-splash-崩溃根因与共享上下文修复.md) §5.3 与 [`notes/00-current/已知限制与待解.md`](../../../notes/00-current/已知限制与待解.md) **C11**。
 > 目的：FML 1.7.10 控制台 splash 在**两个线程上各跑一个 EGL 上下文**（splash 线程 = 主上下文；主线程 = 共享上下文，整个加载期重叠）而 gl4es 只有一个进程级 `glstate` ⇒ 数据竞争 ⇒ 原生崩溃。修法是**把 glstate 变成线程局部 + 按 EGL 上下文绑定**（上游 `glx.c` 的 per-context 机制在我们 NOX11+NOEGL 的构建里根本不会被调用）。
 > **2026-09-29 23:26 实机（FML splash 打开）**：跑至干净退出，日志见 `[meow-ctx] … (root)` + `… (shared child of root)`、桥 `gl4es: per-context state hook active`、零 `rethrow signo(11)`/厂商 trap/EGL 错误。**逐版本/逐设备口径以 `现状基线.md` §5 第 26 条为准**（本页不复述）。
 

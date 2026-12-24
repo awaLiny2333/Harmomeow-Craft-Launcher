@@ -106,5 +106,5 @@ SDK 不在默认位置时用环境变量 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOM
 ## 相关
 
 - 适配说明：`notes/40-adaptation/openal-ohos.md`（OpenSL 移植）、`notes/40-adaptation/ohaudio-backend.md`（OHAudio）
-- 溯源：`notes/30-supply-chain/provenance-master.md` §4.3、`per-so-catalog.md` §B
+- 溯源：`notes/30-supply-chain/provenance-master.md` §4、`per-so-catalog.md` §B
 - 官方文档：OpenSL ES 播放 `…/using-opensl-es-for-playback`；OHAudio 播放 `…/using-ohaudio-for-playback`

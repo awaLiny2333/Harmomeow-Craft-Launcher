@@ -4,7 +4,7 @@
 **只编 native**，不重编 MC 的 `lwjgl-2.9.x.jar`。
 
 - **完整设计**：[`../../../notes/20-design/lwjgl/LWJGL2自编-方案.md`](../../../notes/20-design/lwjgl/LWJGL2自编-方案.md)
-- **完整战役记录（来源/编译/魔改/逐条根因与证据）**：[`../../../notes/20-design/lwjgl/LWJGL2-legacy适配-复盘.md`](../../../notes/20-design/lwjgl/LWJGL2-legacy适配-复盘.md)
+- **完整战役记录（来源/编译/魔改/逐条根因与证据）**：[`notes/90-archive/analysis/lwjgl/LWJGL2-legacy适配-复盘.md`](../../../notes/90-archive/analysis/lwjgl/LWJGL2-legacy适配-复盘.md)
 - 本地补丁说明：[`patches/README.md`](patches/README.md)
 
 > **JNI_VERSION=19** 跨 2.9.0/2.9.1/2.9.3/2.9.4 一致、JNI 符号稳定 → 一份 native 服务 **1.6.x–1.12.2**（用户实机：**1.6.1 / 1.6.4** / 1.7.10 / 1.8.9 / 1.12.2 可玩）。
@@ -185,7 +185,7 @@ Sys native 在 `DefaultSysImplementation`（`LinuxSysImplementation extends J2SE
     三个入口（每上下文自己的 surface；次级用 1×1 pbuffer、**且次级上的 `meowSwapBuffers` 直接忽略**）；
     shim 侧 `MeowContext.bridge_ctx` 携带桥句柄、**make-current 失败抛 `LWJGLException` 而不是假装成功**、
     每线程记录"当前是哪个上下文"（`t_current_ctx`）。证据链与实机判据见
-    `notes/20-design/launch/Forge-splash-崩溃根因与共享上下文修复.md`。
+    `notes/90-archive/analysis/launch/Forge-splash-崩溃根因与共享上下文修复.md`。
 
 ## 7. 已知风险 / 未完成
 

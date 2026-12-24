@@ -2,7 +2,7 @@
 
 Builds, from source, every LWJGL artifact we ship: the fat `lwjgl-3.4.3.jar` (the
 **single** modern generation — its overlay carries *3.4.x compat shims* so it also serves
-MC 1.13–1.21.x), the 3.4.3 natives, the `libffi.a` the 3.4.x core links, and the
+MC 1.13–26.x), the 3.4.3 natives, the `libffi.a` the 3.4.x core links, and the
 `meowcraft_extras.tar.gz` bundle. Everything is path-parameterized and reproducible
 (same tag + SDK + build path → byte-identical; see digests below).
 
@@ -147,7 +147,7 @@ Why those two are version-pinned:
   (`MEOW_MASK_EXTENSIONS`/`-Dmeow.maskExtensions`, `MEOW_STRICT_CAPS`/`-Dmeow.strictCaps`), so capabilities
   can be masked/unmasked and the guards reverted **without a rebuild**.
 
-The 3.4.x `GLFW.java` adds the three 3.4.x IME/preedit methods MC ≥ 1.22 calls
+The 3.4.x `GLFW.java` adds the three 3.4.x IME/preedit methods MC 26.x calls
 (`glfwSetPreeditCallback`, `glfwSetIMEStatusCallback`, `glfwSetPreeditCursorRectangle`),
 implemented in Java only (bridge unchanged; preedit is register-only/no-op).
 
@@ -167,7 +167,7 @@ implemented in Java only (bridge unchanged; preedit is register-only/no-op).
      guard (`lwjglClasspathOk`). Forgetting it makes the guard abort (or, worse, keeps two
      providers → `sealing violation`).
 
-## 1.5 The 3.4.x compat shims (why ONE generation can serve 1.13–1.21.x)
+## 1.5 The 3.4.x compat shims (why ONE generation can serve 1.13–26.x)
 
 Since 2026-09-14 we ship a **single** modern generation (3.4.3) and run *every* modern MC
 on it. MC 1.13.2–1.21.11 was compiled against older LWJGLs and statically links a handful
@@ -204,7 +204,7 @@ ever added, carry the still-needed ones into its overlay.
 ```sh
 WS=<workspace>; SDK=<OHOS SDK native dir>      # e.g. SDK=$OHOS_SDK_NATIVE
 
-# --- 3.4.3 (the ONLY modern generation: serves MC 1.13–1.21.x AND >= 1.22) ---
+# --- 3.4.3 (the ONLY modern generation: serves MC 1.13–26.x) ---
 sh tools/lwjgl/build_libffi.sh --src "$WS/stuffs/research/libffi/libffi-3.8.0" \
     --sdk-native "$SDK" --out "$WS/stuffs/research/libffi/out-ohos"
 sh tools/lwjgl/build_lwjgl_jar.sh --version 3.4.3 \
@@ -231,7 +231,7 @@ sh tools/lwjgl/build_lwjgl_core_aligned_alloc_fix.sh --src "$WS/ref/lwjgl3" --sd
   `liblwjgl_343_opengl.so` / `liblwjgl_343_stb.so` (must stay in lockstep with
   `MeowBundledNameMapper`, the Java side that decides what LWJGL looks for).
 - Natives must be **co-packaged** (fs-verity: runtime-written files fail `dlopen`).
-- **`liblwjgl_tinyfd.so` is generation-agnostic** (no generation tag): MC ≥ 1.22's
+- **`liblwjgl_tinyfd.so` is generation-agnostic** (no generation tag): MC 26.x's
   `NativeLibrariesBootstrap` eagerly loads `org.lwjgl.util.tinyfd` at boot (fail-fast), and
   `MeowBundledNameMapper` passes `lwjgl_tinyfd` through unchanged. It is built by
   `build_lwjgl_natives.sh` (from `modules/lwjgl/tinyfd`'s `tinyfiledialogs.c` + generated JNI)
@@ -339,5 +339,5 @@ Reproducibility caveats (verified 2026-09-10):
 - After changing `libs/meowlwjgls/libs/arm64-v8a/`, **clean the module build** before
   `devecocli build --modules entry meowjre` (hvigor does not track libs add/remove).
 
-Full analysis: `notes/20-design/lwjgl/LWJGL3世代管理-方案.md`, `notes/20-design/lwjgl/LWJGL3单代收敛-决策依据.md`,
+Full analysis: `notes/20-design/lwjgl/LWJGL3世代管理-方案.md`, `notes/90-archive/analysis/lwjgl/LWJGL3单代收敛-决策依据.md`,
 `stuffs/research/lwjgl/REPRODUCE_CONTRACT_lwjgl_jar.md`.

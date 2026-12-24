@@ -583,7 +583,7 @@ const PROGRESS_TAIL_BYTES: number = 1;
  *   `versions/<name>/` 重新建出来、把 jar rename 进去 —— 清理动作被静默覆盖（PR #1 后实测的坑）；
  * - 只上报**第一个**错误：后面的失败多半是它的连锁反应，报最后一个只会误导定位。
  *
- * 字节进度按**批次聚合**（口径见 notes/20-design/launch/安装进度-聚合方案.md §3）：每个 worker 只写
+ * 字节进度按**批次聚合**（口径见 notes/20-design/install/安装进度-聚合方案.md §3）：每个 worker 只写
  * 自己 index 那格，统一求和后上报 ⇒ 读数与并发数无关、不会在多个文件之间乱跳。
  */
 async function runDownloads(items: DownloadItem[], source: string,
@@ -1129,7 +1129,7 @@ export async function installFabricVersion(gameRoot: string, gameRemote: RemoteV
 }
 
 // ---- NeoForge 安装（**仅 MC 1.20.2+**；installer jar 只作数据容器）----
-// 依据：真 installer 实测 + 方案文档（notes 20-design/launch/NeoForge支持-改动方案.md）。
+// 依据：真 installer 实测 + 方案文档（notes 90-archive/analysis/launch/NeoForge支持-改动方案.md）。
 // 形态：**HMCL 形态**（顶层扁平 + patches[game,neoforge]），与 Fabric 一致（Java 侧只读顶层、
 // ArkTS 侧对 patches 形态从空清单重放 patch，故 patches 必须自洽）。
 
@@ -1932,8 +1932,8 @@ async function runNeoForgeProcessors(ctx: common.UIAbilityContext, set: NeoForge
 
 // ---- Forge（**零 JVM 面 = MC 1.7–1.12.2；processor 链面 = 1.13–1.20.1**）----
 // 依据：真 installer 实测（工作区根 stuffs/research/forge-support/evidence/**）+ HMCL 做法对照，见
-// notes `20-design/launch/Forge支持-调研.md` §11 与 `Forge支持-改动方案.md` §13 /
-// `Forge-1.13至1.20.1-安装实施方案.md`（**按 installer 格式事实自研，不搬 HMCL 代码**）。
+// notes `90-archive/analysis/launch/Forge支持-调研.md` §11 与 `90-archive/analysis/launch/Forge支持-改动方案.md` §13 /
+// `90-archive/analysis/launch/Forge-1.13至1.20.1-安装实施方案.md`（**按 installer 格式事实自研，不搬 HMCL 代码**）。
 //
 // 判别事实：**"安装要不要 JVM" 只看 client 侧 processor 数**，不是 `spec` 有无 ——
 //   · 老形态（`install` + `versionInfo`，无 `spec`；≤1.8.9）：把 installer 内嵌的 universal jar 解到库路径；
@@ -2059,7 +2059,7 @@ function forgeVersionsOfMavenMetadata(xml: string, mcVersion: string): string[] 
  *  - 官方源（SOURCE_OFFICIAL）    ：`[官方 maven-metadata]`（**不请求 BMCLAPI**）。
  * 依据 HMCL：列表源与文件源都随用户所选 `DownloadSource` 变化（ref/HMCL `.../setting/DownloadProviders.java:88-97`），
  * 且 BMCLAPI 的 Forge 列表是**独立端点**（`.../forge/ForgeBMCLVersionList.java:79`），不是官方 URL 换域名
- * ⇒ 只能这样显式分流（见 notes 20-design/launch/Forge支持-调研.md §2）。
+ * ⇒ 只能这样显式分流（见 notes 90-archive/analysis/launch/Forge支持-调研.md §2）。
  *
  * 每个源内部：
  *  - HTTP 4xx ⇒ 由 `fetchText` 判失败（**不解析 body**）→ 继续下一个源；
@@ -2613,7 +2613,7 @@ export async function installForgeVersion(ctx: common.UIAbilityContext, gameRoot
 
 // ---- Forge 新格式 processor 链（**MC 1.13–1.20.1**；数据层与 NeoForge 链独立）----
 // 依据：真 installer 实测（1.13.2 / 1.14.4 / 1.15.2 / 1.16.5 / 1.17.1 / 1.18.2 / 1.19.4 / 1.20.1）+
-// notes `Forge-1.13至1.20.1-安装实施方案.md`、`Forge-1.13及以上-调研与方案.md` §2。
+// notes `90-archive/analysis/launch/Forge-1.13至1.20.1-安装实施方案.md`、`90-archive/analysis/launch/Forge-1.13及以上-调研与方案.md` §2。
 // 本段的**数据层**（profile 解析 / processor 计划 / `outputs` 幂等与校验）**不复用** `NeoForgeInstaller` /
 // `installNeoForgeVersion` / `runNeoForgeProcessors` 的任何符号（用户裁决：两侧安装办法刻意分开），
 // 只复用 loader 无关的落盘原语（`downloadFile`/`runDownloads`/`libraryItem`/`writeText`/`copyFromUnzip`/

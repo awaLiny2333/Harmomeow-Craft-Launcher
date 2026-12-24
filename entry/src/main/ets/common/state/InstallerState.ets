@@ -12,11 +12,11 @@ import { SOURCE_MIRROR, TYPE_OTHER, TYPE_RELEASE,
 /** 安装的 mod loader 种类（原版 / Fabric / NeoForge / Forge）。 */
 export const LOADER_KIND_VANILLA: string = 'vanilla';
 export const LOADER_KIND_FABRIC: string = 'fabric';
-/** NeoForge：**仅 MC 1.20.2+**（见 notes 20-design/launch/NeoForge支持-改动方案.md）。 */
+/** NeoForge：**仅 MC 1.20.2+**（见 notes 90-archive/analysis/launch/NeoForge支持-改动方案.md）。 */
 export const LOADER_KIND_NEO_FORGE: string = 'neoforge';
 /**
  * Forge：应用内安装覆盖 **MC 1.7–1.20.1** —— ≤1.12.2 为零 JVM 纯 ArkTS；1.13–1.20.1 的 installer 带
- * client processor（需外部 JVM）⇒ 走独立 processor 链（见 notes 20-design/launch/Forge-1.13至1.20.1-安装实施方案.md）。
+ * client processor（需外部 JVM）⇒ 走独立 processor 链（见 notes 90-archive/analysis/launch/Forge-1.13至1.20.1-安装实施方案.md）。
  * ≥1.20.2 交给 NeoForge。
  */
 export const LOADER_KIND_FORGE: string = 'forge';

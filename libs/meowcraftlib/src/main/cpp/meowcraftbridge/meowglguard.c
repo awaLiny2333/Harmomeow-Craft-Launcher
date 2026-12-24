@@ -10,7 +10,7 @@
  *   (SEGV_ACCERR) while reading unmapped memory. Older MC versions (<=1.21) only
  *   hit benign HotSpot safepoint-poll faults. With GALLIUM_THREAD=0 it never died.
  *
- * Crash chain (symbolised; see notes 20-design/glthread崩溃-bug报告.md)
+ * Crash chain (symbolised; see notes 90-archive/analysis/perf/glthread崩溃-Bug报告.md)
  *   glTexSubImage2D                                  (MC via LWJGL, Render thread)
  *     -> _mesa_TexSubImage2D -> texsubimage_err -> texture_sub_image
  *     -> st_TexSubImage                              (state tracker)
@@ -66,7 +66,7 @@
  * A fourth strategy (copy the client data into a staging buffer reclaimed via
  * glFenceSync, to avoid the per-upload sync entirely) was tried and REMOVED: it
  * crashed (staging/fence reclamation timing under glthread). See
- * notes 20-design/glthread-B方案-GL-guard.md §2.1 for the record.
+ * notes 20-design/perf/glthread-GL-guard-方案.md §2.1 for the record.
  *
  * Scope (2026-09-15)
  *   - Wrapped: glTexSubImage2D (the original crash), plus the rest of the
@@ -93,7 +93,7 @@
  *     back at libGLv4.so drops the QUADS compatibility layer and is not recommended
  *     for legacy compat versions.
  *
- * See notes 20-design/glthread-B方案-GL-guard.md, 26.x渲染栈差异.md §5, and
+ * See notes 20-design/perf/glthread-GL-guard-方案.md, notes 90-archive/analysis/render/MC26.x渲染栈-差异分析.md §5, and
  * 00-current/运行时环境变量.md for the full plan, evidence and knobs.
  */
 #define _GNU_SOURCE
@@ -340,7 +340,7 @@ static unsigned char g_loggedUnwrapped[UNWRAPPED_N];
  * 【已撤销】GL 层"谎报能力"实验（2026-09-16，结论：对本消费者无效，勿重试）
  *
  * 目标：本机 Maleoon 的 Bisheng 编译器在编译**合法 compute SPIR-V** 时空指针崩溃
- * （见 notes 20-design/render/1.21.1-崩溃-两条链与随包规避.md §1），于是想从 GL 层把
+ * （见 notes 20-design/render/gl-common/1.21.1崩溃-两条链与随包规避-方案.md §1），于是想从 GL 层把
  * `GL_ARB_compute_shader` 从扩展表里藏掉，让模组（Flywheel 的 INDIRECT）自动降级。
  *
  * **实测结论：无效** ✗。用 DEBUG 日志按轮次判后端（`Compiled culling/…` = INDIRECT vs

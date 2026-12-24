@@ -5,7 +5,7 @@
  * artifact non-reproducible (byte-identical rebuilds are impossible; clang also
  * ignores SOURCE_DATE_EPOCH for those builtins). We print a pinned string
  * instead so the recipe is deterministic. See notes:
- *   notes/20-design/render/GL33到GLES32-后端-方案.md (M8)
+ *   notes/20-design/render/gl4es/GL33到GLES32后端-方案.md (M8)
  *
  * This file REPLACES the upstream one (same name/path) so the set of source
  * files referenced by the build -- and thus DWARF-- is unchanged.

@@ -8,7 +8,7 @@
  * built NOX11+NOEGL so upstream's per-context machinery is inactive and there
  * was exactly one process-global state => data race => SIGSEGV / crazy vertex
  * counts).  See deltas/glcore/src/gl/meowctx.c for the context->state registry
- * and the bridge hook.  Evidence: notes/20-design/launch/
+ * and the bridge hook.  Evidence: notes/90-archive/analysis/launch/
  * Forge-splash-崩溃根因与共享上下文修复.md + notes/00-current/已知限制与待解.md C11.
  *
  * NOTE: the declaration must be `__thread` in EVERY translation unit (this

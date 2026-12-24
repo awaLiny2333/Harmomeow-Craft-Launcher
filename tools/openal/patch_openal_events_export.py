@@ -5,7 +5,7 @@ The 1.24.x sources define `alcEventIsSupportedSOFT` (alc/alc.cpp) and
 `alcEventControlSOFT` / `alcEventCallbackSOFT` (alc/events.cpp) **without** the
 `ALC_API` visibility annotation. OpenAL's own build compiles with
 `-fvisibility=hidden` and relies on `ALC_API` to mark exports, so these three
-symbols end up hidden in the ELF. Minecraft >= 1.22 (`CallbackDeviceTracker`
+symbols end up hidden in the ELF. Minecraft 26.x (`CallbackDeviceTracker`
 via LWJGL) resolves `alcEventIsSupportedSOFT` with dlsym and NPEs when it is
 missing, even though the extension string is advertised.
 

@@ -16,7 +16,7 @@ const INSTANCE_SETTINGS_DIR: string = '.hmmcraft';
  *  目的：让**游戏目录（= 进程 cwd）保持干净**（铁律：不污染硬盘）。
  *  ⚠️ 返回**空串 = 建目录失败**（实例目录不可写等）。调用方**必须**退回沙箱目录，
  *  **绝不能**把 `-XX:ErrorFile` 指到不存在的路径——那时 JVM 会把 `hs_err_pid*.log` 静默写回
- *  cwd（即游戏目录），正是我们要消除的污染（见 notes `20-design/render/1.21.1-崩溃-两条链与随包规避.md`）。 */
+ *  cwd（即游戏目录），正是我们要消除的污染（见 notes `20-design/render/gl-common/1.21.1崩溃-两条链与随包规避-方案.md`）。 */
 export function ensureInstanceLogsDir(dir: string): string {
   const root = dir.endsWith('/') ? dir.substring(0, dir.length - 1) : dir;
   if (root.length === 0) {

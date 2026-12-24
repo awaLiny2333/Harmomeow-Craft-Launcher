@@ -109,7 +109,7 @@ export async function fetchText(candidates: string[], alsoAccept?: number[]): Pr
 /**
  * 把 URL 流式写入文件（内部使用）。
  *
- * 结算契约（见 `notes/20-design/launch/下载器-可靠性方案.md`）：
+ * 结算契约（见 `notes/20-design/install/下载器-可靠性方案.md`）：
  * - 非 2xx / 传输错误：**立即**失败，不等 body（镜像的 404 页面永远进不了磁盘）；
  * - 成功：必须「最终状态码 2xx」且「body 完成已证明」（`dataEnd`；204/205 按协议无 body）；
  * - 任何可能永不发生的等待都由**空闲看门狗**兜底 ⇒ 挂起降级为有界失败；

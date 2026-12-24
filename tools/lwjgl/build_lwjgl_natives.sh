@@ -324,7 +324,7 @@ NFFI=$(count_exports "$OUT/liblwjgl.so" 'libffi_')
 echo "  liblwjgl: libffi_ exports=$NFFI"
 
 # ---- 4. tinyfd (vendored tinyfiledialogs.c + generated JNI; generation-agnostic) --------------
-# MC >= 1.22's NativeLibrariesBootstrap eagerly loads org.lwjgl.util.tinyfd ("tinyfd") at boot
+# MC 26.x's NativeLibrariesBootstrap eagerly loads org.lwjgl.util.tinyfd ("tinyfd") at boot
 # (fail-fast), so this native must ship. MeowBundledNameMapper passes "lwjgl_tinyfd" through
 # unchanged -> the file keeps its plain name (no per-generation suffix).
 echo "=== tinyfd ==="

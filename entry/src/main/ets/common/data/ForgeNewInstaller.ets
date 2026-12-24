@@ -15,7 +15,7 @@ const JAR_EXTENSION = '.jar';
  * 的数据层：profile/processor 类型、变量表与占位符展开、从工具 jar 读 `Main-Class`、以及 `outputs` 幂等判定。
  *
  * 与 NeoForge 链**代码独立**（这是刻意的：两份装载器格式逐字同构，但共享同一份实现会把两侧的
- * 语义/生命周期绑死，任一侧的需求变化都会波及另一侧；见 notes `Forge-1.13至1.20.1-安装实施方案.md` 方案 B）。
+ * 语义/生命周期绑死，任一侧的需求变化都会波及另一侧；见 notes `90-archive/analysis/launch/Forge-1.13至1.20.1-安装实施方案.md` 方案 B）。
  * 故这里的类型/展开/计划构造**不复用** `NeoForgeInstaller.ets` 的任何符号，只参照其已被真件验证的口径。
  *
  * 设计要点（对齐真件 + HMCL 口径）：

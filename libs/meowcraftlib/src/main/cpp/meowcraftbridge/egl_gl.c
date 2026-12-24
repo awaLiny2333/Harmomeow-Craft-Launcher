@@ -182,7 +182,7 @@ static void gl4es_getmainfbsize(int *width, int *height) {
  * context while the main thread holds the shared context the whole loading phase
  * (pause()/resume() are never called), so with one global state the two threads
  * race gl4es's immediate-mode transaction / display-list state => SIGSEGV or an
- * absurd vertex count => SIGTRAP (see notes/20-design/launch/
+ * absurd vertex count => SIGTRAP (see notes/90-archive/analysis/launch/
  * Forge-splash-崩溃根因与共享上下文修复.md and notes/00-current/已知限制与待解.md C11).
  *
  * The bridge and libgl4es.so are SEPARATE shared objects and gl4es is only
@@ -759,7 +759,7 @@ static void meow_gl_info_once(void) {
         "GL_ARB_clip_control", "GL_ARB_shader_draw_parameters", "GL_ARB_debug_output",
         /* compute 家族：Flywheel INDIRECT 的 gating 项。用来验证「用 MESA_EXTENSION_OVERRIDE 把 compute
          * 藏掉」是否真的生效（2026-09-16：本机驱动 Bisheng 编译器在编译合法 compute SPIR-V 时会空指针崩溃，
-         * 见 notes 20-design/render/1.21.1-崩溃-两条链与随包规避.md §1）。 */
+         * 见 notes 20-design/render/gl-common/1.21.1崩溃-两条链与随包规避-方案.md §1）。 */
         "GL_ARB_compute_shader", "GL_ARB_shader_storage_buffer_object",
         "GL_ARB_shader_image_load_store", "GL_ARB_shader_image_size",
         "GL_ARB_shader_atomic_counters", "GL_ARB_gpu_shader5", NULL

@@ -182,7 +182,8 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     versionId, isolated ? 'on' : 'off', runDir);
   const cpuChip = readCpuChip();
   // 渲染后端按**版本 json 的内部 id**（真 MC 版本号）选：≥26.3 自动档 → Vulkan；
-  // 1.17–26.2 自动档 → 桌面 GL（无桌面 GL 设备 gl4es）；1.15.x/1.16.x 在桌面设备走 GLv4 compat；
+  // 1.17–26.1 自动档 → 桌面 GL（无桌面 GL 设备 gl4es core）；26.2 → 仅桌面 GL
+  // （GL4ES 在 26.2 启动期 SIGSEGV；≥26.2 可选 Vulkan）；1.15.x/1.16.x 在桌面设备走 GLv4 compat；
   // 其余 ≤1.16 → gl4es/GLES。
   // 注意：versionId 现在是实例名（目录名，玩家可任取），不能拿它判版本。
   const mcVersion = readVersionId(jsonPath);
@@ -293,7 +294,7 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
   // 任何绕过 LWJGL 直接查 GL 的消费者也拿不到那条会崩的创建路径（只会得到干净的 GL 错误）。
   // 内置默认：现代渲染路径 + 芯片含 Kirin ⇒ 屏蔽 `GL_ARB_compute_shader`（本机 Maleoon 的 Bisheng
   // 编译器在编译**合法** compute SPIR-V 时空指针崩，4 次复现；见 notes
-  // `20-design/render/1.21.1-崩溃-两条链与随包规避.md` §1）。代价 = 本机丢掉 GPU 驱动渲染（纯性能损失）。
+  // `20-design/render/gl-common/1.21.1崩溃-两条链与随包规避-方案.md` §1）。代价 = 本机丢掉 GPU 驱动渲染（纯性能损失）。
   // ⚠️ 实测依据与机制更正（2026-09-16，3/3 复现）：**GL 层**（guard 过滤扩展表）到不了 LWJGL ✗；
   // **Mesa 层**有效 ✓，但它只是把"驱动崩溃"变成"干净的 GL 错误"——LWJGL 的能力集**仍看得到**该扩展，
   // Flywheel 照常去编译 compute 程序，全靠它自己捕获失败后退回 instancing（`fell back from …`）。

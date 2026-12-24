@@ -30,7 +30,7 @@ function maskToken(t: string | undefined | null): string {
  * Minecraft 正版（Microsoft / Xbox Live）在线登录协议（纯逻辑，不碰 UI）。
  *
  * 四级链：MSA OAuth2(Device Code) → Xbox Live(XBL) → XSTS → Minecraft Services(login_with_xbox)
- * → entitlements/mcstore + minecraft/profile。见 notes/20-design/账户系统-离线与微软登录.md。
+ * → entitlements/mcstore + minecraft/profile。见 notes/20-design/launch/账户系统-方案.md。
  *
  * client_id：先复用公开的 MC 客户端 id 跑通；正式发布建议自注册 Azure 公有客户端替换。
  * token 由调用方按用户决策存应用沙箱文件（`filesDir/meow-settings/accounts.json`；本文件不发请求之外的持久化）。

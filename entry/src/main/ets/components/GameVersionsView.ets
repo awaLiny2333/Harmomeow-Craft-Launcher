@@ -44,11 +44,11 @@ import { LengthMetrics } from '@kit.ArkUI';
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'GameVersionsView';
 
-/** NeoForge 支持的 MC 版本下界（本工程只做 1.20.2+；见 notes 20-design/launch/NeoForge支持-改动方案.md）。 */
+/** NeoForge 支持的 MC 版本下界（本工程只做 1.20.2+；见 notes 90-archive/analysis/launch/NeoForge支持-改动方案.md）。 */
 const NEO_FORGE_MIN_MC: string = '1.20.2';
 
 /**
- * Forge 支持的 MC 版本段（**1.7–1.20.1**；见 notes 20-design/launch/Forge-1.13至1.20.1-安装实施方案.md）。
+ * Forge 支持的 MC 版本段（**1.7–1.20.1**；见 notes 90-archive/analysis/launch/Forge-1.13至1.20.1-安装实施方案.md）。
  * ≤1.12.2 为零 JVM 纯 ArkTS 安装；1.13–1.20.1 的 installer 带 client processor（需外部 JVM）⇒ 数据层
  * 按判型分派到 processor 链。≥1.20.2 交给 NeoForge。
  */
@@ -1263,7 +1263,7 @@ export struct GameVersionsView {
       .alignItems(VerticalAlign.Center);
 
       // 屏蔽 GL_ARB_compute_shader（逐版本）：**默认开 = 屏蔽该能力**（本机驱动编译 compute 着色器不稳，
-      // 见 notes 20-design/render/1.21.1-崩溃-两条链与随包规避.md §6）。关掉 = 不屏蔽（两层都不下发），
+      // 见 notes 20-design/render/gl-common/1.21.1崩溃-两条链与随包规避-方案.md §1 与 `GL能力屏蔽-规范.md`）。关掉 = 不屏蔽（两层都不下发），
       // 模组可用 compute，但本机可能直接崩 ⇒ 用户知情承担。开关状态与 `MEOW_MASK_EXTENSIONS` 的"设/不设"
       // 一致；仅在"本该屏蔽"的场景（Kirin + 现代渲染路径）有区别，其它场景值照存、不生效（与上面 glthread
       // 同一种"灰化提示不禁用"的处理方式）。

@@ -2,7 +2,7 @@
  * meowbt.c - SIGSEGV/SIGBUS/SIGABRT dumper (diagnostic, env MEOW_BT).
  *
  * Context: with Mesa glthread (GALLIUM_THREAD=1) MC 26.x dies in libgallium/Zink
- * (see notes 20-design/glthread崩溃-bug报告.md). This dumper captures the
+ * (see notes 90-archive/analysis/perf/glthread崩溃-Bug报告.md). This dumper captures the
  * interrupted context so the faulting call site can be identified.
  *
  * Hard-won constraints:

@@ -22,8 +22,8 @@ export const ACCOUNT_TYPE_MICROSOFT: string = 'microsoft';
  * 2026-09-15 起从 Preferences 改为文件 `<filesDir>/meow-settings/accounts.json`（用户决定）；
  * 2026-09-15 二轮决策连 Preferences 及迁移代码一并删除（无历史迁移，旧值弃用）。
  * 日后若要更安全可换 **Asset Store**（`@ohos.security.asset`，`SECRET` ≤1024B，换签名证书会让旧资产读不到）。
- * 见 `notes/20-design/launch/账户系统-设计与进度.md` §4.2 与
- * `notes/20-design/launch/实例设置存储-方案.md` §3.3。
+ * 见 `notes/20-design/launch/账户系统-方案.md` §4.2 与
+ * `notes/20-design/storage/实例设置存储-方案.md` §3.3。
  */
 export interface Account {
   /** 稳定内部 id（形如 'account:<毫秒时间戳>-<4位hex随机后缀>'，见 `newAccountId`）。 */

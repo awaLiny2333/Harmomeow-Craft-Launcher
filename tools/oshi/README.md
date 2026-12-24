@@ -240,4 +240,4 @@ sh Harmomeow-Craft-Launcher/tools/oshi/rebuild_common_for_meowcraft.sh 7.7.2
 
 - 设计与根因：[`notes/40-adaptation/oshi-cpu-info.md`](../../../notes/40-adaptation/oshi-cpu-info.md)
 - 依赖溯源：[`notes/30-supply-chain/`](../../../notes/30-supply-chain/)
-- 历史（patchjna，已归档）：[`notes/90-archive/supply-chain-retired/patchjna-agent.md`](../../../notes/90-archive/supply-chain-retired/patchjna-agent.md)
+- 历史（patchjna，已归档）：[`notes/90-archive/analysis/supply-chain/supply-chain-retired/patchjna-agent.md`](../../../notes/90-archive/analysis/supply-chain/supply-chain-retired/patchjna-agent.md)

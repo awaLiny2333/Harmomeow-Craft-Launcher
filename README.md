@@ -28,9 +28,9 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 | Version range | Rendering path | Status |
 |---|---|---|
 | 1.6.x – 1.12.2 | self-built LWJGL2 + gl4es (GLES) | ✅ |
-| 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es (GLES) | ✅ |
-| 1.17 – 1.21.x | LWJGL 3.4.3 + system desktop GL (Zink) | ✅ |
-| ≥ 1.22 (26.x) | LWJGL 3.4.3 (Vulkan selectable from 26.2, default on ≥ 26.3) | ✅ |
+| 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es (GLES); on 2-in-1/tablet auto, 1.15.x/1.16.x use system desktop GL (OpenGLv4 compat + `MEOW_GL_QUADS=1`) | ✅ |
+| 1.17 – 26.1 | LWJGL 3.4.3 + system desktop GL (Zink) / gl4es core (devices without desktop GL) | ✅ |
+| 26.2 | LWJGL 3.4.3 + system desktop GL (Zink); Vulkan selectable (GL4ES not supported) | ✅ |
 | ≥ 26.3 | self-built SDL3 + `ohos` driver (Vulkan by default; OpenGL as fallback) | ✅ |
 
 ## Features
@@ -41,7 +41,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 **Version management**
 - **Download / install vanilla versions online** (BMCLAPI / official mirror switching; release/snapshot/other filtering).
 - Per-version **"version isolation"** toggle: saves / options / logs live inside the version folder, isolated from other versions (same model as HMCL / PCL — so `.minecraft` folders are mutually compatible!).
-- Per-version **rendering backend** selection (Recommended by version / OpenGLv4 (modern / desktop) / GL4ES (low-version / compatibility) / Vulkan (26.2+ / experimental)); **Recommended defaults to Vulkan on MC ≥ 26.3** — GL4ES is for low versions / compatibility.
+- Per-version **rendering backend** selection (Recommended by version / OpenGLv4 (modern / desktop) / GL4ES (low-version / compatibility) / Vulkan (26.2+ / experimental)); **Recommended defaults to Vulkan on MC ≥ 26.3** — GL4ES covers 1.17–26.1 (core backend); 26.2+ is not supported (26.2 crashes at startup with GL4ES).
 
 **Mod loaders**
 - **Install Fabric**: list of versions is fetched live from FabricMC metadata — any game version Fabric publishes loaders for. Fabric metadata / libraries come from FabricMC with the **BMCLAPI mirror supported**, and the **mod-loader download source is independent of the game download source**.
@@ -69,9 +69,9 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 - **Mouse grab sampling = display frame rate**: while grabbing (cursor locked) the mouse sampling is tied to the UI frame rate; when not grabbing, native ~500 Hz absolute coordinates pass through (a bit more responsive).
 - **Physical F-keys**: the F row may behave oddly; we've done our best 🤪.
 - **Vulkan backend on MC ≥ 26.2**: the stock KirinX90 Vulkan driver under-reports several extensions MC requires; we route it through our own loader shim (`libmeowvulkan.so`), so the native Vulkan backend is basically usable.
-- **Vulkan backend is the default auto choice on MC ≥ 26.3**, with GL fallback on 2-in-1 / tablet; phones have no usable GL capability, so a native-Vulkan initialization failure leaves no fallback for now. 
+- **Vulkan backend is the default auto choice on MC ≥ 26.3**, with desktop-GL fallback on 2-in-1 / tablet; devices without desktop GL have had no usable GL fallback since 26.2 (GL4ES is unavailable on 26.2; the ≥ 26.3 SDL3 path cannot use GL4ES), so a native-Vulkan initialization failure leaves no fallback for now.
 - **Iris + MC 26.4 native Vulkan**: blocked by this GPU's missing `vertexPipelineStoresAndAtomics`; the 2-in-1 falls back to GL, while phones have no usable GL fallback.
-- **GL4ES** is for low versions / compatibility only and may not be usable on new versions, e.g. MC 26.3 (SDL3).
+- **GL4ES** covers 1.17–26.1 (low-version / compatibility path); it is not supported on 26.2+ (26.2 startup crash; 26.3+ uses SDL3).
 - **Mesa Zink** — The HarmonyOS `libGLv4` is GL-on-Vulkan; occasional 20–70 ms spikes, not solvable at the app layer.
 - **We install and support Fabric, Forge (1.7 – 1.20.1) and NeoForge (1.20.2+).** Instances from other launchers outside these ranges (**other Forge / NeoForge versions, Quilt / …**) are shown as “Unknown”, with no promise that they launch.
 - **On phones, in-app install of some Forge / NeoForge loaders is unavailable** — installing them needs a tool JVM in a separate process, which `phone` cannot provide; instances installed elsewhere still launch fine.
@@ -112,7 +112,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 | FreeType | 2.13.3 | FTL | ✅ | font rendering |
 | SDL3 | `release-3.4.14` (fork) | Zlib | ✅ | platform binding for MC ≥ 26.3 |
 | shaderc / SPIRV-Cross | pinned to LWJGL 3.4.3 | Apache-2.0 | ✅ | MC ≥ 26.3 `renderpearl` |
-| gl4es | v1.1.7 | MIT | ✅ | fixed-pipeline translation layer for ≤ 1.16 / legacy |
+| gl4es | v1.1.7 | MIT | ✅ | fixed-pipeline (≤ 1.16 / legacy) + GL3 core backend (1.17–26.1) |
 | libffi | 3.8.0 / 3.4.4 | MIT | (linked into lwjgl / JNA native) | LWJGL ≥ 3.4 dependency; JNA 5.15.0 bundles 3.4.4 |
 | JNA native | 5.15.0 (native ABI 7.0.2) | Apache-2.0 | ✅ | `libjnidispatch.so` only; the JNA jar comes from the game — MC 26.4 hard-loads JNA at startup |
 | oshi | 5.7–6.9 + 7.7.2 FFM + 1.1 | MIT | ✅ | CPU-info patch（7.7.2 FFM 覆盖 `oshi-common`） |

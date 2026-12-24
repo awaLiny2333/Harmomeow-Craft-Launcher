@@ -311,7 +311,7 @@ napi_value LaunchJvm(napi_env env, napi_callback_info info) {
         // quads 版本（1.15/1.16）用 draw 后首次上传前 flush 的智能预刷，其它（26.x 等）每次上传后
         // flush（**下方 pre-dlopen 后有失效安全**：guard 未武装 → 强制回 0，**仅对 openglv4**）；
         // **GL4ES 路径无 guard**（≤1.21.x 未观察到该崩溃）。
-        // 详见 notes 20-design/glthread-B方案-GL-guard.md。
+        // 详见 notes 20-design/perf/glthread-GL-guard-方案.md。
         if (!headless) {
             setenv("GALLIUM_THREAD", "0", 1);
         }

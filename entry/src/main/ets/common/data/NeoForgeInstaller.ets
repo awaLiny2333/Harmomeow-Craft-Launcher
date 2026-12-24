@@ -10,7 +10,7 @@ const LOG_TAG = 'NeoForgeInstaller';
  * NeoForge 安装期数据层（**仅 MC 1.20.2+**）：installer 的 profile/清单类型、processor 的
  * **变量表与占位符展开**、以及从工具 jar 读 `Main-Class`。
  *
- * 设计要点（对齐 HMCL + 真 installer 实测，见 notes `20-design/launch/NeoForge支持-调研.md` §2/§8）：
+ * 设计要点（对齐 HMCL + 真 installer 实测，见 notes `90-archive/analysis/launch/NeoForge支持-调研.md` §2/§8）：
  * - **参数原样来自 profile**，我们只做占位符替换 ⇒ 不需要理解 `-DmergeModules` 之类的语义，
  *   也不必跟随 `InstallerTools` 的 CLI 版本漂移；
  * - `data` 取值三形态：`'literal'` / 安装包内路径（`/data/xxx.lzma`）/ `[maven 坐标]`

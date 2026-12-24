@@ -56,7 +56,7 @@ constexpr char kJreDataTokenFile[] = "meow_jre_data";
  * `meow-jres/` 下，误写成模块名会**恒不命中**、徒留孤儿（无正确性危害，但等于白清）。
  * 取证：`tools/jre25/README.md`（数据 tar = `meow_jre25.tar.gz`）、`entry/src/main/cpp/CMakeLists.txt`
  * 旧注释 `rawfile meow_jre25.tar.gz -> filesDir/meow-jres/meow_jre25`、
- * `notes/90-archive/渲染迁移评估/01-current-render-chain.md:270`（`filesDir/meow-jres/meow_jre25`）；
+ * `notes/90-archive/analysis/render/渲染迁移评估/01-current-render-chain.md:270`（`filesDir/meow-jres/meow_jre25`）；
  * 同代 HSP 模块名 `meowjre25` / `meowjre26` 见 `tools/jre26/README.md` §6（数据 id 与其同形：`meowjreNN` ↔ `meow_jreNN`）。
  * ⚠️ **绝不能**改回「清理所有非当前 id」——随包多套 JRE 后那样会在装一套时删掉另一套的数据
  *（notes `多JRE共存-方案.md` §4「P0 危险」）。本名单与**现役 id**（`meow_jre` / `meow_jre_legacy`）**不相交**。 */

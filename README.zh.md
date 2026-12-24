@@ -28,9 +28,9 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | 版本段 | 渲染路径 | 状态 |
 |---|---|---|
 | 1.6.x – 1.12.2 | 自编 LWJGL2 + gl4es（GLES） | ✅ |
-| 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es（GLES） | ✅ |
-| 1.17 – 1.21.x | LWJGL 3.4.3 + 系统桌面 GL（Zink） | ✅ |
-| ≥ 1.22（26.x） | LWJGL 3.4.3（26.2 起可选 Vulkan，≥ 26.3 默认） | ✅ |
+| 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es（GLES）；2in1/tablet 自动档下 1.15.x/1.16.x 走系统桌面 GL（OpenGLv4 compat + `MEOW_GL_QUADS=1`） | ✅ |
+| 1.17 – 26.1 | LWJGL 3.4.3 + 系统桌面 GL（Zink） / 无桌面 GL 设备走 gl4es core | ✅ |
+| 26.2 | LWJGL 3.4.3 + 系统桌面 GL（Zink）；可选 Vulkan（GL4ES 不支持） | ✅ |
 | ≥ 26.3 | 自编 SDL3 + `ohos` 驱动（默认 Vulkan；可回退 GL） | ✅ |
 
 ## 功能
@@ -41,7 +41,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 **版本管理**
 - **在线下载 / 安装原版**任意版本（BMCLAPI／官方源切换、正式版/快照/其他过滤）。
 - **逐版本「版本隔离」**开关：存档 / 选项 / 日志落版本目录，与其它版本互不干扰（与 HMCL / PCL 同构，所以 `.minecraft` 目录互相兼容！）。
-- 逐版本**渲染后端**选择（根据版本推荐 / OpenGLv4（现代 / 桌面级） / GL4ES（低版本 / 兼容） / Vulkan（26.2+ / 实验））；**推荐在 MC ≥ 26.3 上默认使用 Vulkan**，GL4ES 仅作低版本 / 兼容。
+- 逐版本**渲染后端**选择（根据版本推荐 / OpenGLv4（现代 / 桌面级） / GL4ES（低版本 / 兼容） / Vulkan（26.2+ / 实验））；**推荐在 MC ≥ 26.3 上默认使用 Vulkan**；GL4ES 覆盖 1.17–26.1（core 后端），26.2+ 不支持（26.2 用 GL4ES 启动期崩溃）。
 
 **Mod loader（模组加载器）**
 - **安装 Fabric**：列表实时取自 FabricMC 元数据 —— Fabric 官方提供 loader 的游戏版本都能装。Fabric 元数据 / 库取自 FabricMC、**支持 BMCLAPI 镜像**；且 **mod loader 下载源与游戏下载源相互独立**。
@@ -69,9 +69,9 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 - **鼠标抓取采样 = 显示帧率**：grab（鼠标锁定）时鼠标采样与 UI 帧率同步；非 grab 走原生约 500Hz 绝对坐标直通（跟手一些）。
 - **物理键盘 F 键**：F 行为可能会有一些问题，我们已经尽力优化 🤪。
 - **MC ≥ 26.2 的原生 Vulkan 后端**：KirinX90 的 Vulkan 驱动确实少报了几个 MC 需要的扩展；我们让它走自研 loader shim（`libmeowvulkan.so`），因此原生 Vulkan 后端基本可用。
-- **Vulkan 在 MC ≥ 26.3** 上为推荐（自动）默认档，2in1/tablet 可回退 GL；手机在 MC ≥ 26.3 没有可用的 GL 回退，原生 Vulkan 初始化失败时目前暂不回退。
+- **Vulkan 在 MC ≥ 26.3** 上为推荐（自动）默认档，2in1/tablet 可回退桌面 GL；无桌面 GL 设备自 26.2 起没有可用的 GL 回退（26.2 GL4ES 不可用；≥26.3 的 SDL3 路径接不上 GL4ES），原生 Vulkan 初始化失败时目前暂不回退。
 - **Iris + MC 26.4 + Vulkan**：受本机 GPU 缺少 `vertexPipelineStoresAndAtomics` 限制；2in1 会回退 GL，手机则没有可用的 GL 回退。
-- **GL4ES** 仅供低版本 / 兼容，在高版本，比如 MC 26.3（SDL3），可能不可用。
+- **GL4ES** 覆盖 1.17–26.1（低版本 / 兼容路径）；26.2 起不支持（26.2 用 GL4ES 启动期崩溃；26.3+ 走 SDL3）。
 - **Mesa Zink** —— 鸿蒙 `libGLv4` 为 GL-on-Vulkan，偶发 20–70ms 尖刺，非应用层可解。
 - **我们安装并支持 Fabric、Forge（1.7 – 1.20.1）与 NeoForge（1.20.2+）**。这些范围之外的其它启动器装的实例（**其它版本的 Forge / NeoForge、Quilt / …**）会显示为「未知」，不保证能启动。
 - **手机上不能在应用内安装某些 Forge / NeoForge** —— 安装期需要一个独立进程里的工具 JVM，而 `phone` 不提供该能力；外部装好的实例可以正常启动。
@@ -112,7 +112,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | FreeType | 2.13.3 | FTL | ✅ | 字体渲染 |
 | SDL3 | `release-3.4.14`（fork） | Zlib | ✅ | MC ≥ 26.3 平台绑定 |
 | shaderc / SPIRV-Cross | 按 LWJGL 3.4.3 钉版 | Apache-2.0 | ✅ | MC ≥ 26.3 `renderpearl` |
-| gl4es | v1.1.7 | MIT | ✅ | ≤ 1.16 / legacy 固定管线翻译层 |
+| gl4es | v1.1.7 | MIT | ✅ | ≤ 1.16 / legacy 固定管线 + GL3 core 后端（1.17–26.1） |
 | libffi | 3.8.0 / 3.4.4 | MIT | （链接进 lwjgl / JNA native） | LWJGL ≥ 3.4 依赖；JNA 5.15.0 自带 3.4.4 |
 | JNA native | 5.15.0（native ABI 7.0.2） | Apache-2.0 | ✅ | 仅 `libjnidispatch.so`；JNA jar 由游戏的 libraries 提供——MC 26.4 启动时硬加载 JNA |
 | oshi | 5.7–6.9 + 7.7.2 FFM + 1.1 | MIT | ✅ | CPU 信息补丁（7.7.2 FFM 覆盖 `oshi-common`） |

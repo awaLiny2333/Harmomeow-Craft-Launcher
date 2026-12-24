@@ -88,7 +88,7 @@ export const FABRIC_META_ROOT: string = 'https://meta.fabricmc.net';
 export const FABRIC_MAVEN: string = 'https://maven.fabricmc.net/';
 
 // ---- NeoForge（mod loader；**仅 1.20.2+**，制品 = net.neoforged:neoforge）----
-// 依据：真 installer 实测 + HMCL 实现（见 notes 20-design/launch/NeoForge支持-调研.md §1/§8）。
+// 依据：真 installer 实测 + HMCL 实现（见 notes 90-archive/analysis/launch/NeoForge支持-调研.md §1/§8）。
 // 端点边界（实测）：官方 API 只返回**裸版本号**（MC 版本需按版本号规则"破解"）；
 // BMCLAPI 走**独立的按 MC 版本查询接口**（不是把官方 URL 换域名）。
 
@@ -130,7 +130,7 @@ export function neoforgeOfficialListCandidates(): string[] {
 
 // ---- Forge（mod loader；**本次只做 MC 1.7–1.12.2 的零 JVM 安装**）----
 // 依据：真 installer 实测（工作区根 stuffs/research/forge-support/evidence/**）+ HMCL 做法对照，见
-// notes 20-design/launch/Forge支持-调研.md §3/§11 与 Forge支持-改动方案.md §13（**按格式事实自研，不搬 HMCL 代码**）。
+// notes 90-archive/analysis/launch/Forge支持-调研.md §3/§11 与 notes 90-archive/analysis/launch/Forge支持-改动方案.md §13（**按格式事实自研，不搬 HMCL 代码**）。
 //
 // 实测（2026-09-29，14 份真 installer + 官方 `maven-metadata.xml` 的 5054 条目录名）：
 // - installer 的 maven 目录名 = **`<mc 版本>-<Forge 构建号>[-<branch>]`**，branch 由列表项给出
@@ -183,7 +183,7 @@ export function forgeInstallerUrl(mcVersion: string, loaderVersion: string): str
  * - 官方源 → `[官方 maven]`（单条，无兜底）；
  * - 镜像源 → `[BMCLAPI/maven/…, 官方 maven]`（镜像优先、官方兜底）。
  * 注意：BMCLAPI 的旧 `/forge/download?...` 专用接口**已失效**（实测 404），镜像一律走前缀重写后的
- * `/maven/**`（见本文件上方的 Forge 段注释与 notes 20-design/launch/Forge支持-调研.md §6）。
+ * `/maven/**`（见本文件上方的 Forge 段注释与 notes 90-archive/analysis/launch/Forge支持-调研.md §6）。
  */
 export function forgeInstallerCandidates(mcVersion: string, loaderVersion: string,
   source: string): string[] {

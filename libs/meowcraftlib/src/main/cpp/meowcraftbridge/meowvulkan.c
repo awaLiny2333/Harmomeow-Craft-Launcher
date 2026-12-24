@@ -69,7 +69,7 @@
 // STATUS: production shim. The four corrections above are the shipped Vulkan path -- the launcher
 // selects this library by name when the Vulkan backend is chosen; the env tiers above are the
 // supported switches. The M1 milestone (get MC's Vulkan backend to start so its real calls could be
-// observed) is complete. See notes/20-design/render/Vulkan后端-绕过可行性-调研与方案.md section 11.
+// observed) is complete. See notes/20-design/render/vulkan/后端-机制.md.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>

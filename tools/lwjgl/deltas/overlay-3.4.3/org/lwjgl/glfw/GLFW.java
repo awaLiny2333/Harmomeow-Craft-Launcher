@@ -5,7 +5,7 @@
  * overlay) plus exactly two deltas required by the 3.4.x line:
  *   1. GLFW_VERSION_* bumped to the 3.4.x version;
  *   2. the 3.4.x IME / preedit API added (glfwSetPreeditCallback,
- *      glfwSetIMEStatusCallback, glfwSetPreeditCursorRectangle) — MC >= 1.22
+ *      glfwSetIMEStatusCallback, glfwSetPreeditCursorRectangle) — MC 26.x
  *      references these from InputConstants / TextInputManager.
  * When the common overlay changes, re-sync this copy; keep the delta minimal.
  */
@@ -1400,7 +1400,7 @@ public class GLFW {
 
     // 3.4.x IME cursor hint. The HarmonyOS IME (ArkUI) does not consume a
     // client-supplied candidate rectangle, so there is nothing to forward yet;
-    // an explicit no-op keeps the MC >= 1.22 call site resolvable.
+    // an explicit no-op keeps the MC 26.x call site resolvable.
     public static void glfwSetPreeditCursorRectangle(long window, int x, int y, int w, int h) {
     }
 
