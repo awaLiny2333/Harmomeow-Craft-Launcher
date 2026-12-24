@@ -182,7 +182,8 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     versionId, isolated ? 'on' : 'off', runDir);
   const cpuChip = readCpuChip();
   // 渲染后端按**版本 json 的内部 id**（真 MC 版本号）选：≥26.3 自动档 → Vulkan；
-  // 1.17–26.2 自动档 → 桌面 GL（无桌面 GL 设备 gl4es）；≤1.16 → gl4es/GLES。
+  // 1.17–26.2 自动档 → 桌面 GL（无桌面 GL 设备 gl4es）；1.15.x/1.16.x 在桌面设备走 GLv4 compat；
+  // 其余 ≤1.16 → gl4es/GLES。
   // 注意：versionId 现在是实例名（目录名，玩家可任取），不能拿它判版本。
   const mcVersion = readVersionId(jsonPath);
   const renderer = rendererForVersion(mcVersion, instance.rendererBackend);
@@ -270,12 +271,17 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
   // 拼在用户「额外渲染环境变量」**之前** → 用户可显式覆盖。
   const glthread = instance.glThreadEnabled
     && (renderer.env === RENDERER_ENV || renderer.env === RENDERER_ENV_GL4ES);
-  // Mesa glthread 的 UAF **只对 26.x 实测会崩**；≤1.21.x 从不因它崩，而它们（尤其 1.21.10 主菜单
-  // ~2800 次/秒的小图上传）会被「每次同步」拖垮 → 对 ≤1.21.x 关掉守卫的同步（守卫退化为纯透传，
-  // glthread 收益照拿）。见 notes 20-design/lwjgl3-并代可行性.md / glthread-B方案-GL-guard.md §2。
+  // Mesa glthread 的 tc_texture_subdata staging 竞态/越界读**只对 26.x 实测会崩**；1.16.x（实测模组包）
+  // 与 1.17–1.21.x 实测免同步（尤其 1.21.10 主菜单 ~2800 次/秒的小图上传会被「每次同步」拖垮）→
+  // 关掉守卫同步（守卫退化为纯透传，glthread 收益照拿）。1.15.x 实测 none 时方块/动物图集贴图大面积
+  // 错乱 → 需要同步；guard 的 flush 对 quads 版本用智能预刷（draw 后首次上传前 flush 一次），避免每张
+  // 精灵一次 flush 的 ~10 FPS。策略表见 RendererPolicy；1.16.x 裸 vanilla 仍待验。见 notes glthread-GL-guard-方案.md §2。
   // ⚠️ 随包 **GL guard 只挂在桌面 GL 路径**；GL4ES 路径无 guard ⇒ 该行对它是 no-op（无消费者）。
   const guardSyncNone = glthread && renderer.env === RENDERER_ENV && !guardNeedsSync(mcVersion);
   const userRenderEnv = settings.renderEnv;
+  // 仅 legacy GLv4 compat + 桌面 GL + compat 时注入 QUADS；日志用它区分 smart flush 与 per-upload flush。
+  const quadsInjected = isLegacyGlv4CompatVersion(mcVersion)
+    && renderer.env === RENDERER_ENV && renderer.glProfile === 'compat';
   // ★能力屏蔽（通用接口，2026-09-16）：**一份策略 → 两个执行点**。
   // 策略是运行时数据：内置默认（见下），或用户在「额外渲染环境变量」里显式给的
   // `MEOW_MASK_EXTENSIONS=GL_A,GL_B`（用户优先；显式写空 = 关闭屏蔽）。
@@ -320,10 +326,10 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     : '';
   const renderEnv = `GALLIUM_THREAD=${glthread ? '1' : '0'}`
     + (guardSyncNone ? '\nMEOW_GUARD_SYNC=none' : '')
-    // 1.16.x 的 GLv4 GL_QUADS 规避 Zink 四边形错绘（含 Sodium 的 shader multi/MDI 路径，见 meowglquads.h）；
-    // 用户可在额外环境变量中用 MEOW_GL_QUADS=0 关闭。
-    + (isLegacyGlv4CompatVersion(mcVersion) && renderer.env === RENDERER_ENV && renderer.glProfile === 'compat'
-      ? '\nMEOW_GL_QUADS=1.16' : '')
+    // legacy GLv4 兼容版本（1.15.x/1.16.x）的 GL_QUADS 规避 Zink 四边形错绘（含 Sodium 的
+    // shader multi/MDI 路径，见 meowglquads.h）。版本范围只由 RendererPolicy 决定；这里传布尔开关，
+    // native guard 不再解析版本号。用户可在额外环境变量中用 MEOW_GL_QUADS=0 关闭。
+    + (quadsInjected ? '\nMEOW_GL_QUADS=1' : '')
     + (maskEnv.length > 0 ? `\n${maskEnv}` : '')
     + (renderer.extraEnv.length > 0 ? `\n${renderer.extraEnv}` : '')
     // 【F75 env-cleanup】不再注入 MEOW_VK_SHIM：选 Vulkan 由 libname 承载；逃生口仍是用户
@@ -334,12 +340,15 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
   if (glthread && renderer.env === RENDERER_ENV && guardNeedsSync(mcVersion)
     && userForcedGuardSyncNone(userRenderEnv)) {
     hilog.warn(LOG_DOMAIN, LOG_TAG,
-      'extra render env forces MEOW_GUARD_SYNC=none on a version that needs the guard sync (UAF risk)');
+      'extra render env forces MEOW_GUARD_SYNC=none on a version that needs the guard sync (texture-staging/corruption risk)');
   }
+  const guardSyncLog = renderer.env === RENDERER_ENV
+    ? (guardSyncNone ? 'none(auto)' : (quadsInjected ? 'flush(smart)' : 'per-call'))
+    : '-';
   hilog.info(LOG_DOMAIN, LOG_TAG,
     'glthread=%{public}s guardSync=%{public}s renderer=%{public}s capMask=%{public}s computeShader=%{public}s',
     glthread ? 'on' : 'off',
-    renderer.env === RENDERER_ENV ? (guardSyncNone ? 'none(auto)' : 'per-call') : '-', renderer.env,
+    guardSyncLog, renderer.env,
     capMask.length > 0 ? `on(${capMask.join(',')})` : 'off',
     instance.computeShaderMasked ? 'on(default)' : 'off(user)');
   await startJvm(ctx, [java, ...argv], jre.runtime, renderer.lib, renderer.env, renderer.glProfile,

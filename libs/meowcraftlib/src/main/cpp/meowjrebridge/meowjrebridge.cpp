@@ -306,10 +306,11 @@ napi_value LaunchJvm(napi_env env, napi_callback_info info) {
         // GALLIUM_THREAD 基值 = 0（**关**）。要用 glthread 由**上层**覆盖（「编辑版本 → 线程化渲染」
         // 逐版本开关，默认开 → launcher 拼 `GALLIUM_THREAD=1`；**桌面 GL 与 GL4ES 后端都生效**
         // ——2026-09-26 更正：GL4ES 的 GLES 后端亦是 Mesa/Zink，`GALLIUM_THREAD` 同样有效）。
-        // 本平台 glthread 会触发 Mesa `tc_texture_subdata` 的 UAF：**桌面 GL 路径**由随包
-        // **GL guard**（libmeowglguard.so）对 `glTexSubImage2D` 加后置同步兜底修复（**下方 pre-dlopen
-        // 后有失效安全**：guard 未武装 → 强制回 0，**仅对 openglv4**）；**GL4ES 路径无 guard**
-        // （≤1.21.x 未观察到该 UAF 崩溃）。
+        // 本平台 glthread 会触发 Mesa `tc_texture_subdata` staging 越界/前端线程竞态（上游
+        // 5983a554616d 修复）：**桌面 GL 路径**由随包 **GL guard**（libmeowglguard.so）兜底：
+        // quads 版本（1.15/1.16）用 draw 后首次上传前 flush 的智能预刷，其它（26.x 等）每次上传后
+        // flush（**下方 pre-dlopen 后有失效安全**：guard 未武装 → 强制回 0，**仅对 openglv4**）；
+        // **GL4ES 路径无 guard**（≤1.21.x 未观察到该崩溃）。
         // 详见 notes 20-design/glthread-B方案-GL-guard.md。
         if (!headless) {
             setenv("GALLIUM_THREAD", "0", 1);

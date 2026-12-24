@@ -11,12 +11,12 @@ static GlProc meow_gl_real_proc(const char *name);
 static void *mock_ctx;
 static void *mock_current_ctx(void) { return mock_ctx; }
 #define MEOW_QUADS_CURRENT_CTX mock_current_ctx
-enum { LOG_APP, LOG_INFO, LOG_DOMAIN };
+enum { LOG_APP, LOG_INFO, LOG_WARN, LOG_DOMAIN };
 static const char LOG_TAG[]="MeowGlGuard";
 static int logs;
 static void OH_LOG_Print(int app,int level,int domain,const char *tag,const char *text, ...) {
-    CHECK(app==LOG_APP && level==LOG_INFO && domain==LOG_DOMAIN && tag==LOG_TAG);
-    if (strstr(text,"QUADS enabled for 1.16.x")) ++logs;
+    CHECK(app==LOG_APP && (level==LOG_INFO || level==LOG_WARN) && domain==LOG_DOMAIN && tag==LOG_TAG);
+    if (level==LOG_INFO && strstr(text,"guard: GLv4 compatibility QUADS enabled")) ++logs;
 }
 #include "../../../libs/meowcraftlib/src/main/cpp/meowcraftbridge/meowglquads.h"
 
@@ -153,6 +153,12 @@ static void multiDraw(unsigned mode,const int *first,const int *count,int drawco
     (void)mode; (void)first; (void)count; (void)drawcount; ++multiOrig;
 }
 static void other(void) {}
+static int drawElemCalls, beginCalls, endCalls;
+static void drawElemMock(unsigned mode,int count,unsigned type,const void *idx) {
+    CHECK(mode==4 && count==6 && type==0x1405 && idx==(const void *)0x1234); ++drawElemCalls;
+}
+static void beginMock(unsigned mode) { CHECK(mode==7); ++beginCalls; }
+static void endMock(void) { ++endCalls; }
 static void range(unsigned mode,unsigned start,unsigned end,int n,unsigned type,const void *data,int base) {
     int useShort=expectedN<=QUADS_SHORT_MAX_VERTICES;
     CHECK(mode==4 && start==0 && end==(unsigned)expectedN-1 && n==expectedN/4*6);
@@ -189,6 +195,9 @@ static GlProc meow_gl_real_proc(const char *name) {
     if (missing && !strcmp(name,missing)) return NULL;
     if (!strcmp(name,"glDrawArrays")) return recursive ? (GlProc)quads_draw : (GlProc)draw;
     if (!strcmp(name,"glDrawRangeElementsBaseVertex")) return (GlProc)range;
+    if (!strcmp(name,"glDrawElements")) return (GlProc)drawElemMock;
+    if (!strcmp(name,"glBegin")) return (GlProc)beginMock;
+    if (!strcmp(name,"glEnd")) return (GlProc)endMock;
     if (!strcmp(name,"glGetString")) return (GlProc)strGL;
     if (!strcmp(name,"glGetIntegerv")) return (GlProc)get;
     if (!strcmp(name,"glGenBuffers")) return (GlProc)genBufs;
@@ -228,7 +237,7 @@ static void start(const char *sw,int enabled) {
     CHECK(!queries && logs==enabled);
     CHECK(quads_wrap("glDrawArrays",other)==other);
     CHECK(!quads_wrap("glDrawArrays",NULL));
-    CHECK(quads_wrap("glDrawElements",(GlProc)draw)==(GlProc)draw);
+    CHECK(quads_wrap("glDrawElements",(GlProc)draw)==(enabled ? (GlProc)quads_hook_draw_elements : (GlProc)draw));
 }
 static void call(unsigned mode,int first,int n,int change) {
     expectedMode=mode; expectedFirst=first; expectedN=n;
@@ -243,24 +252,46 @@ static void badState(int key,int bad) {
 int main(int argc,char **argv) {
     CHECK(argc==2);
     if (!strcmp(argv[1],"off")) {
-        CHECK(!MEOW_QUADS_TARGET); start("1.16.5",0); call(7,0,4,0); CHECK(!queries && !symbolCalls);
+        CHECK(!MEOW_QUADS_TARGET); start("1",0);
+        CHECK(!quads_active()); CHECK(!quads_take_draw_dirty());
+        call(7,0,4,0); CHECK(!queries && !symbolCalls);
         puts("QUADS target-off PASS"); return 0;
     }
     CHECK(!strcmp(argv[1],"on") && MEOW_QUADS_TARGET);
-    start(NULL,0); start("",0); start("0",0); start("1",0); start("1.16.4",0); start("1.16.5:2",0);
-    renderer=NULL; start("1.16.5",0); renderer="gl4es"; start("1.16.5",0); renderer="openglv4";
-    profile=NULL; start("1.16.5",0); profile="core"; start("1.16.5",0); profile="compat"; CHECK(!symbolCalls);
+    /* 布尔开关：仅 "1" 开；未设/空/0/其它（含旧版曾接受的 1.16.5 这类值）都关。 */
+    start(NULL,0);
+    static const char *const rejected_switches[]={"", "0", "off", "true", " 1", "1.16.5"};
+    for (unsigned i=0;i<sizeof rejected_switches/sizeof rejected_switches[0];++i) {
+        start(rejected_switches[i],0);
+    }
+    renderer=NULL; start("1",0); renderer="gl4es"; start("1",0); renderer="openglv4";
+    profile=NULL; start("1",0); profile="core"; start("1",0); profile="compat"; CHECK(!symbolCalls);
     const char *symbols[]={"glDrawArrays","glDrawRangeElementsBaseVertex","glGetIntegerv","glGetString"};
-    for (int i=0;i<4;++i) { missing=symbols[i]; start("1.16.5",0); }
-    missing=NULL; recursive=1; start("1.16.5",0); recursive=0;
-    start("1.16",1); start("1.16.5",1);
+    for (int i=0;i<4;++i) { missing=symbols[i]; start("1",0); }
+    missing=NULL; recursive=1; start("1",0); recursive=0;
+    start("1",1);
+    CHECK(quads_active());
+    CHECK(!quads_take_draw_dirty());
+    quads_note_draw();
+    CHECK(quads_take_draw_dirty());
+    CHECK(!quads_take_draw_dirty());
+    QuadsDrawElements hElem=(QuadsDrawElements)quads_wrap("glDrawElements",(GlProc)drawElemMock);
+    CHECK(hElem==(QuadsDrawElements)quads_hook_draw_elements);
+    CHECK(!quads_take_draw_dirty());
+    hElem(4,6,0x1405,(const void *)0x1234);
+    CHECK(drawElemCalls==1 && quads_take_draw_dirty());
+    QuadsUIntFn hBegin=(QuadsUIntFn)quads_wrap("glBegin",(GlProc)beginMock);
+    QuadsVoidFn hEnd=(QuadsVoidFn)quads_wrap("glEnd",(GlProc)endMock);
+    CHECK(hBegin && hEnd && !quads_take_draw_dirty());
+    hBegin(7); CHECK(!quads_take_draw_dirty());
+    hEnd(); CHECK(beginCalls==1 && endCalls==1 && quads_take_draw_dirty());
     for (int i=0;i<65536;++i) state[i]=-1234;
     const int keys[]={0x9126,0xb33,0xc40,0x8e24,0x8b8d,0x825a,0xb40,0xb41,0x8f9d,0x8d69,0x8e4f,0x8e4c,0x8895};
     for (unsigned i=0;i<sizeof keys/sizeof keys[0];++i) state[keys[i]]=0;
     state[0x9126]=2; state[0xc40]=0x1c00; polyBack=state[0xb40]=0x1b02;
     state[0x8e4f]=0x8e4e; state[0x8e4c]=1;
     expectEbo=0;
-    call(4,0,6,0); CHECK(!queries);
+    call(4,0,6,0); CHECK(!queries); CHECK(quads_take_draw_dirty());
     call(7,-1,4,0); call(7,0,-1,0); call(7,0,0,0); call(7,0,5,0);
     call(7,INT_MAX-2,4,0); call(7,0,QUADS_MAX_VERTICES+4,0);
     CHECK(!queries);

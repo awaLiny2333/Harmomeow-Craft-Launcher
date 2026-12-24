@@ -1,7 +1,12 @@
 /* GLv4 / Mesa Zink 的 GL_QUADS 兼容绘制规避，供 meowglguard.c 内部使用。
- * 1.16.5 在目标设备上走 GL_QUADS 时标题叠绘、云水穿地且吞吐很低；Sodium 0.2.0 的
- * Oneshot（glMultiDrawArrays）会出现山坡缺面，Multidraw（glMultiDrawArraysIndirect）
- * 会触发 zink DEVICE LOST。均转换为 GL_TRIANGLES + 静态 GPU EBO。
+ *
+ * 适用范围由 ArkTS `RendererPolicy.isLegacyGlv4CompatVersion` 统一决定（当前 1.15.x / 1.16.x，
+ * 固定管线 + compat profile）；本文件只消费布尔开关 `MEOW_GL_QUADS=1`，不解析 MC 版本号。
+ * 1.14 及更早的 `ModelRenderer` display list 模型在 guard 之外，不在覆盖范围。
+ *
+ * 已知症状：legacy GLv4 compat 下原始 GL_QUADS 在目标设备上会错纹理/遮挡错且吞吐很低；
+ * Sodium 0.2.0（1.16.5）的 Oneshot（glMultiDrawArrays）会出现山坡缺面，Multidraw
+ * （glMultiDrawArraysIndirect）会触发 zink DEVICE LOST。均转换为 GL_TRIANGLES + 静态 GPU EBO。
  */
 #ifndef MEOW_GL_QUADS_H
 #define MEOW_GL_QUADS_H
@@ -23,6 +28,17 @@ typedef void (*QuadsDrawArrays)(unsigned, int, int);
 typedef void (*QuadsMultiDrawArrays)(unsigned, const int *, const int *, int);
 typedef void (*QuadsMultiDrawArraysIndirect)(unsigned, const void *, int, int);
 typedef void (*QuadsMultiDrawElementsIndirect)(unsigned, unsigned, const void *, int, int);
+/* 其他 draw 入口只用于“置 draw_dirty + 透传”，不做 QUADS 转换（1.15/1.16 常见 mod/OptiFine 覆盖）。 */
+typedef void (*QuadsDrawElements)(unsigned, int, unsigned, const void *);
+typedef void (*QuadsDrawElementsBaseVertex)(unsigned, int, unsigned, const void *, int);
+typedef void (*QuadsDrawRangeElements)(unsigned, unsigned, unsigned, int, unsigned, const void *);
+typedef void (*QuadsDrawRangeElementsBaseVertex)(unsigned, unsigned, unsigned, int, unsigned, const void *, int);
+typedef void (*QuadsDrawArraysInstanced)(unsigned, int, int, int);
+typedef void (*QuadsDrawElementsInstanced)(unsigned, int, unsigned, const void *, int);
+typedef void (*QuadsDrawArraysIndirect)(unsigned, const void *);
+typedef void (*QuadsDrawElementsIndirect)(unsigned, unsigned, const void *);
+typedef void (*QuadsMultiDrawElements)(unsigned, const int *, unsigned, const void *const *, int);
+typedef void (*QuadsMultiDrawElementsBaseVertex)(unsigned, const int *, unsigned, const void *const *, int, const int *);
 typedef void (*QuadsBufferSubData)(unsigned, ptrdiff_t, ptrdiff_t, const void *);
 typedef void (*QuadsBufferStorage)(unsigned, ptrdiff_t, const void *, unsigned);
 typedef void (*QuadsNamedBufferData)(unsigned, ptrdiff_t, const void *, unsigned);
@@ -60,6 +76,19 @@ static QuadsDrawArrays quads_original;
 static QuadsMultiDrawArrays quads_multi_original;
 static QuadsMultiDrawArraysIndirect quads_mdi_original;
 static QuadsMultiDrawElementsIndirect quads_mdei;
+static QuadsDrawElements quads_real_draw_elements;
+static QuadsDrawElementsBaseVertex quads_real_draw_elements_base_vertex;
+static QuadsDrawRangeElements quads_real_draw_range_elements;
+static QuadsDrawRangeElementsBaseVertex quads_real_draw_range_elements_base_vertex;
+static QuadsDrawArraysInstanced quads_real_draw_arrays_instanced;
+static QuadsDrawElementsInstanced quads_real_draw_elements_instanced;
+static QuadsDrawArraysIndirect quads_real_draw_arrays_indirect;
+static QuadsDrawElementsIndirect quads_real_draw_elements_indirect;
+static QuadsMultiDrawElements quads_real_multi_draw_elements;
+static QuadsMultiDrawElementsBaseVertex quads_real_multi_draw_elements_base_vertex;
+static QuadsMultiDrawElementsIndirect quads_real_multi_draw_elements_indirect;
+static QuadsUIntFn quads_real_begin;
+static QuadsVoidFn quads_real_end;
 static QuadsBufferSubData quads_real_buffer_sub_data;
 static QuadsBufferStorage quads_real_buffer_storage;
 static QuadsNamedBufferData quads_real_named_buffer_data;
@@ -99,7 +128,22 @@ static QuadsDrawRange quads_range;
 static int quads_multi_logged;
 static int quads_mdi_logged;
 
-/* 追踪 GL_DRAW_INDIRECT_BUFFER 的 CPU 镜像（Sodium 1.16.5 每帧经 ARRAY_BUFFER 上传该缓冲）。 */
+/* draw 追踪：guard 的贴图同步在 quads 启用（1.15/1.16 legacy compat）时采用
+ * “draw 后首次上传前 flush 一次”的智能预刷（见 meowglguard.c）；draw 入口置脏，上传前取走。
+ * 覆盖 1.15/1.16 vanilla + Sodium + OptiFine 的常见 draw 入口：glDrawArrays、multi/MDI、
+ * glBegin/glEnd、glCallList(s) 以及 indexed/instanced/indirect 家族。极端 glRect/glEval/
+ * glDrawPixels 等仍未覆盖（见 review M1）；1.15/1.16 jar 本身无 glDrawElements。
+ * GL 调用在同一 context 线程串行执行，故普通 int 足够（与 guard 其它全局状态一致）。 */
+static int quads_draw_dirty;
+static inline void quads_note_draw(void) { quads_draw_dirty = 1; }
+static inline int quads_take_draw_dirty(void) {
+    int dirty = quads_draw_dirty;
+    quads_draw_dirty = 0;
+    return dirty;
+}
+static inline int quads_active(void) { return quads_original != NULL; }
+
+/* 追踪 GL_DRAW_INDIRECT_BUFFER 的 CPU 镜像（Sodium 0.2.0 / 1.16.5 每帧经 ARRAY_BUFFER 上传该缓冲）。 */
 typedef struct {
     void *mdi_ctx;
     unsigned tracked_buf;
@@ -411,6 +455,7 @@ static unsigned quads_ensure_temp_ebo(int pv_first, int use_short) {
 }
 
 static void quads_draw(unsigned mode, int first, int count) {
+    quads_note_draw();
     void *ctx = NULL;
     int pv_first = mode == 7 ? quads_select_mode(first, count, &ctx) : -1;
     if (pv_first < 0) {
@@ -733,6 +778,7 @@ static void quads_mdi_fallback(unsigned mode, const void *indirect, int drawcoun
 static void quads_multi_draw_arrays_indirect(unsigned mode, const void *indirect,
                                              int drawcount, int stride) {
     if (!quads_mdi_original) return;
+    quads_note_draw();
     if (mode != 7 || drawcount <= 0 || !quads_mdei || !quads_gen_buffers ||
         !quads_bind_buffer || !quads_buffer_data) {
         quads_mdi_fallback(mode, indirect, drawcount, stride, "unsupported");
@@ -994,10 +1040,12 @@ static void quads_hook_end_list(void) {
 }
 static void quads_hook_call_list(unsigned list) {
     quads_mark_dirty();
+    quads_note_draw();
     quads_real_call_list(list);
 }
 static void quads_hook_call_lists(int n, unsigned type, const void *lists) {
     quads_mark_dirty();
+    quads_note_draw();
     quads_real_call_lists(n, type, lists);
 }
 static int quads_hook_render_mode(unsigned mode) {
@@ -1033,14 +1081,34 @@ static void quads_hook_pop_client_attrib(void) {
     quads_real_pop_client_attrib();
 }
 
+/* 环境变量精确匹配（字符串常量）；未设或空串返回 0。 */
+static int quads_env_is(const char *name, const char *expected) {
+    const char *value = getenv(name);
+    return value != NULL && strcmp(value, expected) == 0;
+}
+
+/* 唯一启用判定：目标平台 + 应用侧布尔开关 + 桌面 GL + compat 上下文。
+ * MC 版本范围由 ArkTS RendererPolicy 统一决定；新增/移除版本不改这里。 */
+static int quads_enabled(void) {
+    if (!MEOW_QUADS_TARGET) return 0;
+    const char *value = getenv("MEOW_GL_QUADS");
+    if (value == NULL || value[0] == '\0') return 0;
+    if (strcmp(value, "1") != 0) {
+        if (strcmp(value, "0") != 0) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                         "guard: MEOW_GL_QUADS=%{public}s ignored (use 1/0; legacy version values are no longer accepted)",
+                         value);
+        }
+        return 0;
+    }
+    return quads_env_is("MEOWCRAFT_RENDERER", "openglv4")
+        && quads_env_is("MEOWCRAFT_GL_PROFILE", "compat");
+}
+
 /* 仅在守卫构造期调用一次。未启用或依赖不完整时保留原函数指针。 */
 static void quads_init(void) {
-    if (!MEOW_QUADS_TARGET) return;
-    const char *version = getenv("MEOW_GL_QUADS");
-    if (!version || (strcmp(version, "1.16") && strcmp(version, "1.16.5"))) return;
-    const char *renderer = getenv("MEOWCRAFT_RENDERER");
-    const char *profile = getenv("MEOWCRAFT_GL_PROFILE");
-    if (!renderer || strcmp(renderer, "openglv4") || !profile || strcmp(profile, "compat")) return;
+    quads_draw_dirty = 0;
+    if (!quads_enabled()) return;
 
     QuadsDrawArrays draw = (QuadsDrawArrays)meow_gl_real_proc("glDrawArrays");
     quads_range = (QuadsDrawRange)meow_gl_real_proc("glDrawRangeElementsBaseVertex");
@@ -1077,11 +1145,12 @@ static void quads_init(void) {
         }
     }
     quads_original = draw;
-    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "guard: GLv4 compatibility QUADS enabled for 1.16.x");
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "guard: GLv4 compatibility QUADS enabled");
 }
 
 static void quads_multi_draw_arrays(unsigned mode, const int *first, const int *count,
                                     int drawcount) {
+    quads_note_draw();
     if (mode != 7 || !first || !count || drawcount <= 0) {
         quads_multi_original(mode, first, count, drawcount);
         return;
@@ -1163,6 +1232,72 @@ static void quads_multi_draw_arrays(unsigned mode, const int *first, const int *
     }
 }
 
+/* 以下入口不参与 QUADS 转换，只在真正 submit 时置 draw_dirty 供 guard 智能预刷；
+ * 覆盖 1.15/1.16 常见 mod/OptiFine 路径（立即模式、indexed/instanced/indirect）。
+ * 极端入口（glRect、glEval、glDrawPixels 等）仍不在覆盖内，见 M1 review 记录。 */
+static void quads_hook_draw_elements(unsigned mode, int count, unsigned type, const void *indices) {
+    quads_note_draw();
+    quads_real_draw_elements(mode, count, type, indices);
+}
+static void quads_hook_draw_elements_base_vertex(unsigned mode, int count, unsigned type,
+                                                 const void *indices, int basevertex) {
+    quads_note_draw();
+    quads_real_draw_elements_base_vertex(mode, count, type, indices, basevertex);
+}
+static void quads_hook_draw_range_elements(unsigned mode, unsigned start, unsigned end, int count,
+                                           unsigned type, const void *indices) {
+    quads_note_draw();
+    quads_real_draw_range_elements(mode, start, end, count, type, indices);
+}
+static void quads_hook_draw_range_elements_base_vertex(unsigned mode, unsigned start, unsigned end,
+                                                       int count, unsigned type, const void *indices,
+                                                       int basevertex) {
+    quads_note_draw();
+    quads_real_draw_range_elements_base_vertex(mode, start, end, count, type, indices, basevertex);
+}
+static void quads_hook_draw_arrays_instanced(unsigned mode, int first, int count, int instancecount) {
+    quads_note_draw();
+    quads_real_draw_arrays_instanced(mode, first, count, instancecount);
+}
+static void quads_hook_draw_elements_instanced(unsigned mode, int count, unsigned type,
+                                               const void *indices, int instancecount) {
+    quads_note_draw();
+    quads_real_draw_elements_instanced(mode, count, type, indices, instancecount);
+}
+static void quads_hook_draw_arrays_indirect(unsigned mode, const void *indirect) {
+    quads_note_draw();
+    quads_real_draw_arrays_indirect(mode, indirect);
+}
+static void quads_hook_draw_elements_indirect(unsigned mode, unsigned type, const void *indirect) {
+    quads_note_draw();
+    quads_real_draw_elements_indirect(mode, type, indirect);
+}
+static void quads_hook_multi_draw_elements(unsigned mode, const int *count, unsigned type,
+                                           const void *const *indices, int drawcount) {
+    quads_note_draw();
+    quads_real_multi_draw_elements(mode, count, type, indices, drawcount);
+}
+static void quads_hook_multi_draw_elements_base_vertex(unsigned mode, const int *count, unsigned type,
+                                                       const void *const *indices, int drawcount,
+                                                       const int *basevertex) {
+    quads_note_draw();
+    quads_real_multi_draw_elements_base_vertex(mode, count, type, indices, drawcount, basevertex);
+}
+static void quads_hook_multi_draw_elements_indirect(unsigned mode, unsigned type, const void *indirect,
+                                                    int drawcount, int stride) {
+    quads_note_draw();
+    quads_real_multi_draw_elements_indirect(mode, type, indirect, drawcount, stride);
+}
+static void quads_hook_begin(unsigned mode) {
+    quads_mark_dirty();
+    quads_real_begin(mode);
+}
+static void quads_hook_end(void) {
+    quads_mark_dirty();
+    quads_note_draw();
+    quads_real_end();
+}
+
 static GlProc quads_wrap(const char *name, GlProc real) {
     if (!quads_original || !name || !real) return real;
     if (real == (GlProc)quads_original && !strcmp(name, "glDrawArrays")) {
@@ -1175,6 +1310,58 @@ static GlProc quads_wrap(const char *name, GlProc real) {
     if (!strcmp(name, "glMultiDrawArraysIndirect") || !strcmp(name, "glMultiDrawArraysIndirectARB")) {
         quads_mdi_original = (QuadsMultiDrawArraysIndirect)real;
         return (GlProc)quads_multi_draw_arrays_indirect;
+    }
+    if (!strcmp(name, "glDrawElements")) {
+        quads_real_draw_elements = (QuadsDrawElements)real;
+        return (GlProc)quads_hook_draw_elements;
+    }
+    if (!strcmp(name, "glDrawElementsBaseVertex")) {
+        quads_real_draw_elements_base_vertex = (QuadsDrawElementsBaseVertex)real;
+        return (GlProc)quads_hook_draw_elements_base_vertex;
+    }
+    if (!strcmp(name, "glDrawRangeElements")) {
+        quads_real_draw_range_elements = (QuadsDrawRangeElements)real;
+        return (GlProc)quads_hook_draw_range_elements;
+    }
+    if (!strcmp(name, "glDrawRangeElementsBaseVertex")) {
+        quads_real_draw_range_elements_base_vertex = (QuadsDrawRangeElementsBaseVertex)real;
+        return (GlProc)quads_hook_draw_range_elements_base_vertex;
+    }
+    if (!strcmp(name, "glDrawArraysInstanced")) {
+        quads_real_draw_arrays_instanced = (QuadsDrawArraysInstanced)real;
+        return (GlProc)quads_hook_draw_arrays_instanced;
+    }
+    if (!strcmp(name, "glDrawElementsInstanced")) {
+        quads_real_draw_elements_instanced = (QuadsDrawElementsInstanced)real;
+        return (GlProc)quads_hook_draw_elements_instanced;
+    }
+    if (!strcmp(name, "glDrawArraysIndirect")) {
+        quads_real_draw_arrays_indirect = (QuadsDrawArraysIndirect)real;
+        return (GlProc)quads_hook_draw_arrays_indirect;
+    }
+    if (!strcmp(name, "glDrawElementsIndirect")) {
+        quads_real_draw_elements_indirect = (QuadsDrawElementsIndirect)real;
+        return (GlProc)quads_hook_draw_elements_indirect;
+    }
+    if (!strcmp(name, "glMultiDrawElements")) {
+        quads_real_multi_draw_elements = (QuadsMultiDrawElements)real;
+        return (GlProc)quads_hook_multi_draw_elements;
+    }
+    if (!strcmp(name, "glMultiDrawElementsBaseVertex")) {
+        quads_real_multi_draw_elements_base_vertex = (QuadsMultiDrawElementsBaseVertex)real;
+        return (GlProc)quads_hook_multi_draw_elements_base_vertex;
+    }
+    if (!strcmp(name, "glMultiDrawElementsIndirect")) {
+        quads_real_multi_draw_elements_indirect = (QuadsMultiDrawElementsIndirect)real;
+        return (GlProc)quads_hook_multi_draw_elements_indirect;
+    }
+    if (!strcmp(name, "glBegin")) {
+        quads_real_begin = (QuadsUIntFn)real;
+        return (GlProc)quads_hook_begin;
+    }
+    if (!strcmp(name, "glEnd")) {
+        quads_real_end = (QuadsVoidFn)real;
+        return (GlProc)quads_hook_end;
     }
     if (!strcmp(name, "glBufferData")) {
         if (!quads_buffer_data) quads_buffer_data = (QuadsBufferData)real;

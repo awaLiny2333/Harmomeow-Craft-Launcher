@@ -34,11 +34,11 @@ export function isDesktopGlExpected(): boolean {
  *   见 [`已知限制与待解.md`] §A8 / §B11）。
  * - **1.17–26.2**：有系统桌面 GL 的设备（2in1/tablet）→ **GL guard**（`libmeowglguard.so`，透传到
  *   `libGLv4.so`/Zink）；其它设备（如 phone）→ **gl4es core**（ES 3.2）。
- * - **≤1.16**：MC 用固定管线 GL。**1.16.x 在 2in1/tablet 的自动档改走系统桌面 GL（OpenGLv4 compat，
- *   由 GL guard 的 `GL_QUADS` 兼容路径兜底）**；其余 ≤1.16（以及无桌面 GL 的手机等设备上的 1.16.x）
- *   → **gl4es**（自编，桌面 GL→原生 GLES 翻译层）。gl4es 在 GLES context 上仿真固定管线，绕开系统
- *   `libGLv4.so`（Mesa Zink）compat 路径的渲染错乱。此路径下 `glProfile` 无意义（桥走 GLES 分支），
- *   仍传 `compat` 以保持桌面回落行为。
+ * - **≤1.16**：MC 用固定管线 GL。**legacy GLv4 兼容版本（当前 1.15.x / 1.16.x）在 2in1/tablet 的自动档
+ *   改走系统桌面 GL（OpenGLv4 compat，由 GL guard 的 `GL_QUADS` 兼容路径兜底）**；其余 ≤1.16
+ *   （1.14 及更早，以及无桌面 GL 的手机等设备上的 1.15.x / 1.16.x）→ **gl4es**（自编，桌面 GL→原生
+ *   GLES 翻译层）。gl4es 在 GLES context 上仿真固定管线，绕开系统 `libGLv4.so`（Mesa Zink）compat
+ *   路径的渲染错乱。此路径下 `glProfile` 无意义（桥走 GLES 分支），仍传 `compat` 以保持桌面回落行为。
  *
  * 显式「OpenGLv4 / GL4ES / Vulkan」覆盖不做版本强制改写（除 auto）。
  *
@@ -67,6 +67,17 @@ export class RendererChoice {
   }
 }
 
+interface McVersionParts {
+  major: number;
+  minor: number;
+}
+
+/** 解析真 MC 版本号（忽略补丁号/后缀，如 `1.16.5-forge-...` → 1.16）。 */
+function parseMcMajorMinor(mcVersion: string): McVersionParts | null {
+  const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
+  return m === null ? null : { major: parseInt(m[1]), minor: parseInt(m[2]) };
+}
+
 /**
  * 该 MC 版本是否带 **VulkanBackend**（26.2 引入；26.3 改为 VulkanFeatureSets）。
  * 只在传给 MC 的游戏参数 `--graphicsBackend` 上把关：MC 默认 **GL 优先**，不显式要求就永远不会去试 Vulkan
@@ -75,13 +86,8 @@ export class RendererChoice {
  * {VulkanBackend, GlBackend}，初始化失败会尝试回退 GL（手机 ≥26.3 该回退不可用）。
  */
 export function supportsVulkanBackend(mcVersion: string): boolean {
-  const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
-  if (m === null) {
-    return false;
-  }
-  const major = parseInt(m[1]);
-  const minor = parseInt(m[2]);
-  return major > 26 || (major === 26 && minor >= 2);
+  const v = parseMcMajorMinor(mcVersion);
+  return v !== null && (v.major > 26 || (v.major === 26 && v.minor >= 2));
 }
 
 /**
@@ -92,13 +98,8 @@ export function supportsVulkanBackend(mcVersion: string): boolean {
  * 避免自动落到不可用的 GL4ES；显式选择其它后端仍然尊重。
  */
 function autoPrefersVulkan(mcVersion: string): boolean {
-  const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
-  if (m === null) {
-    return false;
-  }
-  const major = parseInt(m[1]);
-  const minor = parseInt(m[2]);
-  return major > 26 || (major === 26 && minor >= 3);
+  const v = parseMcMajorMinor(mcVersion);
+  return v !== null && (v.major > 26 || (v.major === 26 && v.minor >= 3));
 }
 
 /** 把 auto 在 ≥26.3 上解析成显式 Vulkan；其它情况原样返回。 */
@@ -126,53 +127,97 @@ export function vulkanBackendRequested(mcVersion: string, backend: string): bool
 
 /** MC 版本（json 内部 id）是否 legacy（<1.17，用固定管线 GL，需 compatibility profile）。 */
 function isLegacyVersion(mcVersion: string): boolean {
-  const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
-  if (m !== null) {
-    const major = parseInt(m[1]);
-    const minor = parseInt(m[2]);
-    return major < 1 || (major === 1 && minor < 17);
-  }
-  return false;
+  const v = parseMcMajorMinor(mcVersion);
+  return v !== null && (v.major < 1 || (v.major === 1 && v.minor < 17));
 }
 
-/** 是否为已实测的 legacy GLv4 兼容版本（固定管线 + compat profile；当前覆盖 1.16.x，允许
- * `1.16.5-forge-...` / `1.16.5+...` 等带后缀的已解析版本号）。用于 guardNeedsSync 例外与
- * GLv4 GL_QUADS 注入、1.16.x 自动档的桌面 GL 分流。 */
-export function isLegacyGlv4CompatVersion(mcVersion: string): boolean {
-  return /^1\.16(?:\.\d+)?(?:$|[-+])/.test(mcVersion);
+interface LegacyGlv4CompatVersion extends McVersionParts {
+  /** 该版本在 GL guard 下的贴图上传同步策略（GALLIUM_THREAD 开启时）：`flush` = 需要同步；`none` = 免同步。 */
+  guardSync: 'flush' | 'none';
 }
 
 /**
- * GL guard 是否需要「每次 glTexSubImage2D 后同步」（= 不给它 `MEOW_GUARD_SYNC=none` 时的默认行为）。
+ * 允许走 legacy GLv4 compat（桌面 OpenGLv4 compat + GL guard 的 GL_QUADS 转换）的 MC 版本段。
  *
- * 实测（见 notes 20-design/perf/glthread-GL-guard-方案.md §2.2、§2.4）：
- * - **26.x** 在 glthread 下会因 Mesa 的 glthread UAF（`tc_texture_subdata` 不拷贝客户端数据，
- *   延后到 flush 才读）间歇崩溃（~50%）→ **必须每次同步**；
+ * 这里是**唯一的版本白名单**：GameLauncher 只按它注入布尔开关 `MEOW_GL_QUADS=1`，native guard
+ * 不解析/枚举 MC 版本号；新增或移除版本只改这张表。
+ *
+ * - **1.15.x**：渲染架构已换代（`ModelPart`/`RenderType`/`BufferUploader`，无 display list），
+ *   GL_QUADS 在 list 外，guard 可覆盖；实机默认 `none` 时方块/动物贴图坏（1.15 的图集/动画上传
+ *   在 renderpass 内走 Mesa staging），需 `flush`；guard 侧用智能预刷（draw 后首次上传前 flush）
+ *   避免每张精灵一次 flush，见 `meowglguard.c`。
+ * - **1.16.x**：已实测（1.16 / 1.16.5；1.16.1–1.16.4 未单独验证）；`none` 的实测环境带
+ *   Sodium/其它 mod，裸 vanilla 的 1.16.x 尚未单独验证。
+ * - **1.14 及更早**：实体模型在 `ModelRenderer` display list 内，guard 结构上够不到；禁止加入。
+ */
+const LEGACY_GLV4_COMPAT_VERSIONS: readonly LegacyGlv4CompatVersion[] = [
+  { major: 1, minor: 15, guardSync: 'flush' },
+  { major: 1, minor: 16, guardSync: 'none' },
+];
+
+/** 白名单版本匹配：允许可选补丁号与 `-`/`+` 后缀（如 `1.15.2-forge-...`、`1.16.5+...`），
+ * 与旧白名单正则的边界一致，避免把 `1.16foo`/`1.16.5:2` 这类非规范 id 误判进白名单。 */
+function parseMcCompatVersion(mcVersion: string): McVersionParts | null {
+  const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)(?:\.\d+)?(?:$|[-+])/);
+  return m === null ? null : { major: parseInt(m[1]), minor: parseInt(m[2]) };
+}
+
+/** 按版本查 legacy GLv4 兼容策略；不在表内返回 null（版本白名单唯一入口）。 */
+function legacyGlv4CompatPolicy(mcVersion: string): LegacyGlv4CompatVersion | null {
+  const v = parseMcCompatVersion(mcVersion);
+  if (v === null) {
+    return null;
+  }
+  return LEGACY_GLV4_COMPAT_VERSIONS.find(
+    (item: LegacyGlv4CompatVersion) => item.major === v.major && item.minor === v.minor) ?? null;
+}
+
+/** 是否为 legacy GLv4 兼容版本（固定管线 + compat profile；覆盖上表，允许 `1.15.2-forge-...` /
+ * `1.16.5+...` 等带后缀的已解析版本号）。用于 guardNeedsSync 策略、GLv4 GL_QUADS 注入与
+ * 兼容版本的自动档桌面 GL 分流。 */
+export function isLegacyGlv4CompatVersion(mcVersion: string): boolean {
+  return legacyGlv4CompatPolicy(mcVersion) !== null;
+}
+
+/**
+ * GL guard 是否需要贴图上传同步（= 不给它 `MEOW_GUARD_SYNC=none` 时的默认行为）。`flush` 在
+ * quads 实际启用时由 `meowglguard.c` 的智能预刷实现（draw 后首次上传前 flush），不是每上传一次；
+ * `MEOW_GL_QUADS=0` 或 quads 初始化失败时退回每上传一次 flush。
+ *
+ * 实测（见 notes 20-design/perf/glthread-GL-guard-方案.md §2.2、§2.4；机制 2026-12-24 订正）：
+ * - **26.x** 在 glthread 下会触发 Mesa 25.0.1 `tc_texture_subdata` staging 分支的越界读/前端线程
+ *   直调竞争（上游 `5983a554616d` 已修）→ 间歇崩溃（~50%）→ **必须每次同步**（flush 可让下次上传
+ *   跳过 staging）；
  * - **1.17–1.21.x** 从未因它崩过（数十次实机），而 1.21.10 主菜单会以 **~2800 次/秒**的小图上传
  *   （1x1…32x32）把「每次同步」放大成灾难性掉帧 → **必须不同步**（glthread 的收益照拿）；
- * - **1.16.x（强制走 OpenGLv4 时）** 实测模组包 ~1130 次/秒动画纹理上传下，每次 `glFlush()`
+ * - **1.15.x（走 OpenGLv4 时，自动或显式）**：实测默认 `none` 时方块/动物贴图大面积错乱；`flush` 画面正常，
+ *   但旧实现每上传一次 flush 只有 ~10 FPS → **需要同步**；guard 的 `flush` 对 quads 版本改为
+ *   “draw 后首次上传前 flush 一次”的智能预刷，连续上传不再重复 flush；
+ * - **1.16.x（走 OpenGLv4 时，自动或显式）**：实测模组包 ~1130 次/秒动画纹理上传下，每次 `glFlush()`
  *   触发海量 Zink `vkQueueSubmit` / HVGR `ioctl`，占去 ~65% 帧时间；关闭后帧率由 ~10 升至 ~42 FPS
- *   且未观察到崩溃 → **不同步**；
+ *   且未观察到崩溃 → **不同步**（该结论来自带 Sodium/其它 mod 的实测；裸 vanilla 1.16.x 待验）；
  * - **其余 <1.17 版本（如 1.12.2 / 1.8.9 / 1.7.10）** 尚未在 OpenGLv4 下实测 → **保守返回 true**
  *   （需要时可在额外环境变量中手动设 `MEOW_GUARD_SYNC=none`）。
  * 认不出/26.x 及更高版本 → 保守返回 true（同步）。
  */
 export function guardNeedsSync(mcVersion: string): boolean {
-  // legacy（<1.17）默认走 gl4es、不经过守卫；若用户强制切到 OpenGLv4（compat profile），
-  // 放行 1.16.x（含带后缀的版本号），其余 legacy 版本仍保守同步（宁可慢，不可崩）。
-  if (isLegacyVersion(mcVersion) && !isLegacyGlv4CompatVersion(mcVersion)) {
+  // GLv4 兼容白名单按版本表决定同步策略（1.15.x=flush；1.16.x=none）。
+  const compat = legacyGlv4CompatPolicy(mcVersion);
+  if (compat !== null) {
+    return compat.guardSync === 'flush';
+  }
+  // 其余 legacy（<1.17，含 1.14 及更早）仍保守同步（宁可慢，不可崩）。
+  if (isLegacyVersion(mcVersion)) {
     return true;
   }
-  const m: RegExpMatchArray | null = mcVersion.match(/^(\d+)\.(\d+)/);
-  if (m === null) {
+  const v = parseMcMajorMinor(mcVersion);
+  if (v === null) {
     return true;
   }
-  const major = parseInt(m[1]);
-  const minor = parseInt(m[2]);
-  return !(major === 1 && minor <= 21);
+  return !(v.major === 1 && v.minor <= 21);
 }
 
-/** `mcVersion` = 版本 json 的内部 `id`（真 MC 版本号），**不是实例名**。 */
+/** `mcVersion` = 解析后的真 MC 版本号（`MinecraftLauncher.readVersionId()` 产出），**不是实例名**。 */
 export function rendererForVersion(mcVersion: string, backend: string): RendererChoice {
   // GL profile 永远按版本判定：<1.17 用固定管线必须 compatibility，≥1.17 用 core。
   // 「后端」覆盖只切换 lib/env，不改变 profile 语义（否则 1.16.5 选 OpenGLv4 会被 core 拒而崩）。
@@ -208,10 +253,10 @@ export function rendererForVersion(mcVersion: string, backend: string): Renderer
     return new RendererChoice(RENDERER_LIB, RENDERER_ENV, glProfile, '', '');
   }
   // 自动（推荐）在 <26.3 上的分流：
-  //   1. legacy 且属于 GLv4 兼容版本（当前 1.16.x；profile 仍为 compat）：
+  //   1. legacy 且属于 GLv4 兼容版本（当前 1.15.x / 1.16.x；profile 仍为 compat）：
   //      - 2in1 / tablet → 系统桌面 GL（OpenGLv4 compat，靠 GL guard 的 GL_QUADS 兼容路径兜底）
   //      - 其它设备（无桌面 GL，如 phone）→ gl4es FPE
-  //   2. 其余 legacy（<1.16）→ gl4es FPE
+  //   2. 其余 legacy（1.14 及更早）→ gl4es FPE
   //   3. 现代版本（1.17–26.2）：
   //      - 2in1 / tablet → 系统桌面 GL（core）
   //      - 其它设备 → gl4es core（MEOW_GL3）

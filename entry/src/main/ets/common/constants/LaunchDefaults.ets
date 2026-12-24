@@ -101,6 +101,7 @@ export const RENDERER_LIB_REAL_GL: string = 'libGLv4.so';
 export const RENDERER_ENV: string = 'openglv4';
 // 老版（≤1.16，固定管线）：自编 gl4es（桌面 GL→GLES 翻译层），env `gl4es`。
 // gl4es 跑在原生 GLES 上，由桥建 GLES context，绕开 Zink 的 compat 固定管线缺陷。
+// 例外：legacy GLv4 兼容版本（1.15.x/1.16.x）在桌面设备自动档走 OpenGLv4 compat，见 RendererPolicy。
 export const RENDERER_LIB_GL4ES: string = 'libgl4es.so';
 export const RENDERER_ENV_GL4ES: string = 'gl4es';
 /** 逐版本"渲染后端"覆盖值：推荐（按 MC 版本自动）/ 桌面 GL / gl4es。 */

@@ -1,6 +1,6 @@
 /*
  * meowglguard.c - GL guard: an application-side fix for the Mesa "glthread"
- * use-after-free that intermittently killed Minecraft 26.x on this platform.
+ * texture-upload memory-safety bug that intermittently killed Minecraft 26.x here.
  *
  * ============================== THE BUG ==============================
  *
@@ -18,12 +18,23 @@
  *     -> zink_buffer_subdata                         (libgallium-25.0.1.so +0xE26CC4)
  *     -> memcpy(dst, src = the caller's pixel pointer, n)   <-- faulted here
  *
- * Root cause
- *   tc_texture_subdata does NOT copy the client data itself: it forwards the
- *   caller's transient pointer to the driver, and the read happens later when
- *   the app thread next flushes the threaded-context queue. By then the caller
- *   may already have freed/reused that buffer -> use-after-free. (GL semantics
- *   require the client pointer to be consumed synchronously.)
+ * Root cause (corrected 2026-12-24 from Mesa 25.0.1 source + device disassembly)
+ *   tc_texture_subdata copies <=320 B synchronously. For >320 B, when the renderpass
+ *   staging path is taken (parse_renderpass_info && tc->in_renderpass), it:
+ *     (a) copies layer_stride * box->depth instead of size -> over-reads client rows
+ *         that have padding (e.g. GL_UNPACK_ROW_LENGTH > width);
+ *     (b) calls pipe->buffer_subdata() directly from the frontend thread, bypassing
+ *         threaded-context serialization. With Zink's u_upload fallback (buffers with
+ *         width0 >= 8196 and no resizable BAR) the unmap/copy races with the TC
+ *         worker and corrupts batch/heap state.
+ *   That is the real 26.x crash (memcpy of an invalid source at a page boundary);
+ *   upstream 5983a554616d fixes both (route via tc->base.buffer_subdata, pass size).
+ *   The earlier "deferred client-pointer read" explanation was wrong.
+ *
+ *   glFlush -> _mesa_Flush -> st_glFlush(PIPE_FLUSH_ASYNC) -> tc_flush sets
+ *   tc->in_renderpass = false and drains the batch; the next upload then skips the
+ *   staging branch and uses the _tc_sync + direct safe path. flush helps because of
+ *   this state/serialization change, not because it extends the client pointer life.
  *
  *   Mesa's libgallium is stripped but keeps a .gnu_debugdata section with a full
  *   .symtab, which is how the frames above were named; see
@@ -37,16 +48,17 @@
  * glXGetProcAddressARB (no eglGetProcAddress; LWJGL falls back to dlsym on the
  * handle, which our resolver mirrors) and forwards every name to the real
  * libGLv4, except that the CLIENT-MEMORY TEXTURE UPLOAD family gets a wrapper
- * which closes the enqueue->flush window. Selected by MEOW_GUARD_SYNC. The
- * wrappers are only installed when GALLIUM_THREAD is on and MEOW_GUARD_SYNC is
- * not "none"; otherwise the resolver returns the real libGLv4 pointer directly
- * (zero trampoline cost):
+ * selected by MEOW_GUARD_SYNC. The wrappers are only installed when GALLIUM_THREAD
+ * is on and MEOW_GUARD_SYNC is not "none"; otherwise the resolver returns the real
+ * libGLv4 pointer directly (zero trampoline cost):
  *
  *   none    no sync    (pure passthrough)
- *   flush   glFlush    (default: drains the threaded-context queue so the driver
- *                       consumes the pointer immediately, without waiting for the
- *                       GPU)
- *   finish  glFinish   (strongest; also waits for the GPU -> stalls per upload)
+ *   flush   glFlush    (default). Non-quads paths (26.x etc.) flush after each upload.
+ *                       Quads-enabled legacy GLv4 compat (1.15/1.16) uses "smart
+ *                       pre-flush": when a draw has set tc->in_renderpass, flush once
+ *                       *before* the next upload, so it and consecutive uploads take
+ *                       the safe path without one glFlush per sprite/animation frame.
+ *   finish  glFinish   (strongest; waits for the GPU -> stalls per upload)
  *
  * Evidence (on device): flush and finish crashed zero times; the only remaining
  * faults were benign constant-address HotSpot poll-page ones.
@@ -63,20 +75,23 @@
  *     The wrappers exist because a *corrupted* (not crashing) upload shows up as
  *     a partially-blank texture -- e.g. 26.2's inventory background arriving half
  *     transparent with GALLIUM_THREAD=1 and fine with it off.
- *   - Separately, 1.16.5 GLv4 compatibility can replace safe GL_QUADS draws with
- *     indexed triangles (meowglquads.h); this does not change texture synchronization.
+ *   - Separately, legacy GLv4 compatibility (currently 1.15.x / 1.16.x, chosen in
+ *     ArkTS RendererPolicy) can replace safe GL_QUADS draws with indexed triangles
+ *     (meowglquads.h); this does not change texture synchronization.
  *   - Deliberately NOT wrapped by the texture-sync scope (hot per-frame paths,
  *     no evidence yet):
  *     glBufferData / glBufferSubData, glMapBuffer and friends (map/unmap), client
  *     vertex arrays, glReadPixels, glShaderSource. The resolve path LOGS the first
  *     use of such an entry (once per name) so the next occurrence is self-diagnosing
  *     instead of guesswork.
- *     (With MEOW_GL_QUADS enabled for 1.16.x, meowglquads.h additionally hooks a
- *     small set of buffer/state entries for its GL_QUADS conversion and state-cache
- *     validation; that is separate from the texture-sync wrappers above.)
+ *     (With the boolean MEOW_GL_QUADS switch enabled, meowglquads.h additionally
+ *     hooks a small set of buffer/state entries for its GL_QUADS conversion and
+ *     state-cache validation; that is separate from the texture-sync wrappers above.)
  *   - The gl4es path (MC <=1.16 / legacy) uses libgl4es.so and is unaffected.
- *   - Rollback: point RENDERER_LIB back at RENDERER_LIB_REAL_GL (libGLv4.so), or
- *     switch off the per-version "threaded rendering" toggle.
+ *   - Rollback: select GL4ES for the instance (safest; bypasses desktop GL/QUADS), or
+ *     switch off the per-version "threaded rendering" toggle. Pointing RENDERER_LIB
+ *     back at libGLv4.so drops the QUADS compatibility layer and is not recommended
+ *     for legacy compat versions.
  *
  * See notes 20-design/glthread-B方案-GL-guard.md, 26.x渲染栈差异.md §5, and
  * 00-current/运行时环境变量.md for the full plan, evidence and knobs.
@@ -187,10 +202,33 @@ static int env_truthy(const char *v) {
     return v != NULL && v[0] != '\0' && !(v[0] == '0' && v[1] == '\0');
 }
 
-/* Close the enqueue->flush window: drain the threaded-context queue right after the
- * upload so the driver reads our (still valid) pixel pointer now, not later. */
+/* Smart flush for quads-enabled legacy GLv4 compat (1.15/1.16): a draw sets
+ * tc->in_renderpass=true, and Mesa 25.0.1's tc_texture_subdata staging branch then
+ * over-reads/races on client uploads (1.15 default sync=none corrupts most atlas
+ * textures). Flushing *before* the first upload after a draw makes that upload (and
+ * consecutive uploads with no draw in between) take the safe direct path. We do not
+ * flush per upload, which otherwise costs ~10x FPS on 1.15's atlas/animation uploads.
+ * Non-quads paths (26.x etc.) keep the original post-upload flush.
+ * Draw coverage matches meowglquads.h (glDrawArrays / multiDrawArrays / multi MDI,
+ * glBegin/glEnd, glCallList(s), and indexed/instanced/indirect entrypoints). Vanilla
+ * 1.15/1.16 have no glDrawElements, and 1.16 Sodium uses MDI. Exotic immediate/raster
+ * entrypoints (glRect/glEval/glDrawPixels) remain untracked; for a mod that uses them
+ * the fallback is GALLIUM_THREAD=0 or ZINK_DEBUG=norp (outside this guard). */
+static int meow_gl_smart_flush_active(void) {
+    return g_glthread && g_syncMode == SYNC_FLUSH && g_glFlush != NULL && quads_active();
+}
+static void meow_gl_sync_before_upload(void) {
+    if (!meow_gl_smart_flush_active()) {
+        return;
+    }
+    if (quads_take_draw_dirty()) {
+        g_glFlush();
+    }
+}
+/* Legacy post-upload flush path (non-quads paths such as 26.x, and SYNC_FINISH):
+ * drain the threaded-context queue after the upload. */
 static void meow_gl_sync_after_upload(void) {
-    if (!g_glthread) {
+    if (!g_glthread || meow_gl_smart_flush_active()) {
         return;
     }
     if (g_syncMode == SYNC_FINISH && g_glFinish != NULL) {
@@ -207,6 +245,7 @@ static void meow_gl_TexSubImage2D(unsigned int target, int level, int xoff, int 
     if (g_realTexSubImage2D == NULL) {
         return;
     }
+    meow_gl_sync_before_upload();
     g_realTexSubImage2D(target, level, xoff, yoff, w, h, format, type, pixels);
     meow_gl_sync_after_upload();
 }
@@ -217,6 +256,7 @@ static void meow_gl_TexImage2D(unsigned int target, int level, int internalforma
     if (g_realTexImage2D == NULL) {
         return;
     }
+    meow_gl_sync_before_upload();
     g_realTexImage2D(target, level, internalformat, w, h, border, format, type, pixels);
     meow_gl_sync_after_upload();
 }
@@ -226,6 +266,7 @@ static void meow_gl_TexImage1D(unsigned int target, int level, int internalforma
     if (g_realTexImage1D == NULL) {
         return;
     }
+    meow_gl_sync_before_upload();
     g_realTexImage1D(target, level, internalformat, w, border, format, type, pixels);
     meow_gl_sync_after_upload();
 }
@@ -236,6 +277,7 @@ static void meow_gl_TexImage3D(unsigned int target, int level, int internalforma
     if (g_realTexImage3D == NULL) {
         return;
     }
+    meow_gl_sync_before_upload();
     g_realTexImage3D(target, level, internalformat, w, h, depth, border, format, type, pixels);
     meow_gl_sync_after_upload();
 }
@@ -245,6 +287,7 @@ static void meow_gl_TexSubImage1D(unsigned int target, int level, int xoff, int 
     if (g_realTexSubImage1D == NULL) {
         return;
     }
+    meow_gl_sync_before_upload();
     g_realTexSubImage1D(target, level, xoff, w, format, type, pixels);
     meow_gl_sync_after_upload();
 }
@@ -255,6 +298,7 @@ static void meow_gl_TexSubImage3D(unsigned int target, int level, int xoff, int 
     if (g_realTexSubImage3D == NULL) {
         return;
     }
+    meow_gl_sync_before_upload();
     g_realTexSubImage3D(target, level, xoff, yoff, zoff, w, h, depth, format, type, pixels);
     meow_gl_sync_after_upload();
 }
@@ -265,6 +309,7 @@ static void meow_gl_CompressedTexImage2D(unsigned int target, int level, unsigne
     if (g_realCompressedTexImage2D == NULL) {
         return;
     }
+    meow_gl_sync_before_upload();
     g_realCompressedTexImage2D(target, level, internalformat, w, h, border, imageSize, data);
     meow_gl_sync_after_upload();
 }
@@ -275,6 +320,7 @@ static void meow_gl_CompressedTexSubImage2D(unsigned int target, int level, int 
     if (g_realCompressedTexSubImage2D == NULL) {
         return;
     }
+    meow_gl_sync_before_upload();
     g_realCompressedTexSubImage2D(target, level, xoff, yoff, w, h, format, imageSize, data);
     meow_gl_sync_after_upload();
 }
@@ -396,7 +442,7 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
                  (void *)g_glFinish, (void *)g_glFlush);
     /* Fail-safe: if glthread is on but this guard cannot protect glTexSubImage2D
      * (missing real symbol / missing sync entry point), do not leave the platform
-     * in the unprotected configuration that reintroduces the Mesa UAF. This runs
+     * in the unprotected configuration that reintroduces the Mesa staging bug. This runs
      * when the bridge pre-dlopen()s us, i.e. after it set the env and before
      * Mesa screen init, so the override is effective. */
     if (g_glthread && !meow_glguard_armed()) {
@@ -412,6 +458,9 @@ static GlProc meow_gl_guard_resolve(const char *name) {
         return NULL;
     }
     GlProc p = meow_gl_real_proc(name);
+    /* Wrap draw/quads state entries first so the "unwrapped" diagnostic below only
+     * reports entries that really pass through without any guard coverage. */
+    GlProc q = quads_wrap(name, p);
     /* Client-memory texture uploads: only wrap when glthread sync is actually active.
      * With SYNC_NONE (or glthread off) return the real proc directly with zero trampoline cost. */
     if (g_glthread && g_syncMode != SYNC_NONE) {
@@ -439,20 +488,20 @@ static GlProc meow_gl_guard_resolve(const char *name) {
         if (strcmp(name, "glCompressedTexSubImage2D") == 0 && g_realCompressedTexSubImage2D != NULL) {
             return (GlProc)meow_gl_CompressedTexSubImage2D;
         }
-        /* Not wrapped: log the FIRST resolve of the client-memory entries we know about
-         * (same bug class, deliberately left hot). One line per name, ever. */
+        /* Not wrapped by either guard: log the FIRST resolve of known client-memory
+         * entries (deliberately left hot). One line per name, ever. */
         for (size_t i = 0; i < UNWRAPPED_N; i++) {
-            if (!g_loggedUnwrapped[i] && strcmp(name, kUnwrappedClientMem[i]) == 0) {
+            if (q == p && !g_loggedUnwrapped[i] && strcmp(name, kUnwrappedClientMem[i]) == 0) {
                 g_loggedUnwrapped[i] = 1;
                 OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                              "guard: unwrapped client-memory entry used: %{public}s "
-                             "(deferred-read risk; wrap it if textures/buffers corrupt)",
+                             "(not covered by the texture-sync guard)",
                              name);
                 break;
             }
         }
     }
-    return quads_wrap(name, p);
+    return q;
 }
 
 /* Exported as the OpenGL library by LWJGL. */

@@ -1,7 +1,17 @@
-# Minecraft 1.16.x（实测样本 1.16.5）：GLv4 四边形绘制对照
+# Minecraft 1.15.x / 1.16.x（实测样本 1.16.5）：GLv4 四边形绘制对照
 
 在本次实机对照中，把符合条件的 `GL_QUADS` 改用索引三角形提交后，主菜单副标题恢复正常，
 世界中的水面和云层不再穿透前景地形。同一视角下，稳态帧率从 1.97 提升到 10.31 FPS。
+
+本对照只实测 1.16.5；1.15.x 与 1.16.x 使用同一套 GLv4 兼容/guard 路径
+（1.15 + Fabric 已实测 76 FPS；1.15.1/1.15.2 未单独验证）。
+1.14 及更早的 `ModelRenderer` display list 模型在 guard 之外，不在覆盖范围。
+
+1.15 的实机补充（2026-12-24）：首轮实测（当时自动仍为 `none`）方块/动物图集贴图大面积错乱，
+`MEOW_GUARD_SYNC=flush` 画面正常但每上传一次 flush 只有 ~10 FPS ⇒ 1.15 改走同步；guard 对 quads
+版本把 `flush` 实现为“draw 后首次上传前 flush 一次”的智能预刷（连续上传不重复 flush）。
+智能预刷实机：1.15 + Fabric 默认配置 **76 FPS**，方块/草/动物贴图正常。1.16.x 仍免同步
+（实测环境带 Sodium/其它 mod；裸 vanilla 1.16.x 待单独验证）。
 
 ## 实验条件
 
@@ -40,9 +50,12 @@
 
 ## 启用、回退与复核
 
-- 启动器对 1.16.x 的 GLv4 兼容路径设置 `MEOW_GL_QUADS=1.16`（原生端兼容旧值 `1.16.5`）。
-  原生端仅在 ARM64 OHOS 启用，启动时记录一次 `guard: GLv4 compatibility QUADS enabled for 1.16.x`。
+- 启动器对 legacy GLv4 兼容版本（当前 1.15.x / 1.16.x）设置布尔开关 `MEOW_GL_QUADS=1`；
+  版本范围只由 `RendererPolicy.isLegacyGlv4CompatVersion` 决定，原生 guard 不再解析版本号。
+  原生端仅在 ARM64 OHOS 启用，启动时记录一次 `guard: GLv4 compatibility QUADS enabled`。
   在额外渲染环境变量中设置 `MEOW_GL_QUADS=0` 并重启游戏，即可关闭；移除覆盖后恢复默认。
+  旧版本值（`1.16`、`1.16.5` 等）已不再识别（guard 会打一次 WARN 并按关闭处理），统一用 `1`/`0`。
+  ⚠️ 1.15 上 `MEOW_GL_QUADS=0` 同时关闭 QUADS 转换并退回每上传一次 flush（~10 FPS，且 raw QUADS 错绘会回来），不是调优选项。
 - [转换实现](../../libs/meowcraftlib/src/main/cpp/meowcraftbridge/meowglquads.h)按激发顶点约定选择对角线，
   保留原 `first` 作为基顶点。仅处理符合条件的固定管线填充绘制，提交前确认当前 VAO 未绑定索引缓冲；
   状态不符、索引范围不安全或单次超过 262,144 个顶点时，沿用原调用。
