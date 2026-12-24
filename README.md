@@ -27,11 +27,13 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 
 | Version range | Rendering path | Status |
 |---|---|---|
-| 1.6.x – 1.12.2 | self-built LWJGL2 + gl4es (GLES) | ✅ |
-| 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es (GLES); on 2-in-1/tablet auto, 1.15.x/1.16.x use system desktop GL (OpenGLv4 compat + `MEOW_GL_QUADS=1`) | ✅ |
-| 1.17 – 26.1 | LWJGL 3.4.3 + system desktop GL (Zink) / gl4es core (devices without desktop GL) | ✅ |
-| 26.2 | LWJGL 3.4.3 + system desktop GL (Zink); devices without desktop GL auto-select Vulkan (GL4ES not supported) | ✅ |
 | ≥ 26.3 | self-built SDL3 + `ohos` driver (Vulkan by default; OpenGL as fallback) | ✅ |
+| 26.2 | LWJGL 3.4.3 + system desktop GL (Zink); devices without desktop GL auto-select Vulkan (GL4ES not supported) | ✅ |
+| 1.17 – 26.1 | LWJGL 3.4.3 + system desktop GL (Zink) / gl4es core (devices without desktop GL) | ✅ |
+| 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es (GLES); on 2-in-1/tablet auto, 1.15.x/1.16.x use system desktop GL (OpenGLv4 compat + `MEOW_GL_QUADS=1`) | ✅ |
+| 1.6.x – 1.12.2 | self-built LWJGL2 + gl4es (GLES) | ✅ |
+
+The full per-backend compatibility matrix (🟡 conditional / ❔ not individually verified / 🔴 unsupported, plus the per-device auto-selection table) is in [版本支持边界.md](../notes/00-current/版本支持边界.md), section 「图形后端兼容性矩阵」.
 
 ## Features
 

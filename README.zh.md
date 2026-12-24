@@ -27,11 +27,13 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 
 | 版本段 | 渲染路径 | 状态 |
 |---|---|---|
-| 1.6.x – 1.12.2 | 自编 LWJGL2 + gl4es（GLES） | ✅ |
-| 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es（GLES）；2in1/tablet 自动档下 1.15.x/1.16.x 走系统桌面 GL（OpenGLv4 compat + `MEOW_GL_QUADS=1`） | ✅ |
-| 1.17 – 26.1 | LWJGL 3.4.3 + 系统桌面 GL（Zink） / 无桌面 GL 设备走 gl4es core | ✅ |
-| 26.2 | LWJGL 3.4.3 + 系统桌面 GL（Zink）；无桌面 GL 的设备（手机等）自动 Vulkan；GL4ES 不支持 | ✅ |
 | ≥ 26.3 | 自编 SDL3 + `ohos` 驱动（默认 Vulkan；可回退 GL） | ✅ |
+| 26.2 | LWJGL 3.4.3 + 系统桌面 GL（Zink）；无桌面 GL 的设备（手机等）自动 Vulkan；GL4ES 不支持 | ✅ |
+| 1.17 – 26.1 | LWJGL 3.4.3 + 系统桌面 GL（Zink） / 无桌面 GL 设备走 gl4es core | ✅ |
+| 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es（GLES）；2in1/tablet 自动档下 1.15.x/1.16.x 走系统桌面 GL（OpenGLv4 compat + `MEOW_GL_QUADS=1`） | ✅ |
+| 1.6.x – 1.12.2 | 自编 LWJGL2 + gl4es（GLES） | ✅ |
+
+完整的按后端兼容性矩阵（含 🟡 有条件 / ❔ 未逐项验证 / 🔴 不支持，以及自动档按设备分流）见 [版本支持边界.md](../notes/00-current/版本支持边界.md) 的「图形后端兼容性矩阵」。
 
 ## 功能
 
