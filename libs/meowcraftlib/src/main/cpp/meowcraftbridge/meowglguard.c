@@ -78,10 +78,18 @@
  *   - Separately, legacy GLv4 compatibility (currently 1.15.x / 1.16.x, chosen in
  *     ArkTS RendererPolicy) can replace safe GL_QUADS draws with indexed triangles
  *     (meowglquads.h); this does not change texture synchronization.
+ *   - Shader-source compatibility (cold glShaderSource path only): the guard wraps
+ *     glShaderSource to apply two Maleoon BiSheng compiler workarounds without
+ *     touching external shaderpack files: Iris 1.4.5 centerDepth.fsh scalar
+ *     `out float outputColor` -> `out vec4` (MEOW_FIX_SCALAR_FRAG_OUT), and a
+ *     `f > 4.0 -> vec3(0)` guard in vec3 Spheremap decode functions used by
+ *     Chocapic13-family packs (MEOW_FIX_NAN_DECODE). The rewrite logic lives in
+ *     meowglshader.c and is host-tested; both knobs default on and can be set to 0
+ *     in the extra render env. GL4ES/Vulkan never load this guard.
  *   - Deliberately NOT wrapped by the texture-sync scope (hot per-frame paths,
  *     no evidence yet):
  *     glBufferData / glBufferSubData, glMapBuffer and friends (map/unmap), client
- *     vertex arrays, glReadPixels, glShaderSource. The resolve path LOGS the first
+ *     vertex arrays, glReadPixels. The resolve path LOGS the first
  *     use of such an entry (once per name) so the next occurrence is self-diagnosing
  *     instead of guesswork.
  *     (With the boolean MEOW_GL_QUADS switch enabled, meowglquads.h additionally
@@ -96,7 +104,9 @@
  * See notes 20-design/perf/glthread-GL-guard-方案.md, notes 90-archive/analysis/render/MC26.x渲染栈-差异分析.md §5, and
  * 00-current/运行时环境变量.md for the full plan, evidence and knobs.
  */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 
 #include <dlfcn.h>
 #include <stddef.h>
@@ -104,6 +114,7 @@
 #include <string.h>
 
 #include "hilog/log.h"
+#include "meowglshader.h"
 
 #undef LOG_TAG
 #define LOG_TAG "MeowGlGuard"
@@ -343,7 +354,7 @@ static void meow_gl_CompressedTexSubImage2D(unsigned int target, int level, int 
 static const char *const kUnwrappedClientMem[] = {
     "glBufferData", "glBufferSubData", "glNamedBufferData", "glNamedBufferSubData",
     "glMapBuffer", "glMapBufferRange", "glUnmapBuffer",
-    "glReadPixels", "glShaderSource", "glDrawArrays", "glDrawElements",
+    "glReadPixels", "glDrawArrays", "glDrawElements",
     "glVertexPointer", "glTexCoordPointer", "glNormalPointer", "glColorPointer",
 };
 #define UNWRAPPED_N (sizeof(kUnwrappedClientMem) / sizeof(kUnwrappedClientMem[0]))
@@ -398,6 +409,25 @@ static int g_loggedNanDecode = 0;
 typedef void (*FnShaderSource)(unsigned int shader, int count, const char *const *string, const int *length);
 static FnShaderSource g_realShaderSource = NULL;
 
+/* New fix switches accept only 0/1. Unset keeps the default (on); anything
+ * else is a typo and keeps the default with a warning, matching the explicit
+ * documentation in 运行时环境变量.md. */
+static int meow_fix_flag_from_env(const char *name, const char *value) {
+    if (value == NULL) {
+        return 1;
+    }
+    if (strcmp(value, "0") == 0) {
+        return 0;
+    }
+    if (strcmp(value, "1") == 0) {
+        return 1;
+    }
+    OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                 "guard: invalid %{public}s=%{public}s (use 0/1); keeping default 1",
+                 name, value);
+    return 1;
+}
+
 __attribute__((constructor)) static void meow_gl_guard_init(void) {
     void *h = dlopen("libGLv4.so", RTLD_NOW | RTLD_GLOBAL);
     if (h == NULL) {
@@ -439,19 +469,21 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     g_realCompressedTexSubImage2D = (FnCompressedTexSubImage2D)dlsym(h, "glCompressedTexSubImage2D");
     g_glFinish = (FnVoid)dlsym(h, "glFinish");
     g_glFlush = (FnVoid)dlsym(h, "glFlush");
+    __atomic_store_n(&g_realShaderSource, (FnShaderSource)dlsym(h, "glShaderSource"),
+                     __ATOMIC_RELEASE);
     g_glthread = env_truthy(getenv("GALLIUM_THREAD"));
     {
         const char *ff = getenv("MEOW_FIX_SCALAR_FRAG_OUT");
         /* Enabled by default: Kirin/Maleoon's BiSheng compiler (libbishenggpucompiler_v210.so.15)
          * deterministically SIGSEGV-crashes when compiling Iris centerDepth.fsh's scalar
          * `out float outputColor;`. Set MEOW_FIX_SCALAR_FRAG_OUT=0 to disable. */
-        g_fixScalarFragOut = (ff == NULL || ff[0] != '0') ? 1 : 0;
+        g_fixScalarFragOut = meow_fix_flag_from_env("MEOW_FIX_SCALAR_FRAG_OUT", ff);
         const char *nd = getenv("MEOW_FIX_NAN_DECODE");
         /* Enabled by default: BiSheng fuses a bare `dot(n, n) > 0.0` branch into an unordered
          * compare, taking the true branch on NaN produced by Spheremap `decode(vec2(0,0))`
          * (`sqrt(1 - f/4) = sqrt(-1) = NaN`), causing handheld items in Chocapic13-family packs
          * to render pitch black. Set MEOW_FIX_NAN_DECODE=0 to disable. */
-        g_fixNanDecode = (nd == NULL || nd[0] != '0') ? 1 : 0;
+        g_fixNanDecode = meow_fix_flag_from_env("MEOW_FIX_NAN_DECODE", nd);
     }
     {
         const char *sm = getenv("MEOW_GUARD_SYNC");
@@ -473,6 +505,10 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
                  (void *)g_realTexImage3D, (void *)g_realTexSubImage1D, (void *)g_realTexSubImage3D,
                  (void *)g_realCompressedTexImage2D, (void *)g_realCompressedTexSubImage2D,
                  (void *)g_glFinish, (void *)g_glFlush);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "guard: shader workarounds scalar=%{public}d nan=%{public}d glShaderSource=%{public}p",
+                 g_fixScalarFragOut, g_fixNanDecode,
+                 (void *)__atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE));
     /* Fail-safe: if glthread is on but this guard cannot protect glTexSubImage2D
      * (missing real symbol / missing sync entry point), do not leave the platform
      * in the unprotected configuration that reintroduces the Mesa staging bug. This runs
@@ -486,171 +522,49 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     }
 }
 
-static int is_glsl_space(char c) {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-}
-
-static int is_glsl_ident(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-           (c >= '0' && c <= '9') || c == '_';
-}
-
-/* Match a whitespace-separated token sequence starting at `p`.
- * Identifier tokens require identifier boundaries so `f` does not match `fenc`. */
-static const char *match_glsl_tokens(const char *p, const char *const *toks, int ntoks) {
-    for (int i = 0; i < ntoks; i++) {
-        while (is_glsl_space(*p)) p++;
-        const char *t = toks[i];
-        size_t tl = strlen(t);
-        if (strncmp(p, t, tl) != 0) return NULL;
-        if (is_glsl_ident(t[0]) && is_glsl_ident(p[tl])) return NULL;
-        p += tl;
-    }
-    return p;
-}
-
-/* Workaround #1: deterministic SIGSEGV inside Huawei Maleoon's BiSheng compiler
- * (libbishenggpucompiler_v210.so.15) when compiling a fragment shader with a scalar
- * `out float` output (observed on MC 1.16.5 Iris 1.4.5 centerDepth.fsh targeting R32F).
- * Promoting `out float outputColor` to `out vec4 outputColor` keeps the exact same
- * R-channel value (extra components are masked off by the R32F attachment) and keeps
- * isnan()/exp()/#version untouched.
+/*
+ * Shader-source compatibility wrapper (cold path: shader compile only).
  *
- * Workaround #2: BiSheng fuses a bare `if (dot(n, n) > 0.0)` branch into an unordered
- * compare that evaluates TRUE on NaN. Chocapic13-family packs write `gnormal = (0,0,0)`
- * for handheld items and rely on Spheremap `decode(vec2(0,0))` yielding `sqrt(-1) = NaN`
- * so `dot(normal, normal) > 0.0` is false; under BiSheng it enters the reflective branch
- * and mixes NaN into `c`, turning the hand pitch black. Guarding `f > 4.0` (strictly
- * outside the valid Spheremap disk `f in [0, 4]`) returns `vec3(0.0)` with zero NaN and
- * bit-identical results for all valid normals. */
+ * The actual rewrites live in meowglshader.c (pure C, host-tested):
+ *   1. Iris 1.4.5 centerDepth.fsh scalar `out float outputColor` -> `out vec4`
+ *   2. vec3 Spheremap decode: insert `if (f > 4.0) return vec3(0.0);`
+ * Only count==1 sources are handled; everything else, and any source that does
+ * not safely match, is forwarded unchanged. Both switches default on and can be
+ * disabled with MEOW_FIX_* = 0; GL4ES/Vulkan never load this guard.
+ */
 static void meow_gl_ShaderSource(unsigned int shader, int count,
                                  const char *const *string, const int *length) {
-    if (g_realShaderSource == NULL) {
+    FnShaderSource real = __atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE);
+    if (real == NULL) {
         return;
     }
-    if ((g_fixScalarFragOut || g_fixNanDecode) && count == 1 && string != NULL && string[0] != NULL) {
-        size_t len = (length != NULL && length[0] >= 0) ? (size_t)length[0] : strlen(string[0]);
-        if (g_fixScalarFragOut && len > 0 && len < 4096) {
-            static const char kDeclOld[] = "out float outputColor;";
-            static const char kDeclNew[] = "out vec4 outputColor;";
-            static const char kAssignOld[] = "outputColor = mix(oldDepth, currentDepth, decay2);";
-            static const char kAssignNew[] = "outputColor = vec4(mix(oldDepth, currentDepth, decay2), 0.0, 0.0, 1.0);";
-            char src[4096];
-            memcpy(src, string[0], len);
-            src[len] = '\0';
-            char *d = strstr(src, kDeclOld);
-            char *a = (d != NULL && strstr(src, "uniform sampler2D altDepth;") != NULL)
-                ? strstr(src, kAssignOld) : NULL;
-            if (d != NULL && a != NULL) {
-                char out[4224];
-                size_t pos = 0;
-                const char *cur = src;
-                /* Replace whichever match appears first, then the second. */
-                char *first = (d < a) ? d : a;
-                char *second = (d < a) ? a : d;
-                const char *old1 = (d < a) ? kDeclOld : kAssignOld;
-                const char *new1 = (d < a) ? kDeclNew : kAssignNew;
-                const char *old2 = (d < a) ? kAssignOld : kDeclOld;
-                const char *new2 = (d < a) ? kAssignNew : kDeclNew;
-                size_t n1 = (size_t)(first - cur);
-                size_t l1 = strlen(new1);
-                size_t n2 = (size_t)(second - (first + strlen(old1)));
-                size_t l2 = strlen(new2);
-                size_t n3 = len - (size_t)((second + strlen(old2)) - src);
-                if (n1 + l1 + n2 + l2 + n3 < sizeof(out)) {
-                    memcpy(out + pos, cur, n1);
-                    pos += n1;
-                    memcpy(out + pos, new1, l1);
-                    pos += l1;
-                    cur = first + strlen(old1);
-                    memcpy(out + pos, cur, n2);
-                    pos += n2;
-                    memcpy(out + pos, new2, l2);
-                    pos += l2;
-                    cur = second + strlen(old2);
-                    memcpy(out + pos, cur, n3);
-                    pos += n3;
-                    out[pos] = '\0';
-                    const char *arr[1] = { out };
-                    int outLen = (int)pos;
-                    if (!g_loggedScalarFragOut) {
-                        g_loggedScalarFragOut = 1;
-                        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                                     "guard: promoted Iris centerDepth scalar `out float` -> `out vec4` "
-                                     "(BiSheng crash workaround; MEOW_FIX_SCALAR_FRAG_OUT=0 disables)");
-                    }
-                    g_realShaderSource(shader, 1, arr, &outLen);
-                    return;
-                }
+    if ((g_fixScalarFragOut || g_fixNanDecode) && count == 1 &&
+        string != NULL && string[0] != NULL) {
+        size_t len = (length != NULL && length[0] >= 0)
+            ? (size_t)length[0] : strlen(string[0]);
+        MeowShaderRewrite rewrite;
+        if (meow_shader_rewrite(string[0], len, g_fixScalarFragOut, g_fixNanDecode,
+                                &rewrite)) {
+            if (rewrite.scalar_promoted &&
+                !__atomic_exchange_n(&g_loggedScalarFragOut, 1, __ATOMIC_RELAXED)) {
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "guard: promoted Iris centerDepth scalar `out float` -> `out vec4` "
+                             "(BiSheng crash workaround; MEOW_FIX_SCALAR_FRAG_OUT=0 disables)");
             }
-        }
-        if (g_fixNanDecode && len >= 64 && len < 512 * 1024) {
-            /* Cold path (shaderpack load only): copy into NUL-terminated buffer and search
-             * for Spheremap decode's `float f = dot(fenc, fenc); float g = sqrt(`. */
-            char *src = (char *)malloc(len + 1);
-            if (src != NULL) {
-                memcpy(src, string[0], len);
-                src[len] = '\0';
-                static const char *const kDotToks[] = {
-                    "float", "f", "=", "dot", "(", "fenc", ",", "fenc", ")", ";"
-                };
-                static const char *const kSqrtToks[] = {
-                    "float", "g", "=", "sqrt", "("
-                };
-                static const char kGuard[] = " if (f > 4.0) return vec3(0.0);";
-                const char *insert_at = NULL;
-                const char *scan = src;
-                while ((scan = strstr(scan, "fenc")) != NULL) {
-                    /* Walk back to potential `float` preceding `f = dot(fenc, fenc);`. */
-                    const char *win = (scan - src > 32) ? (scan - 32) : src;
-                    const char *fl = strstr(win, "float");
-                    while (fl != NULL && fl < scan) {
-                        if (fl == src || !is_glsl_ident(fl[-1])) {
-                            const char *after_dot = match_glsl_tokens(fl, kDotToks, 10);
-                            if (after_dot != NULL &&
-                                match_glsl_tokens(after_dot, kSqrtToks, 5) != NULL) {
-                                /* Confirm `n.xy` appears shortly after (Spheremap vec3 decode). */
-                                const char *tail = strstr(after_dot, "n.xy");
-                                if (tail != NULL && (size_t)(tail - after_dot) < 160) {
-                                    insert_at = after_dot;
-                                    break;
-                                }
-                            }
-                        }
-                        fl = strstr(fl + 5, "float");
-                    }
-                    if (insert_at != NULL) break;
-                    scan += 4;
-                }
-                if (insert_at != NULL) {
-                    size_t prefix_len = (size_t)(insert_at - src);
-                    size_t guard_len = sizeof(kGuard) - 1;
-                    size_t suffix_len = len - prefix_len;
-                    char *out = (char *)malloc(len + guard_len + 1);
-                    if (out != NULL) {
-                        memcpy(out, src, prefix_len);
-                        memcpy(out + prefix_len, kGuard, guard_len);
-                        memcpy(out + prefix_len + guard_len, insert_at, suffix_len);
-                        out[len + guard_len] = '\0';
-                        const char *arr[1] = { out };
-                        int outLen = (int)(len + guard_len);
-                        if (!g_loggedNanDecode) {
-                            g_loggedNanDecode = 1;
-                            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                                         "guard: guarded Spheremap decode(enc) for f>4.0 -> vec3(0.0) "
-                                         "(BiSheng NaN-branch workaround; MEOW_FIX_NAN_DECODE=0 disables)");
-                        }
-                        g_realShaderSource(shader, 1, arr, &outLen);
-                        free(out);
-                        free(src);
-                        return;
-                    }
-                }
-                free(src);
+            if (rewrite.nan_guards > 0 &&
+                !__atomic_exchange_n(&g_loggedNanDecode, 1, __ATOMIC_RELAXED)) {
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "guard: guarded Spheremap decode(enc) for f>4.0 -> vec3(0.0) "
+                             "(BiSheng NaN-branch workaround; MEOW_FIX_NAN_DECODE=0 disables)");
             }
+            const char *arr[1] = { rewrite.data };
+            int outLen = (int)rewrite.len;
+            real(shader, 1, arr, &outLen);
+            meow_shader_rewrite_free(&rewrite);
+            return;
         }
     }
-    g_realShaderSource(shader, count, string, length);
+    real(shader, count, string, length);
 }
 
 static GlProc meow_gl_guard_resolve(const char *name) {
@@ -658,9 +572,16 @@ static GlProc meow_gl_guard_resolve(const char *name) {
         return NULL;
     }
     GlProc p = meow_gl_real_proc(name);
-    if ((g_fixScalarFragOut || g_fixNanDecode) && p != NULL && strcmp(name, "glShaderSource") == 0) {
-        g_realShaderSource = (FnShaderSource)p;
-        return (GlProc)meow_gl_ShaderSource;
+    if (p != NULL && strcmp(name, "glShaderSource") == 0 &&
+        (g_fixScalarFragOut || g_fixNanDecode)) {
+        FnShaderSource real = __atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE);
+        if (real == NULL) {
+            __atomic_store_n(&g_realShaderSource, (FnShaderSource)p, __ATOMIC_RELEASE);
+            real = (FnShaderSource)p;
+        }
+        if (real != NULL) {
+            return (GlProc)meow_gl_ShaderSource;
+        }
     }
     /* Wrap draw/quads state entries first so the "unwrapped" diagnostic below only
      * reports entries that really pass through without any guard coverage. */

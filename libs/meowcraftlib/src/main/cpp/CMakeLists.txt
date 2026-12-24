@@ -38,7 +38,8 @@ target_link_libraries(meowcraftbridge PUBLIC
 # GL guard：作为 LWJGL 的 OpenGL 库（-Dorg.lwjgl.opengl.libname）。B1 = 纯透传到真 libGLv4；
 # 后续阶段在此给少数"客户端内存入口"补同步拷贝，规避 Mesa glthread 的 UAF。
 add_library(meowglguard SHARED
-    meowcraftbridge/meowglguard.c)
+    meowcraftbridge/meowglguard.c
+    meowcraftbridge/meowglshader.c)
 
 target_link_libraries(meowglguard PUBLIC
     libhilog_ndk.z.so)
