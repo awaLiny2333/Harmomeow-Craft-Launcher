@@ -378,6 +378,11 @@ int meow_glguard_armed(void) {
     return g_glFlush != NULL ? 1 : 0;
 }
 
+static int g_fixScalarFragOut = 1;
+static int g_loggedScalarFragOut = 0;
+typedef void (*FnShaderSource)(unsigned int shader, int count, const char *const *string, const int *length);
+static FnShaderSource g_realShaderSource = NULL;
+
 __attribute__((constructor)) static void meow_gl_guard_init(void) {
     void *h = dlopen("libGLv4.so", RTLD_NOW | RTLD_GLOBAL);
     if (h == NULL) {
@@ -421,6 +426,13 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     g_glFlush = (FnVoid)dlsym(h, "glFlush");
     g_glthread = env_truthy(getenv("GALLIUM_THREAD"));
     {
+        const char *ff = getenv("MEOW_FIX_SCALAR_FRAG_OUT");
+        /* Enabled by default: Kirin/Maleoon's BiSheng compiler (libbishenggpucompiler_v210.so.15)
+         * deterministically SIGSEGV-crashes when compiling Iris centerDepth.fsh's scalar
+         * `out float outputColor;`. Set MEOW_FIX_SCALAR_FRAG_OUT=0 to disable. */
+        g_fixScalarFragOut = (ff == NULL || ff[0] != '0') ? 1 : 0;
+    }
+    {
         const char *sm = getenv("MEOW_GUARD_SYNC");
         if (sm != NULL && strcmp(sm, "none") == 0) {
             g_syncMode = SYNC_NONE;
@@ -453,11 +465,86 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     }
 }
 
+/* Workaround for a deterministic SIGSEGV inside Huawei Maleoon's BiSheng compiler
+ * (libbishenggpucompiler_v210.so.15) when compiling a fragment shader with a scalar
+ * `out float` output (observed on MC 1.16.5 Iris 1.4.5 centerDepth.fsh targeting R32F).
+ * Promoting `out float outputColor` to `out vec4 outputColor` keeps the exact same
+ * R-channel value (extra components are masked off by the R32F attachment) and keeps
+ * isnan()/exp()/#version untouched. */
+static void meow_gl_ShaderSource(unsigned int shader, int count,
+                                 const char *const *string, const int *length) {
+    if (g_realShaderSource == NULL) {
+        return;
+    }
+    if (g_fixScalarFragOut && count == 1 && string != NULL && string[0] != NULL) {
+        size_t len = (length != NULL && length[0] >= 0) ? (size_t)length[0] : strlen(string[0]);
+        if (len > 0 && len < 4096) {
+            static const char kDeclOld[] = "out float outputColor;";
+            static const char kDeclNew[] = "out vec4 outputColor;";
+            static const char kAssignOld[] = "outputColor = mix(oldDepth, currentDepth, decay2);";
+            static const char kAssignNew[] = "outputColor = vec4(mix(oldDepth, currentDepth, decay2), 0.0, 0.0, 1.0);";
+            char src[4096];
+            memcpy(src, string[0], len);
+            src[len] = '\0';
+            char *d = strstr(src, kDeclOld);
+            char *a = (d != NULL && strstr(src, "uniform sampler2D altDepth;") != NULL)
+                ? strstr(src, kAssignOld) : NULL;
+            if (d != NULL && a != NULL) {
+                char out[4224];
+                size_t pos = 0;
+                const char *cur = src;
+                /* Replace whichever match appears first, then the second. */
+                char *first = (d < a) ? d : a;
+                char *second = (d < a) ? a : d;
+                const char *old1 = (d < a) ? kDeclOld : kAssignOld;
+                const char *new1 = (d < a) ? kDeclNew : kAssignNew;
+                const char *old2 = (d < a) ? kAssignOld : kDeclOld;
+                const char *new2 = (d < a) ? kAssignNew : kDeclNew;
+                size_t n1 = (size_t)(first - cur);
+                size_t l1 = strlen(new1);
+                size_t n2 = (size_t)(second - (first + strlen(old1)));
+                size_t l2 = strlen(new2);
+                size_t n3 = len - (size_t)((second + strlen(old2)) - src);
+                if (n1 + l1 + n2 + l2 + n3 < sizeof(out)) {
+                    memcpy(out + pos, cur, n1);
+                    pos += n1;
+                    memcpy(out + pos, new1, l1);
+                    pos += l1;
+                    cur = first + strlen(old1);
+                    memcpy(out + pos, cur, n2);
+                    pos += n2;
+                    memcpy(out + pos, new2, l2);
+                    pos += l2;
+                    cur = second + strlen(old2);
+                    memcpy(out + pos, cur, n3);
+                    pos += n3;
+                    out[pos] = '\0';
+                    const char *arr[1] = { out };
+                    int outLen = (int)pos;
+                    if (!g_loggedScalarFragOut) {
+                        g_loggedScalarFragOut = 1;
+                        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                                     "guard: promoted Iris centerDepth scalar `out float` -> `out vec4` "
+                                     "(BiSheng crash workaround; MEOW_FIX_SCALAR_FRAG_OUT=0 disables)");
+                    }
+                    g_realShaderSource(shader, 1, arr, &outLen);
+                    return;
+                }
+            }
+        }
+    }
+    g_realShaderSource(shader, count, string, length);
+}
+
 static GlProc meow_gl_guard_resolve(const char *name) {
     if (name == NULL) {
         return NULL;
     }
     GlProc p = meow_gl_real_proc(name);
+    if (g_fixScalarFragOut && p != NULL && strcmp(name, "glShaderSource") == 0) {
+        g_realShaderSource = (FnShaderSource)p;
+        return (GlProc)meow_gl_ShaderSource;
+    }
     /* Wrap draw/quads state entries first so the "unwrapped" diagnostic below only
      * reports entries that really pass through without any guard coverage. */
     GlProc q = quads_wrap(name, p);
