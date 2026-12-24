@@ -44,9 +44,9 @@ case "$TAG" in
   3.[4-9].*|4.*)
     LIBFFI_A="${LWJGL_LIBFFI_A:-$WS/stuffs/research/libffi/out-ohos/libffi.a}"
     [ -f "$LIBFFI_A" ] || {
-      echo "error: $TAG links libffi 3.8.0; not found: $LIBFFI_A" >&2
+      echo "error: $TAG links libffi 3.8.0+; not found: $LIBFFI_A" >&2
       echo "  build it: sh tools/lwjgl/build_libffi.sh \\" >&2
-      echo "    --src stuffs/research/libffi/libffi-3.8.0 --sdk-native $SDK \\" >&2
+      echo "    --src stuffs/research/libffi/libffi-3.8.3 --sdk-native $SDK \\" >&2
       echo "    --out $WS/stuffs/research/libffi/out-ohos" >&2
       exit 2; }
     LIBFFI_ARG="--libffi-a $LIBFFI_A"

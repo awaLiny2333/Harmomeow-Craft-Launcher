@@ -109,11 +109,11 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 | OpenJDK / JRE (legacy) | 8u504-b01 (Eclipse Adoptium Temurin 8, glibc; our binary patches + self-built `libjli`/`libjvm`) | GPL-2.0 + Classpath-Exception | ✅ | **second bundled JRE (Java 8)** for the legacy segment (Forge ≤ 1.16); **fully self-held (zero black box)** — see `tools/jre8/` |
 | LWJGL | 3.4.3 / 2.9.3 | BSD-3 | ✅ | **one modern generation (3.4.3, with the 3.4.x compat shims) + legacy LWJGL2**, selected per MC version |
 | OpenAL Soft | 1.24.3 | LGPL-2.0+ | ✅ | OHAudio backend |
-| FreeType | 2.13.3 | FTL | ✅ | font rendering |
+| FreeType | 2.15.0 | FTL | ✅ | font rendering |
 | SDL3 | `release-3.4.22` (fork) | Zlib | ✅ | platform binding for MC ≥ 26.3 |
 | shaderc / SPIRV-Cross | pinned to LWJGL 3.4.3 | Apache-2.0 | ✅ | MC ≥ 26.3 `renderpearl` |
 | gl4es | v1.1.7 | MIT | ✅ | fixed-pipeline (≤ 1.16 / legacy) + GL3 core backend (1.17–26.1) |
-| libffi | 3.8.0 / 3.4.4 | MIT | (linked into lwjgl / JNA native) | LWJGL ≥ 3.4 dependency; JNA 5.15.0 bundles 3.4.4 |
+| libffi | 3.8.3 / 3.4.4 | MIT | (linked into lwjgl / JNA native) | LWJGL ≥ 3.4 dependency; JNA 5.15.0 bundles 3.4.4 |
 | JNA native | 5.15.0 (native ABI 7.0.2) | Apache-2.0 | ✅ | `libjnidispatch.so` only; the JNA jar comes from the game — MC 26.4 hard-loads JNA at startup |
 | oshi | 5.7–6.9 + 7.7.2 FFM + 1.1 | MIT | ✅ | CPU-info patch（7.7.2 FFM 覆盖 `oshi-common`） |
 | ASM | 9.9.1 (`org.ow2.asm` ×5) | BSD-3 | ✅ | startup-time ASM override so a Forge generation whose *declared* ASM cannot read the bundled JRE's class files still launches (see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) §7) |

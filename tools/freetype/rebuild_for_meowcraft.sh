@@ -4,7 +4,7 @@
 # OHOS libfreetype.so, and drops it into meowlwjgls.
 #
 # Usage:
-#   sh tools/freetype/rebuild_for_meowcraft.sh [tag]   # default tag: VER-2-13-3
+#   sh tools/freetype/rebuild_for_meowcraft.sh [tag]   # default tag: VER-2-15-0
 #
 # Override the OHOS SDK native dir with $OHOS_SDK_NATIVE if it is not at the
 # default location.
@@ -14,7 +14,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PROJ="$(cd "$HERE/../.." && pwd)"      # Meowcraft project dir
 WS="$(cd "$PROJ/.." && pwd)"           # workspace: holds ref/ and stuffs/
 
-TAG="${1:-VER-2-13-3}"
+TAG="${1:-VER-2-15-0}"
 REF="$WS/ref/freetype"
 WT="$WS/stuffs/research/freetype/$TAG"
 BUILD="$WS/stuffs/research/freetype/build-$TAG"

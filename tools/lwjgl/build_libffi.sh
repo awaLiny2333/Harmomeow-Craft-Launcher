@@ -8,7 +8,7 @@
 # compile it directly — same spirit as the libffi path in build_lwjgl_natives.sh.
 #
 # Why it is needed at all: LWJGL >= 3.4.x links libffi into liblwjgl.so and, from
-# libffi 3.8.0, calls the new `ffi_call_plan_*` / `ffi_get_*` entry points, so the
+# libffi 3.8.0+, calls the `ffi_call_plan_*` / `ffi_get_*` entry points, so the
 # old 3.4.4 static lib is not link-compatible. LWJGL ships libffi *headers only*.
 #
 # Standalone: every path is passed in; nothing is derived from the caller layout.
@@ -25,8 +25,8 @@
 #   --build DIR       scratch dir (default <out>/build)
 #   --api N           OHOS platform level (informational; default 23)
 #   --arch NAME       OHOS arch (default arm64-v8a; only arm64-v8a here)
-#   --version V       libffi version string for ffi.h (default: from ffi.h.in @@)
-#   --version-number N numeric version (default: from ffi.h.in @@)
+#   --version V       libffi version string for ffi.h (default: from configure.ac AC_INIT)
+#   --version-number N numeric version (default: derived from --version)
 #   -h, --help        show this help
 #
 # Produces a stripped-shape static archive and asserts the modern entry points.
@@ -80,9 +80,11 @@ AR="$SDK_NATIVE/llvm/bin/llvm-ar"
 NM="$SDK_NATIVE/llvm/bin/llvm-nm"
 
 # ---- 1. ffi.h from ffi.h.in ------------------------------------------------
-VERSION_STR="${VER:-3.8.0}"
-[ -n "$VER" ] || VERSION_STR="$(sed -n 's/^AC_INIT(\[libffi\], \[\([0-9.]*\)\].*/\1/p' "$SRC/configure.ac" 2>/dev/null | head -1)"
-[ -n "$VERSION_STR" ] || VERSION_STR="3.8.0"
+VERSION_STR="${VER:-}"
+if [ -z "$VER" ]; then
+  VERSION_STR="$(sed -n 's/^AC_INIT(\[libffi\], *\[\([0-9][0-9.]*\)\].*/\1/p' "$SRC/configure.ac" 2>/dev/null | head -1)"
+fi
+[ -n "$VERSION_STR" ] || { echo "error: cannot determine libffi version from $SRC/configure.ac; pass --version V" >&2; exit 1; }
 if [ -z "$VERN" ]; then
   VERN="$(printf '%s' "$VERSION_STR" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
 fi
@@ -145,12 +147,13 @@ done
 "$AR" rcs "$OUT/libffi.a" "$BUILD/obj/"*.o
 
 # ---- 4. assert the entry points LWJGL >= 3.4.x needs -----------------------
-missing=""
+missing=""; nchecks=0
 for s in ffi_prep_cif ffi_call ffi_prep_closure_loc \
          ffi_get_version ffi_get_version_number ffi_get_default_abi \
          ffi_get_closure_size ffi_call_plan_alloc ffi_call_plan_invoke \
          ffi_call_plan_free ffi_call_plan_size; do
+  nchecks=$((nchecks + 1))
   "$NM" -g "$OUT/libffi.a" 2>/dev/null | grep -qE " T $s$" || missing="$missing $s"
 done
 [ -z "$missing" ] || { echo "error: libffi.a missing entry points:$missing" >&2; exit 1; }
-echo "OK -> $OUT/libffi.a ($(wc -c < "$OUT/libffi.a") bytes, $(echo $s | wc -w) checks passed)"
+echo "OK -> $OUT/libffi.a ($(wc -c < "$OUT/libffi.a") bytes, $nchecks checks passed)"

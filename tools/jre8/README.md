@@ -190,7 +190,7 @@ sh <SHARE>/.../tools/jre8/linux_env_snapshot.sh
 | `libc6.so`（自编兼容层） | `5d3ca113ec5455a9672f5d2ccd3e67d8ea86637762eba4006d09766a04807145` |
 | `libjli.so`（自编） | `843296ad19d1aeec9b4cc834a24f981c286c1671b5e5cfb4ec6a96acbd25f3af` |
 | `libjvm.so`（容器编 + 魔改后） | `295f7a98ae4760bd3e86efc585350698b3071a39a23622a6c4c12c820ce611dc` |
-| `libfreetype.so`（自编，取自随包） | `e41fe6b927f3d6605548473a6468000855ab9ad9239ef8d6ad988a3b2e0f1167` |
+| `libfreetype.so`（自编，取自随包） | `2bf3b634ff2caf7f43329b10327a76d090f77349d5fe29aa056373cc8c5dc4fd` |
 | `libjava.so`（官方件魔改后） | `eab84771eed26b3946fab2c17e1e6db599a8882bc8a93c5baee25955a863b46e` |
 | `libunpack.so`（官方件魔改后，**Pack200 必需**） | `c457e5797eaf97e51ad4a869499af404e1b60909638dca0669bde9d1a577d506` |
 | `meow_jre_legacy.tar.gz`（数据，72 条目；**随包名 = `<id>.tar.gz`**） | `342a6a0a353ab66b34fee7600640d4b09e70675051539fce3af42bf2cf345215` |

@@ -34,6 +34,10 @@ Android simple buffer queue IID、并（在 `#if 0` 里）用 JNI。OHOS 只有
 4. OHOS 回调多一个 `size` 参数（`SlOHBufferQueueCallback`）。
 5. OHOS 创建 player/recorder 时不请求可选接口（随后 `GetInterface` 取）。
 6. Android 专有 stream type / recording preset 配置块在 OHOS 下编译掉。
+7. **dynload 符号名修复**（1.24.3 本身的缺陷）：`SLES_SYMBOLS` 里改用独立别名
+   `MEOW_SL_IID_BUFFERQUEUE_LOAD`，并按二级字符串化（`MEOW_STR(f)`）展开加载名，
+   否则 `#f` 不会展开宏，会去 `dlsym("MEOW_SL_IID_BUFFERQUEUE")` 而找不到
+   `libOpenSLES.so` 导出的 `SL_IID_OH_BUFFERQUEUE`（`ALSOFT_DRIVERS=opensl` 初始化失败）。
 
 ## 二、新增 OHAudio 后端（`patch_openal_ohaudio.py` + `ohaudio/`）
 
@@ -53,7 +57,7 @@ Android simple buffer queue IID、并（在 `#if 0` 里）用 JNI。OHOS 只有
 
 | 文件 | 作用 |
 |---|---|
-| `patch_openal_ohos.py` | OpenSL 后端移植补丁器（版本容错：认 1.23.x + 1.24.x 锚点） |
+| `patch_openal_ohos.py` | OpenSL 后端移植补丁器（版本容错：认 1.23.x + 1.24.x 锚点；含 IID dynload 符号名修复） |
 | `patch_openal_ohaudio.py` | 安装 OHAudio 后端：拷入 `ohaudio.cpp/.h` + 改 CMake/config/alc.cpp（1.24.x 用 `config_backends.h.in`） |
 | `ohaudio/ohaudio.cpp` / `ohaudio.h` | OHAudio 后端源码（按 1.24 API：`open(std::string_view)` / `enumerate` / fmt；播放 model-b + 捕获 ring） |
 | `patch_openal_events_export.py` | 导出 `ALC_SOFT_system_events` 三个函数（补 `ALC_API` + 列入 `libopenal.version`） |
@@ -96,12 +100,24 @@ SDK 不在默认位置时用环境变量 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOM
 | 版本串 | `1.24.3` |
 | `DT_NEEDED` | `libohaudio.so` / `libhilog_ndk.z.so` / `libc++_shared.so` / `libc.so` |
 | 后端 | `config_backends.h`: `HAVE_OHAUDIO` + `HAVE_OPENSL`；`BackendList`: OHAudio → OpenSL |
-| 导出 | `alc*` **33** 个 + `al*` **176** 个（含 `ALC_SOFT_system_events` 的 `alcEventIsSupportedSOFT`/`alcEventControlSOFT`/`alcEventCallbackSOFT`） |
+| 导出 | `alc*` **33** 个 + `al*` **146** 个（含 `ALC_SOFT_system_events` 的 `alcEventIsSupportedSOFT`/`alcEventControlSOFT`/`alcEventCallbackSOFT`） |
 | 实机 | ✅ 1.21.10 音频正常；✅ **26.1.2 音频正常**（其 `CallbackDeviceTracker` 依赖的 `ALC_SOFT_system_events` 已导出） |
 | sha256 | `fececaeea7f785c8f47a9b4f804421b3922524f0c2df87419d21256a680b2d6c` |
 | 可复现 | ✅ **3 次干净重建 `cmp` 逐字节一致**（同 tag + SDK + 构建路径），sha 恒为 `fececaee…`（2026-09-10 实跑核实） |
 
 > 历史：1.23.1 OHAudio 版 sha `9c2ae446…` / OpenSL-only `0d6ec75c…` / 归因件 `15ad72b0…`（均已退役，制品留 git 历史）。
+
+## 当前件（2026-12-24，1.24.3 + OpenSL dynload 修复）
+
+| 项 | 结果 |
+|---|---|
+| 版本串 | `1.24.3`（未升级到 1.25.2；当前 Clang 15.0.4/libc++ 15.0.4 编不动 C++20 源码） |
+| 修复 | OpenSL 回退加载 `SL_IID_OH_BUFFERQUEUE`（`strings` 已含该名；不再出现 `MEOW_SL_IID_BUFFERQUEUE` 作为加载名） |
+| `DT_NEEDED` | `libohaudio.so` / `libhilog_ndk.z.so` / `libc++_shared.so` / `libc.so` |
+| 导出 | 33 个 `alc*` + 179 个 `al*`（含 3 个 `alcEvent*SOFT`） |
+| sha256 / 大小 | `a404ed8690afa7872404ced0c6b83a8df605e6f402e8e223176bdd20d8866ccf` / 1,201,920 B |
+| 可复现 | 2× clean rebuild + `cmp` 一致（2026-12-24） |
+| 实机 | 待用户验收（默认 OHAudio 路径与此前一致；OpenSL 回退需 `ALSOFT_DRIVERS=opensl` 专项验证） |
 
 ## 相关
 

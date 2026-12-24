@@ -109,11 +109,11 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | OpenJDK / JRE（legacy） | 8u504-b01（Eclipse Adoptium Temurin 8，glibc；二进制魔改 + 自编 `libjli`/`libjvm`） | GPL-2.0 + Classpath-Exception | ✅ | **随包第二套 JRE（Java 8）**，服务 legacy 段（Forge ≤ 1.16）；**全自持（零黑箱）**——见 `tools/jre8/` |
 | LWJGL | 3.4.3 / 2.9.3 | BSD-3 | ✅ | **现代单代（3.4.3，含 3.4.x 兼容 shim）+ legacy LWJGL2**，按 MC 版本选代 |
 | OpenAL Soft | 1.24.3 | LGPL-2.0+ | ✅ | OHAudio 后端 |
-| FreeType | 2.13.3 | FTL | ✅ | 字体渲染 |
+| FreeType | 2.15.0 | FTL | ✅ | 字体渲染 |
 | SDL3 | `release-3.4.22`（fork） | Zlib | ✅ | MC ≥ 26.3 平台绑定 |
 | shaderc / SPIRV-Cross | 按 LWJGL 3.4.3 钉版 | Apache-2.0 | ✅ | MC ≥ 26.3 `renderpearl` |
 | gl4es | v1.1.7 | MIT | ✅ | ≤ 1.16 / legacy 固定管线 + GL3 core 后端（1.17–26.1） |
-| libffi | 3.8.0 / 3.4.4 | MIT | （链接进 lwjgl / JNA native） | LWJGL ≥ 3.4 依赖；JNA 5.15.0 自带 3.4.4 |
+| libffi | 3.8.3 / 3.4.4 | MIT | （链接进 lwjgl / JNA native） | LWJGL ≥ 3.4 依赖；JNA 5.15.0 自带 3.4.4 |
 | JNA native | 5.15.0（native ABI 7.0.2） | Apache-2.0 | ✅ | 仅 `libjnidispatch.so`；JNA jar 由游戏的 libraries 提供——MC 26.4 启动时硬加载 JNA |
 | oshi | 5.7–6.9 + 7.7.2 FFM + 1.1 | MIT | ✅ | CPU 信息补丁（7.7.2 FFM 覆盖 `oshi-common`） |
 | ASM | 9.9.1（`org.ow2.asm` ×5） | BSD-3 | ✅ | 启动期 ASM 覆盖：让「声明的 ASM 读不懂随包 JRE 类文件」的 Forge 世代也能启动（见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) §7） |

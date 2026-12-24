@@ -31,7 +31,7 @@
 # in tools/README.md §2「单件脚本」.
 #
 # Usage:  sh build_lwjgl_core_aligned_alloc_fix.sh --src DIR --sdk-native DIR --work DIR \
-#             --libffi-a FILE [--jni-inc DIR] [--tag 3.4.3] [--install]
+#             --libffi-a FILE [--jni-inc DIR] [--tag 3.4.3] [--expect-sha SHA] [--install]
 #         (no --install: build + assert only, output in <work>/out)
 #
 # Required:
@@ -44,6 +44,8 @@
 # Optional:
 #   --jni-inc DIR     dir with jni.h/jni_md.h (default: repo meowcraftbridge headers)
 #   --tag V           lwjgl3 tag (default 3.4.3)
+#   --expect-sha SHA  compare the rebuilt core against SHA instead of the currently shipped
+#                     liblwjgl_343.so (use for a new baseline while the old file is still shipped)
 #   --install         install into libs/meowlwjgls/libs/<abi>/ + update natives.manifest
 #   -h, --help        show this help
 #
@@ -58,7 +60,7 @@ PROJ="$(cd "$HERE/../.." && pwd)"            # Harmomeow-Craft-Launcher
 
 usage() { sed -n '2,/^set -e$/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; }
 
-LWJGL3=""; SDK=""; WORK=""; LIBFFI_A=""; JNIINC=""; TAG=3.4.3; DO_INSTALL=0
+LWJGL3=""; SDK=""; WORK=""; LIBFFI_A=""; JNIINC=""; TAG=3.4.3; EXPECT_SHA=""; DO_INSTALL=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --src)        LWJGL3="$2";   shift 2 ;;
@@ -67,6 +69,7 @@ while [ "$#" -gt 0 ]; do
     --libffi-a)   LIBFFI_A="$2"; shift 2 ;;
     --jni-inc)    JNIINC="$2";   shift 2 ;;
     --tag)        TAG="$2";      shift 2 ;;
+    --expect-sha) EXPECT_SHA="$2"; shift 2 ;;
     --install)    DO_INSTALL=1;  shift ;;
     -h|--help)    usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -242,7 +245,14 @@ fi
 # The shipped liblwjgl_343.so IS this recipe's F2 output installed at the canonical $OUT (the
 # linker records the absolute output path, so only that path reproduces it). Prove it with a
 # real byte comparison, not just an equal sha256.
-if cmp -s "$OUT/liblwjgl.so" "$SHIPPED/liblwjgl_343.so"; then
+if [ -n "$EXPECT_SHA" ]; then
+  if [ "$NEW_SHA" = "$EXPECT_SHA" ]; then
+    echo "   sha vs expected : IDENTICAL ($NEW_SHA)"
+  else
+    echo "error: rebuilt core sha $NEW_SHA != expected $EXPECT_SHA" >&2
+    exit 1
+  fi
+elif cmp -s "$OUT/liblwjgl.so" "$SHIPPED/liblwjgl_343.so"; then
   echo "   cmp vs shipped  : IDENTICAL ($(sha256sum "$SHIPPED/liblwjgl_343.so" | cut -d' ' -f1))"
 else
   echo "   cmp vs shipped  : DIFFERS" >&2

@@ -26,10 +26,9 @@
 # the generated org_lwjgl_system_libffi_* bindings). LWJGL vendors libffi
 # *headers only*, so a real libffi is needed. This script can build one from a
 # full libffi source tree (--libffi-src) for aarch64-linux-ohos, or use a
-# prebuilt one (--libffi-a; e.g. the OHOS HNP libffi 3.4.4). The build is a
-# direct clang compile of the 8 translation units libffi needs on aarch64
-# (no autotools: the JNA-bundled tree ships configure.ac but no configure, and
-# this sandbox has no automake/libtoolize).
+# prebuilt one (--libffi-a; e.g. the OHOS HNP libffi 3.4.4). The from-source
+# path delegates to build_libffi.sh (which runs the direct 8-TU clang compile;
+# no autotools here).
 #
 # Standalone: every path is passed in, nothing is derived from the caller layout.
 #
@@ -233,50 +232,12 @@ if [ -z "$LIBFFI_A" ]; then
   case "$ARCH" in arm64-v8a) ;; *) echo "error: from-source libffi only supports arm64-v8a" >&2; exit 2 ;; esac
   echo "=== libffi ($ARCH) from $LIBFFI_SRC ==="
   [ -d "$LIBFFI_SRC/src/aarch64" ] || { echo "error: not a libffi tree: $LIBFFI_SRC" >&2; exit 2; }
-  LF_DIR="$BUILD/libffi"; mkdir -p "$LF_DIR/inc" "$LF_DIR/obj"
-  # Generate ffi.h + fficonfig.h (normally done by configure; we have no autotools here).
-  sed -e 's/@VERSION@/3.4.4/g' -e 's/@TARGET@/AARCH64/g' \
-      -e 's/@HAVE_LONG_DOUBLE@/1/g' -e 's/@FFI_EXEC_TRAMPOLINE_TABLE@/0/g' \
-      "$LIBFFI_SRC/include/ffi.h.in" > "$LF_DIR/inc/ffi.h"
-  cat > "$LF_DIR/inc/fficonfig.h" <<'FFICONFIG'
-#define STDC_HEADERS 1
-#define HAVE_ALLOCA 1
-#define HAVE_ALLOCA_H 1
-#define HAVE_MEMCPY 1
-#define HAVE_MEMMOVE 1
-#define HAVE_MEMSET 1
-#define HAVE_MMAP 1
-#define HAVE_MMAP_ANON 1
-#define HAVE_MMAP_FILE 1
-#define HAVE_GETPAGESIZE 1
-#define HAVE_MKOSTEMP 1
-#define HAVE_MEMFD_CREATE 1
-#define HAVE_MNTENT 1
-#define HAVE_SYS_MMAN_H 1
-#define HAVE_SYS_STAT_H 1
-#define HAVE_SYS_TYPES_H 1
-#define HAVE_UNISTD_H 1
-#define HAVE_STRING_H 1
-#define HAVE_STDLIB_H 1
-#define HAVE_DLFCN_H 1
-#define HAVE_HIDDEN_VISIBILITY_ATTRIBUTE 1
-#define HAVE_LONG_DOUBLE 1
-#define FFI_EXEC_STATIC_TRAMP 1
-#define FFI_EXEC_TRAMPOLINE_TABLE 0
-#define FFI_TMPDIR "/tmp"
-#ifdef LIBFFI_ASM
-#define FFI_HIDDEN(name) .hidden name
-#else
-#define FFI_HIDDEN __attribute__ ((visibility ("hidden")))
-#endif
-FFICONFIG
-  LCF="$TARGET_FLAGS -D__MUSL__ -O2 -fPIC -I$LF_DIR/inc -I$LIBFFI_SRC/include -I$LIBFFI_SRC/src -I$LIBFFI_SRC/src/aarch64"
-  for f in prep_cif types raw_api java_raw_api closures tramp; do
-    "$CC" $LCF -c "$LIBFFI_SRC/src/$f.c" -o "$LF_DIR/obj/$f.o"
-  done
-  "$CC" $LCF -c "$LIBFFI_SRC/src/aarch64/ffi.c" -o "$LF_DIR/obj/ffi.o"
-  "$CC" $LCF -c "$LIBFFI_SRC/src/aarch64/sysv.S" -o "$LF_DIR/obj/sysv.o"
-  "$AR" rcs "$LF_DIR/libffi.a" "$LF_DIR/obj/"*.o
+  LF_DIR="$BUILD/libffi"; mkdir -p "$LF_DIR"
+  # Delegate to the single libffi recipe (it handles ffi.h version macros,
+  # fficonfig.h, the TU list and the entry-point assertions). Keep one source
+  # of truth instead of the old inlined 3.4.4-only build here.
+  sh "$HERE/build_libffi.sh" --src "$LIBFFI_SRC" --sdk-native "$SDK_NATIVE" \
+      --out "$LF_DIR" --build "$LF_DIR/build" --api "$API" --arch "$ARCH"
   LIBFFI_A="$LF_DIR/libffi.a"
   echo "  built $LIBFFI_A ($(wc -c < "$LIBFFI_A") bytes)"
 else
