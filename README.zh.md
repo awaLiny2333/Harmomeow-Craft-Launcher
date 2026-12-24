@@ -30,7 +30,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | 1.6.x – 1.12.2 | 自编 LWJGL2 + gl4es（GLES） | ✅ |
 | 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es（GLES）；2in1/tablet 自动档下 1.15.x/1.16.x 走系统桌面 GL（OpenGLv4 compat + `MEOW_GL_QUADS=1`） | ✅ |
 | 1.17 – 26.1 | LWJGL 3.4.3 + 系统桌面 GL（Zink） / 无桌面 GL 设备走 gl4es core | ✅ |
-| 26.2 | LWJGL 3.4.3 + 系统桌面 GL（Zink）；可选 Vulkan（GL4ES 不支持） | ✅ |
+| 26.2 | LWJGL 3.4.3 + 系统桌面 GL（Zink）；无桌面 GL 的设备（手机等）自动 Vulkan；GL4ES 不支持 | ✅ |
 | ≥ 26.3 | 自编 SDL3 + `ohos` 驱动（默认 Vulkan；可回退 GL） | ✅ |
 
 ## 功能
@@ -41,7 +41,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 **版本管理**
 - **在线下载 / 安装原版**任意版本（BMCLAPI／官方源切换、正式版/快照/其他过滤）。
 - **逐版本「版本隔离」**开关：存档 / 选项 / 日志落版本目录，与其它版本互不干扰（与 HMCL / PCL 同构，所以 `.minecraft` 目录互相兼容！）。
-- 逐版本**渲染后端**选择（根据版本推荐 / OpenGLv4（现代 / 桌面级） / GL4ES（低版本 / 兼容） / Vulkan（26.2+ / 实验））；**推荐在 MC ≥ 26.3 上默认使用 Vulkan**；GL4ES 覆盖 1.17–26.1（core 后端），26.2+ 不支持（26.2 用 GL4ES 启动期崩溃）。
+- 逐版本**渲染后端**选择（根据版本推荐 / OpenGLv4（现代 / 桌面级） / GL4ES（低版本 / 兼容） / Vulkan（26.2+ / 实验））；**推荐在 MC ≥ 26.3 上默认使用 Vulkan；26.2 在无桌面 GL 的设备（手机等）上也默认推荐 Vulkan**；GL4ES 覆盖 1.17–26.1（core 后端），26.2+ 不支持（26.2 用 GL4ES 启动期崩溃）。
 
 **Mod loader（模组加载器）**
 - **安装 Fabric**：列表实时取自 FabricMC 元数据 —— Fabric 官方提供 loader 的游戏版本都能装。Fabric 元数据 / 库取自 FabricMC、**支持 BMCLAPI 镜像**；且 **mod loader 下载源与游戏下载源相互独立**。

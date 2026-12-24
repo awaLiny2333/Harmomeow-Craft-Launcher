@@ -124,8 +124,8 @@ export const RENDERER_BACKEND_VULKAN: string = 'vulkan';
 export const RENDERER_BACKEND_GL4ES3: string = 'gl4es3';
 // 26.2 新增 NativeLibrariesBootstrap：一旦探测到 Vulkan loader，就会强载 lwjgl-shaderc/spvc/vma
 // （本工程不随包这些模块）。**未选 Vulkan 且 auto 未解析为 Vulkan 时**把 LWJGL 的 Vulkan 库名指向
-// 这个不存在的名字 → 探测失败 → 跳过 Vulkan 组。自动档 ≥26.3 会先试 Vulkan（见 RendererPolicy），
-// 其它版本走 GL/GLES；只有选 Vulkan/自动 Vulkan 时才加载随包 Vulkan shim。
+// 这个不存在的名字 → 探测失败 → 跳过 Vulkan 组。自动档 ≥26.3 以及无桌面 GL 的 26.2 会先试 Vulkan
+// （见 RendererPolicy），其它版本走 GL/GLES；只有选 Vulkan/自动 Vulkan 时才加载随包 Vulkan shim。
 export const VULKAN_LIB_DISABLED: string = 'libmeow-no-vulkan.so';
 // 自研 Vulkan loader shim（随包 native，见 meowvulkan.c 头注释）：转发到真 loader，并做必要修正
 // （补扩展名 / 补 feature 位 / createDevice 剔名 / KHR→core 名字映射 + 提交与 WSI 的翻译）。
