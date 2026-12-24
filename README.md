@@ -89,18 +89,17 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 
 **An impulsive, experimental launcher that compiles and runs Minecraft: Java Edition on a commercially-available HarmonyOS PC (?! spur-of-the-moment !?)** — connecting Minecraft's GLFW / SDL window, input, GL and OpenAL audio to HarmonyOS native capabilities (OHNativeWindow / EGL / SPSC input ring / OHAudio), with a fully **transparent and controllable** chain.
 
-## Platform & toolchain
+## Toolchain
 
-- **Target platform**: HarmonyOS 2-in-1, `targetSdkVersion = 6.1.0(23)`, `deviceTypes = ["2in1","tablet","phone"]`; real device **MateBook Fold (Kirin X90)**.
-- **Build toolchain**: **DevEco Studio / `devecocli`**. **The vast majority of this project's artifacts are built by it** — HAP / HSP / HAR, CMake/NDK cross-compilation of the natives, signing, deployment, device management and static analysis. The app build uses the DevEco-bundled SDK; manual native rebuilds under `tools/` use the HarmonyBrew OHOS SDK.
+- **IDE / toolchain**: dsh web (from HarmonyBrew) and `devecocli`
+- **SDK**: HarmonyBrew ohos-sdk & `hmos-clt` SDK bundled by DevEco Studio IDE
+- **Build**: app builds in DevEco IDE uses its bundled SDK; manual native rebuilds under `tools/` use the HarmonyBrew OHOS SDK.
 
-## This machine's environment (dev machine = target device)
+## Platform (dev machine == target device)
 
 - **Device**: HUAWEI MateBook Fold (2-in-1 PC, ARM aarch64, CPU **Kirin X90**)
 - **OS**: **HarmonyOS 7.0.0.130 (SP18C00E100R12P5logpatch07)**
-- **IDE / toolchain**: **dsh web (from HarmonyBrew)** (and the CLI `devecocli`)
-- **SDK**: SDK: HarmonyBrew `$HOME/.harmonybrew/opt/ohos-sdk`; app build: hvigor's `hmos-clt` SDK (Should have been bundled by DevEco Studio)
-- Note: on HarmonyOS 7.0.0.105, DevEco Code inside the hiShell **cannot run a JVM correctly yet** → every `javac` step is run manually by a human in a JDK-equipped shell.
+- **Note**: DevEco Code / dsh web inside the hiShell **cannot run a JVM correctly yet** → every `javac` step is run manually by a human in a JDK-equipped shell.
 
 ## Dependencies
 

@@ -89,18 +89,17 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 
 **突发奇想并试验性的、在市售版鸿蒙 PC 上编译并运行的 Minecraft Java 版启动器（？！一拍脑袋！？）**——把 Minecraft 的 GLFW / SDL 窗口、输入、GL、OpenAL 音频接到鸿蒙原生能力（OHNativeWindow / EGL / SPSC 输入环 / OHAudio）上，且**全链透明可控**。
 
-## 平台与工具链
+## 工具链
 
-- **目标平台**：HarmonyOS 2-in-1，`targetSdkVersion = 6.1.0(23)`，`deviceTypes = ["2in1","tablet","phone"]`；实机 **MateBook Fold（Kirin X90）**。
-- **构建工具链**：**DevEco Studio / `devecocli`**。本项目**绝大多数产物都由它构建**——HAP / HSP / HAR、带 native 的 CMake/NDK 交叉编译、签名、部署、设备管理与静态检查。在 DevEco Studio 中构建应用会使用内置的 SDK；在 `tools/` 下手工重编 native 使用 Homebrew OHOS SDK。
+- **IDE / 工具链**：**dsh web (通过 HarmonyBrew 安装) 及命令行工具 `devecocli`**
+- **SDK**：HarmonyBrew ohos-sdk & DevEco Studio IDE 附带的 `hmos-clt` SDK
+- **构建**：在 DevEco Studio 中构建应用会使用内置的 SDK；在 `tools/` 下手工重编 native 使用 Homebrew OHOS SDK。
 
-## 本机环境（开发机 = 运行机）
+## 平台（开发机 == 运行机）
 
 - **设备**：HUAWEI MateBook Fold（2-in-1 PC，ARM aarch64，CPU **Kirin X90**）
 - **系统**：**7.0.0.130 (SP18C00E100R12P5logpatch07)**
-- **IDE / 工具链**：**dsh web (from HarmonyBrew)**（及命令行 `devecocli`）
-- **SDK**：HarmonyBrew `$HOME/.harmonybrew/opt/ohos-sdk`；应用构建：hvigor 的 `hmos-clt` SDK（应该已随 DevEco Studio 安装）
-- **备注**：在 HarmonyOS 7.0.0.105 上，hiShell 内的 DevEco Code **尚不能正常使用 JVM** → 所有 `javac` 由人在有 JDK 的 shell 中手动执行。
+- **备注**：hiShell 内的 DevEco Code / dsh web **尚不能正常使用 JVM** → 所有 `javac` 由人在有 JDK 的 shell 中手动执行。
 
 ## 依赖
 
