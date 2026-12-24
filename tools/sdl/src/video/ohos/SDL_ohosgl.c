@@ -23,7 +23,9 @@
 #if defined(SDL_VIDEO_DRIVER_OHOS) && defined(SDL_VIDEO_OPENGL_EGL)
 
 #include <dlfcn.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../SDL_egl_c.h"
 #include "SDL_ohosgl.h"
@@ -43,21 +45,116 @@
  */
 
 static void *ohos_gl_handle = NULL;
+typedef void *(*OhosGlGetProcFn)(const char *name);
+typedef int (*OhosGlArmedFn)(void);
+static OhosGlGetProcFn ohos_gl_getproc = NULL;
+static OhosGlArmedFn ohos_gl_guard_armed = NULL;
+static int ohos_gl_guard_prepared = 0;
 static Uint64 ohos_last_rebuild_fail_log_ms = 0;
+
+static void OHOS_GL_PrepareGuard(const char *path)
+{
+    if (ohos_gl_guard_prepared) {
+        return;
+    }
+    ohos_gl_guard_prepared = 1;
+
+    /*
+     * Prefer the bridge-preloaded guard when it is visible in this linker
+     * namespace. Otherwise open our own copy (bare name first, then the el1
+     * directory the bridge exports). This must run before SDL_EGL_LoadLibrary
+     * so the guard's armed fail-safe is effective before Mesa screen init.
+     */
+    void *p = dlsym(RTLD_DEFAULT, "glXGetProcAddress");
+    void *a = dlsym(RTLD_DEFAULT, "meow_glguard_armed");
+    if (p && a) {
+        ohos_gl_getproc = (OhosGlGetProcFn)p;
+        ohos_gl_guard_armed = (OhosGlArmedFn)a;
+    } else {
+        const char *hint = (path && strstr(path, "libmeowglguard.so")) ? path : NULL;
+        if (hint) {
+            ohos_gl_handle = dlopen(hint, RTLD_NOW | RTLD_GLOBAL);
+        }
+        if (!ohos_gl_handle) {
+            ohos_gl_handle = dlopen("libmeowglguard.so", RTLD_NOW | RTLD_GLOBAL);
+        }
+        if (!ohos_gl_handle) {
+            const char *nativedir = getenv("MEOWCRAFT_NATIVEDIR");
+            if (nativedir && *nativedir) {
+                char guard_path[512];
+                int n = snprintf(guard_path, sizeof(guard_path), "%s/libmeowglguard.so", nativedir);
+                if (n > 0 && (size_t)n < sizeof(guard_path)) {
+                    ohos_gl_handle = dlopen(guard_path, RTLD_NOW | RTLD_GLOBAL);
+                }
+            }
+        }
+        if (ohos_gl_handle) {
+            ohos_gl_getproc = (OhosGlGetProcFn)dlsym(ohos_gl_handle, "glXGetProcAddress");
+            if (!ohos_gl_getproc) {
+                ohos_gl_getproc = (OhosGlGetProcFn)dlsym(ohos_gl_handle, "glXGetProcAddressARB");
+            }
+            ohos_gl_guard_armed = (OhosGlArmedFn)dlsym(ohos_gl_handle, "meow_glguard_armed");
+        }
+    }
+
+    if (ohos_gl_getproc) {
+        fprintf(stderr, "MeowSDL: GL procs routed through libmeowglguard.so (resolver=%p)\n",
+                (void *)ohos_gl_getproc);
+        SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO,
+                    "ohos: GL procs routed through libmeowglguard.so (resolver=%p)",
+                    (void *)ohos_gl_getproc);
+    } else {
+        const char *err = dlerror();
+        fprintf(stderr, "MeowSDL: GL guard unavailable; falling back to EGL proc addresses%s%s\n",
+                err ? ": " : "", err ? err : "");
+    }
+
+    if (ohos_gl_getproc && ohos_gl_guard_armed && !ohos_gl_guard_armed()) {
+        setenv("GALLIUM_THREAD", "0", 1);
+        fprintf(stderr, "MeowSDL: GL guard not armed -> forced GALLIUM_THREAD=0\n");
+    }
+}
 
 bool OHOS_GL_LoadLibrary(SDL_VideoDevice *_this, const char *path)
 {
+    fprintf(stderr, "MeowSDL: OHOS_GL_LoadLibrary path=%s renderer=%s handle=%p\n",
+            (path && *path) ? path : "(null)",
+            getenv("MEOWCRAFT_RENDERER") ? getenv("MEOWCRAFT_RENDERER") : "(null)",
+            (void *)ohos_gl_handle);
+
+    const char *renderer = getenv("MEOWCRAFT_RENDERER");
+    const bool have_path = path && *path;
+    const bool via_guard = renderer && strcmp(renderer, "openglv4") == 0;
+
+    if (!have_path && !via_guard) {
+        fprintf(stderr,
+                "MeowSDL: WARN: empty SDL GL library path with MEOWCRAFT_RENDERER=%s; "
+                "GL proc resolution bypasses libmeowglguard.so (this is expected for "
+                "an unsupported GL4ES selection on this SDL path)\n",
+                renderer ? renderer : "(null)");
+    } else if (have_path && via_guard && !strstr(path, "libmeowglguard.so")) {
+        fprintf(stderr,
+                "MeowSDL: WARN: openglv4 path '%s' is not libmeowglguard.so; "
+                "GL proc resolution will still use the guard\n", path);
+    }
+
+    if (via_guard) {
+        OHOS_GL_PrepareGuard(path);
+    }
+
     if (!SDL_EGL_LoadLibrary(_this, path, (NativeDisplayType)0, 0)) {
         return false;
     }
-    if (!ohos_gl_handle) {
-        const char *lib = (path && *path) ? path : "libGLv4.so";
+    if (!via_guard && !ohos_gl_handle) {
+        const char *lib = have_path ? path : "libGLv4.so";
         ohos_gl_handle = dlopen(lib, RTLD_NOW | RTLD_GLOBAL);
         if (!ohos_gl_handle) {
-            // Non-fatal: fall back to EGL proc addresses (identity check may fail).
+            const char *err = dlerror();
+            fprintf(stderr, "MeowSDL: GL proc open failed for '%s': %s\n",
+                    lib, err ? err : "unknown");
             SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
                         "ohos: dlopen('%s') for GL proc identity failed: %s",
-                        lib, dlerror());
+                        lib, err ? err : "unknown");
         }
     }
     return true;
@@ -65,6 +162,12 @@ bool OHOS_GL_LoadLibrary(SDL_VideoDevice *_this, const char *path)
 
 SDL_FunctionPointer OHOS_GL_GetProcAddress(SDL_VideoDevice *_this, const char *proc)
 {
+    if (ohos_gl_getproc) {
+        void *p = ohos_gl_getproc(proc);
+        if (p) {
+            return (SDL_FunctionPointer)p;
+        }
+    }
     if (ohos_gl_handle) {
         void *p = dlsym(ohos_gl_handle, proc);
         if (p) {
@@ -82,6 +185,9 @@ void OHOS_GL_UnloadLibrary(SDL_VideoDevice *_this)
         dlclose(ohos_gl_handle);
         ohos_gl_handle = NULL;
     }
+    ohos_gl_getproc = NULL;
+    ohos_gl_guard_armed = NULL;
+    ohos_gl_guard_prepared = 0;
     SDL_EGL_UnloadLibrary(_this);
 }
 

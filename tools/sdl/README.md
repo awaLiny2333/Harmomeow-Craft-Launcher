@@ -89,6 +89,16 @@ Key behaviours (all reasoned from Minecraft 26.3 + on-device findings):
   `GL.getFunctionProvider().getFunctionAddress("glGetError") == SDL_GL_GetProcAddress("glGetError")`,
   so `SDL_GL_GetProcAddress` is served by `dlsym` on the exact GL library path MC
   passes to `SDL_GL_LoadLibrary` (not `eglGetProcAddress`).
+- **26.4 OpenGLv4 guard routing.** MC 26.3 passes the LWJGL provider's
+  `SharedLibrary.getPath()` (our `libmeowglguard.so`) to `SDL_GL_LoadLibrary`;
+  MC 26.4 passes `null` (`SDL_GL_LoadLibrary(ByteBuffer)`). For every
+  `MEOWCRAFT_RENDERER=openglv4` call, `OHOS_GL_LoadLibrary` now prepares/reuses
+  `libmeowglguard.so` **before** `SDL_EGL_LoadLibrary`, verifies
+  `meow_glguard_armed()` (forces `GALLIUM_THREAD=0` if not armed), and
+  `OHOS_GL_GetProcAddress` calls its `glXGetProcAddress` first; EGL/context
+  creation still uses the system GL path. Empty path with a non-`openglv4`
+  renderer (e.g. explicit GL4ES on 26.4) only prints a warning; it does not
+  change behaviour.
 - **Input.** The deck: ArkTS → `critical_send_*` → SPSC ring in `meow_environ` →
   `OHOS_PumpEvents` drains it → `SDL_SendKeyboardKey/MouseMotion/MouseButton/MouseWheel/KeyboardText`
   (GLFW→SDL scancode/button tables). Text: `CHAR_MODS`/`CHAR` pair collapsed to
@@ -219,7 +229,7 @@ git -C ref/SDL-3.4.22 checkout -- .     # worktree back to pristine release-3.4.
 
 ## 4. Verified builds
 
-> **Current artifact (2026-12-24):** sha256 `f49a0023b5401ca725f75b227efbd0c52aeaffdc6ce510a88fcd14882d5d7a15`, 2,049,920 B,
+> **Current artifact (2026-12-24):** sha256 `bd11ae31b0618b31c27653bf1766c3a25f32dda33f4b1d56f368a9d204470c28`, 2,054,016 B,
 > built from SDL `release-3.4.22` + the current OHOS driver (including the 3.4.22
 > `SetWindowBordered`/`SetWindowResizable`/`SetWindowAlwaysOnTop` compatibility
 > hooks). Installed as `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so`; user device
@@ -325,26 +335,36 @@ only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
   no `RTLD_DEFAULT` fallback; default Vulkan and 26.4 GL are unaffected. See notes
   `已知限制与待解.md` §C21; user decided not to fix for now.
 
-## 4e. Current artifact (2026-12-24) — SDL 3.4.22 upgrade
+## 4e. Current artifact (2026-12-24) — SDL 3.4.22 upgrade + 26.4 OpenGLv4 guard routing
 
 - **Source pin / compatibility.** `release-3.4.22` (was `release-3.4.14`); the 3.4.x
   patch line has no OpenHarmony-specific fixes, and `SDL_Event` stays 128 bytes /
   the `SDL_*` export set stays 1270 symbols. Added no-op window-property hooks for
-  the 3.4.16+ "driver hook required" behavior (see §1).
+  the 3.4.16+ "driver hook required" behavior (see §1). **26.4 OpenGLv4:** when
+  `SDL_GL_LoadLibrary` receives an empty path, GL proc resolution now goes through
+  `libmeowglguard.so` (26.3 already passed its path); the guard's glthread upload
+  sync is therefore active on the MC 26.4/26.4.1 OpenGLv4 path too. EGL/context
+  creation remains the system GL path.
 - **Build/static check.** Patcher applied to a pristine 3.4.22 tree; configure/link
   clean; video drivers `dummy offscreen ohos`; `DT_NEEDED` = `libnative_window.so
   libc.so`; 1270 `SDL_*` exports; driver string present. **2× clean rebuild + `cmp`
   byte-identical** (each round reset `ref/SDL-3.4.22` to pristine + removed untracked
   `src/video/ohos/`, `src/misc/ohos/`, then `rm -rf` the build dir), at the same
-  absolute `--src` / `--out` paths.
+  absolute `--src` / `--out` paths; logs and `cmp` evidence are in
+  `stuffs/research/sdl-26.4-glguard/rebuild-review-fix/` (run1/run2 logs, `cmp.txt`,
+  `sha256.txt`).
 - **Artifact.** `stuffs/research/sdl/out/libSDL3.so`, sha256
-  `f49a0023b5401ca725f75b227efbd0c52aeaffdc6ce510a88fcd14882d5d7a15`, 2,049,920 B;
+  `bd11ae31b0618b31c27653bf1766c3a25f32dda33f4b1d56f368a9d204470c28`, 2,054,016 B;
   installed via `tools/lwjgl/install_natives.sh --sdl` into
   `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so` (manifest digest updated); both JRE
   HSPs and the entry HAP were rebuilt and installed (stripped HSP copy
-  `2b272b4c…`, 2,043,792 B). Build log: `stuffs/research/sdl/build-ohos.log`.
-- **Device verification.** Pending (user): 26.3/26.4 startup, resize/fullscreen,
-  mouse/grab, IME, clipboard, Vulkan and GL fallback.
+  `c8a3cb38…`, 2,045,624 B). Build log: `stuffs/research/sdl/build-ohos.log`.
+- **Device verification.** User confirmed the current review-fix artifact on
+  26.4.1/26.4 OpenGLv4 (with `GALLIUM_THREAD=1`), 26.3 OpenGLv4 and 26.4.1 Vulkan;
+  logs contain `MeowSDL: OHOS_GL_LoadLibrary path=(null) renderer=openglv4`,
+  `MeowSDL: GL procs routed through libmeowglguard.so` and
+  `guard: first texture-upload sync executed (flush)`. 26.4.1 explicit GL4ES only
+  prints the warning and is unchanged (playable but loses some textures).
 
 ## 5. Install into the app
 ```sh

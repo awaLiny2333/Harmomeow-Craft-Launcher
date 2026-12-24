@@ -197,6 +197,16 @@ static FnVoid g_glFinish = NULL;
 static FnVoid g_glFlush = NULL;
 static int g_glthread = 0;
 static int g_syncMode = SYNC_FLUSH;
+static int g_sync_logged = 0;
+
+static void meow_gl_log_sync(const char *mode) {
+    if (g_sync_logged) {
+        return;
+    }
+    g_sync_logged = 1;
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "guard: first texture-upload sync executed (%{public}s)", mode);
+}
 
 static int env_truthy(const char *v) {
     return v != NULL && v[0] != '\0' && !(v[0] == '0' && v[1] == '\0');
@@ -223,6 +233,7 @@ static void meow_gl_sync_before_upload(void) {
     }
     if (quads_take_draw_dirty()) {
         g_glFlush();
+        meow_gl_log_sync("smart-preflush");
     }
 }
 /* Legacy post-upload flush path (non-quads paths such as 26.x, and SYNC_FINISH):
@@ -233,8 +244,10 @@ static void meow_gl_sync_after_upload(void) {
     }
     if (g_syncMode == SYNC_FINISH && g_glFinish != NULL) {
         g_glFinish();
+        meow_gl_log_sync("finish");
     } else if (g_syncMode == SYNC_FLUSH && g_glFlush != NULL) {
         g_glFlush();
+        meow_gl_log_sync("flush");
     }
 }
 
