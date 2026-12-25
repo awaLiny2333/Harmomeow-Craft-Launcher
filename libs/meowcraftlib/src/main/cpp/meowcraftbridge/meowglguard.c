@@ -119,6 +119,7 @@
 
 #include "hilog/log.h"
 #include "meowglshader.h"
+#include "meowglsnorm.h"
 
 #undef LOG_TAG
 #define LOG_TAG "MeowGlGuard"
@@ -148,6 +149,34 @@ typedef void (*FnCompressedTexImage2D)(unsigned int target, int level, unsigned 
 typedef void (*FnCompressedTexSubImage2D)(unsigned int target, int level, int xoff, int yoff,
                                           int w, int h, unsigned int format, int imageSize,
                                           const void *data);
+typedef void (*FnTexStorage2D)(unsigned int target, int levels, unsigned int internalformat,
+                               int width, int height);
+typedef void (*FnRenderbufferStorage)(unsigned int target, unsigned int internalformat,
+                                      int width, int height);
+typedef void (*FnRenderbufferStorageMultisample)(unsigned int target, int samples,
+                                                 unsigned int internalformat, int width,
+                                                 int height);
+
+/* A12 real-FBO probe helpers (resolved from the real libGLv4). */
+typedef void (*FnGenTextures)(int n, unsigned int *textures);
+typedef void (*FnBindTexture)(unsigned int target, unsigned int texture);
+typedef void (*FnDeleteTextures)(int n, const unsigned int *textures);
+typedef void (*FnGenFramebuffers)(int n, unsigned int *framebuffers);
+typedef void (*FnBindFramebuffer)(unsigned int target, unsigned int framebuffer);
+typedef void (*FnFramebufferTexture2D)(unsigned int target, unsigned int attachment,
+                                       unsigned int textarget, unsigned int texture,
+                                       int level);
+typedef void (*FnFramebufferRenderbuffer)(unsigned int target, unsigned int attachment,
+                                          unsigned int renderbuffertarget,
+                                          unsigned int renderbuffer);
+typedef void (*FnDrawBuffers)(int n, const unsigned int *bufs);
+typedef unsigned int (*FnCheckFramebufferStatus)(unsigned int target);
+typedef void (*FnDeleteFramebuffers)(int n, const unsigned int *framebuffers);
+typedef void (*FnGenRenderbuffers)(int n, unsigned int *renderbuffers);
+typedef void (*FnBindRenderbuffer)(unsigned int target, unsigned int renderbuffer);
+typedef void (*FnDeleteRenderbuffers)(int n, const unsigned int *renderbuffers);
+typedef unsigned int (*FnGetError)(void);
+typedef void (*FnGetIntegerv)(unsigned int pname, int *params);
 
 enum { SYNC_NONE = 0, SYNC_FLUSH = 1, SYNC_FINISH = 2 };
 
@@ -208,11 +237,32 @@ static FnTexSubImage1D g_realTexSubImage1D = NULL;
 static FnTexSubImage3D g_realTexSubImage3D = NULL;
 static FnCompressedTexImage2D g_realCompressedTexImage2D = NULL;
 static FnCompressedTexSubImage2D g_realCompressedTexSubImage2D = NULL;
+static FnTexStorage2D g_realTexStorage2D = NULL;
+static FnRenderbufferStorage g_realRenderbufferStorage = NULL;
+static FnRenderbufferStorageMultisample g_realRenderbufferStorageMultisample = NULL;
+static FnGenTextures g_realGenTextures = NULL;
+static FnBindTexture g_realBindTexture = NULL;
+static FnDeleteTextures g_realDeleteTextures = NULL;
+static FnGenFramebuffers g_realGenFramebuffers = NULL;
+static FnBindFramebuffer g_realBindFramebuffer = NULL;
+static FnFramebufferTexture2D g_realFramebufferTexture2D = NULL;
+static FnFramebufferRenderbuffer g_realFramebufferRenderbuffer = NULL;
+static FnDrawBuffers g_realDrawBuffers = NULL;
+static FnCheckFramebufferStatus g_realCheckFramebufferStatus = NULL;
+static FnDeleteFramebuffers g_realDeleteFramebuffers = NULL;
+static FnGenRenderbuffers g_realGenRenderbuffers = NULL;
+static FnBindRenderbuffer g_realBindRenderbuffer = NULL;
+static FnDeleteRenderbuffers g_realDeleteRenderbuffers = NULL;
+static FnGetError g_realGetError = NULL;
+static FnGetIntegerv g_realGetIntegerv = NULL;
 static FnVoid g_glFinish = NULL;
 static FnVoid g_glFlush = NULL;
 static int g_glthread = 0;
 static int g_syncMode = SYNC_FLUSH;
 static int g_sync_logged = 0;
+static int g_snormMode = MEOW_SNORM_AUTO;
+static unsigned int g_snormLogMask = 0;
+static int g_snormLock = 0;
 
 static void meow_gl_log_sync(const char *mode) {
     if (g_sync_logged) {
@@ -266,6 +316,381 @@ static void meow_gl_sync_after_upload(void) {
     }
 }
 
+/* ---------------- A12: SNORM render-target format virtualization ----------------
+ *
+ * Maleoon 916's Vulkan driver lacks SNORM color-attachment support, so Iris's
+ * Complementary colortex1/4 fail FBO completeness (0x8CDD). On a Compatibility
+ * context, SNORM render targets are optional: probe the real FBO per format and
+ * keep native SNORM when it works; otherwise remap only NULL allocations to a
+ * component-preserving float format (8-bit -> 16F, 16-bit -> 32F). Never use
+ * glGetInternalformativ: Mesa reports SNORM as renderable while the FBO fails.
+ *
+ * Contract: only the pixels==NULL allocation path is remapped; data-bearing
+ * uploads keep native SNORM. Mapping is an approximation (no SNORM clamp or
+ * fixed-point quantization; packs that write out of [-1,1] can differ). The
+ * force/no-probe paths (=1/=0) never call glGetError; auto probes consume any
+ * pre-existing GL error and log it once. State is per EGL context.
+ */
+enum {
+    MEOW_GL_TEXTURE_2D = 0x0DE1u,
+    MEOW_GL_TEXTURE_BINDING_2D = 0x8069u,
+    MEOW_GL_RENDERBUFFER = 0x8D41u,
+    MEOW_GL_RENDERBUFFER_BINDING = 0x8CA7u,
+    MEOW_GL_FRAMEBUFFER = 0x8D40u,
+    MEOW_GL_DRAW_FRAMEBUFFER = 0x8CA9u,
+    MEOW_GL_READ_FRAMEBUFFER = 0x8CA8u,
+    MEOW_GL_DRAW_FRAMEBUFFER_BINDING = 0x8CA6u,
+    MEOW_GL_READ_FRAMEBUFFER_BINDING = 0x8CAAu,
+    MEOW_GL_COLOR_ATTACHMENT0 = 0x8CE0u,
+    MEOW_GL_FRAMEBUFFER_COMPLETE = 0x8CD5u,
+};
+
+#define MEOW_SNORM_CTX_MAX 16
+typedef struct {
+    void *ctx;
+    MeowSnormState *state;
+} MeowSnormCtx;
+static MeowSnormCtx g_snormCtx[MEOW_SNORM_CTX_MAX];
+static int g_snormPreErrLogged = 0;
+static int g_snormStateLogged = 0;
+
+static void meow_snorm_lock(void) {
+    while (__atomic_test_and_set(&g_snormLock, __ATOMIC_ACQUIRE)) {
+        /* GL allocation cold path; contention is only another context's first probe. */
+    }
+}
+
+static void meow_snorm_unlock(void) {
+    __atomic_clear(&g_snormLock, __ATOMIC_RELEASE);
+}
+
+static const char *meow_snorm_name(unsigned int fmt) {
+    switch (fmt) {
+    case 0x8F94u: return "R8_SNORM";
+    case 0x8F95u: return "RG8_SNORM";
+    case 0x8F96u: return "RGB8_SNORM";
+    case 0x8F97u: return "RGBA8_SNORM";
+    case 0x8F98u: return "R16_SNORM";
+    case 0x8F99u: return "RG16_SNORM";
+    case 0x8F9Au: return "RGB16_SNORM";
+    case 0x8F9Bu: return "RGBA16_SNORM";
+    /* Mapped float substitutes (and common renderable float formats). */
+    case 0x822Du: return "R16F";
+    case 0x822Fu: return "RG16F";
+    case 0x881Bu: return "RGB16F";
+    case 0x881Au: return "RGBA16F";
+    case 0x822Eu: return "R32F";
+    case 0x8230u: return "RG32F";
+    case 0x8815u: return "RGB32F";
+    case 0x8814u: return "RGBA32F";
+    default: return "unknown";
+    }
+}
+
+static const char *meow_snorm_alloc_name(int kind) {
+    switch (kind) {
+    case 0: return "TexImage2D";
+    case 1: return "TexStorage2D";
+    case 2: return "Renderbuffer";
+    default: return "alloc";
+    }
+}
+
+/* Claim the one-time log slot for an SNORM format. Safe without the state
+ * lock so FORCE_ON and the conservative AUTO fallback stay state-independent. */
+static int meow_snorm_claim_log(int slot) {
+    if (slot < 0 || slot >= 32) {
+        return 0;
+    }
+    unsigned int bit = 1u << (unsigned int)slot;
+    return (__atomic_fetch_or(&g_snormLogMask, bit, __ATOMIC_RELAXED) & bit) == 0;
+}
+
+/* Drain and return the first pending GL error (0 if none) without requiring
+ * callers to preserve the error queue. */
+static unsigned int meow_snorm_drain_errors(void) {
+    if (g_realGetError == NULL) {
+        return 0;
+    }
+    unsigned int first = 0;
+    for (int i = 0; i < 32; i++) {
+        unsigned int e = g_realGetError();
+        if (e == 0) {
+            break;
+        }
+        if (first == 0) {
+            first = e;
+        }
+    }
+    return first;
+}
+
+static MeowSnormState *meow_snorm_state_for_current_locked(void) {
+    void *ctx = meow_gl_current_context();
+    if (ctx == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < MEOW_SNORM_CTX_MAX; i++) {
+        if (g_snormCtx[i].ctx == ctx) {
+            return g_snormCtx[i].state;
+        }
+    }
+    for (int i = 0; i < MEOW_SNORM_CTX_MAX; i++) {
+        if (g_snormCtx[i].ctx == NULL) {
+            MeowSnormState *st = meow_snorm_state_create(NULL);
+            if (st == NULL) {
+                return NULL;
+            }
+            st->mode = g_snormMode;
+            g_snormCtx[i].ctx = ctx;
+            g_snormCtx[i].state = st;
+            return st;
+        }
+    }
+    if (!g_snormStateLogged) {
+        g_snormStateLogged = 1;
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "guard: SNORM RT context table full (%d); AUTO will map conservatively",
+                     MEOW_SNORM_CTX_MAX);
+    }
+    return NULL;
+}
+
+static int meow_snorm_have_probe_gl(void) {
+    return g_realGetIntegerv != NULL && g_realGenTextures != NULL &&
+           g_realBindTexture != NULL && g_realDeleteTextures != NULL &&
+           g_realTexImage2D != NULL && g_realGenFramebuffers != NULL &&
+           g_realBindFramebuffer != NULL && g_realFramebufferTexture2D != NULL &&
+           g_realDrawBuffers != NULL && g_realCheckFramebufferStatus != NULL &&
+           g_realDeleteFramebuffers != NULL && g_realGetError != NULL;
+}
+
+/* Real-FBO probe for a 2D texture allocation. The caller must have drained
+ * pending errors. Returns 1 only when the framebuffer is complete and the
+ * probe itself produced no GL error. */
+static int meow_snorm_probe_texture(unsigned int internalformat, int storage,
+                                    unsigned int pformat, unsigned int ptype,
+                                    unsigned int *out_status, unsigned int *out_err) {
+    *out_status = 0;
+    *out_err = 0;
+    if (!meow_snorm_have_probe_gl()) {
+        return 0;
+    }
+    int prev_tex = 0, prev_draw = 0, prev_read = 0;
+    g_realGetIntegerv(MEOW_GL_TEXTURE_BINDING_2D, &prev_tex);
+    g_realGetIntegerv(MEOW_GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw);
+    g_realGetIntegerv(MEOW_GL_READ_FRAMEBUFFER_BINDING, &prev_read);
+    /* Intentionally no glActiveTexture: the probe binds on the caller's current
+     * texture unit and restores that unit's binding; the active unit never changes. */
+    unsigned int tex = 0;
+    unsigned int fbo = 0;
+    unsigned int status = 0;
+    unsigned int err = 0;
+    g_realGenTextures(1, &tex);
+    g_realBindTexture(MEOW_GL_TEXTURE_2D, tex);
+    if (storage) {
+        if (g_realTexStorage2D == NULL) {
+            goto cleanup;
+        }
+        g_realTexStorage2D(MEOW_GL_TEXTURE_2D, 1, internalformat, 4, 4);
+    } else {
+        g_realTexImage2D(MEOW_GL_TEXTURE_2D, 0, internalformat, 4, 4, 0,
+                         pformat, ptype, NULL);
+    }
+    g_realGenFramebuffers(1, &fbo);
+    g_realBindFramebuffer(MEOW_GL_FRAMEBUFFER, fbo);
+    g_realFramebufferTexture2D(MEOW_GL_FRAMEBUFFER, MEOW_GL_COLOR_ATTACHMENT0,
+                               MEOW_GL_TEXTURE_2D, tex, 0);
+    {
+        unsigned int att = MEOW_GL_COLOR_ATTACHMENT0;
+        g_realDrawBuffers(1, &att);
+    }
+    status = g_realCheckFramebufferStatus(MEOW_GL_FRAMEBUFFER);
+    err = meow_snorm_drain_errors();
+
+cleanup:
+    if (g_realBindFramebuffer != NULL) {
+        g_realBindFramebuffer(MEOW_GL_DRAW_FRAMEBUFFER, (unsigned int)prev_draw);
+        g_realBindFramebuffer(MEOW_GL_READ_FRAMEBUFFER, (unsigned int)prev_read);
+    }
+    if (g_realBindTexture != NULL) {
+        g_realBindTexture(MEOW_GL_TEXTURE_2D, (unsigned int)prev_tex);
+    }
+    if (fbo != 0 && g_realDeleteFramebuffers != NULL) {
+        g_realDeleteFramebuffers(1, &fbo);
+    }
+    if (tex != 0 && g_realDeleteTextures != NULL) {
+        g_realDeleteTextures(1, &tex);
+    }
+    if (err == 0) {
+        err = meow_snorm_drain_errors(); /* include cleanup/restore errors */
+    }
+    *out_status = status;
+    *out_err = err;
+    return status == MEOW_GL_FRAMEBUFFER_COMPLETE && err == 0;
+}
+
+static int meow_snorm_probe_renderbuffer(unsigned int internalformat,
+                                         unsigned int *out_status,
+                                         unsigned int *out_err) {
+    *out_status = 0;
+    *out_err = 0;
+    if (!meow_snorm_have_probe_gl() || g_realGenRenderbuffers == NULL ||
+        g_realBindRenderbuffer == NULL || g_realRenderbufferStorage == NULL ||
+        g_realFramebufferRenderbuffer == NULL || g_realDeleteRenderbuffers == NULL) {
+        return 0;
+    }
+    int prev_rb = 0, prev_draw = 0, prev_read = 0;
+    g_realGetIntegerv(MEOW_GL_RENDERBUFFER_BINDING, &prev_rb);
+    g_realGetIntegerv(MEOW_GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw);
+    g_realGetIntegerv(MEOW_GL_READ_FRAMEBUFFER_BINDING, &prev_read);
+    unsigned int rb = 0;
+    unsigned int fbo = 0;
+    unsigned int status = 0;
+    unsigned int err = 0;
+    g_realGenRenderbuffers(1, &rb);
+    g_realBindRenderbuffer(MEOW_GL_RENDERBUFFER, rb);
+    g_realRenderbufferStorage(MEOW_GL_RENDERBUFFER, internalformat, 4, 4);
+    g_realGenFramebuffers(1, &fbo);
+    g_realBindFramebuffer(MEOW_GL_FRAMEBUFFER, fbo);
+    g_realFramebufferRenderbuffer(MEOW_GL_FRAMEBUFFER, MEOW_GL_COLOR_ATTACHMENT0,
+                                  MEOW_GL_RENDERBUFFER, rb);
+    {
+        unsigned int att = MEOW_GL_COLOR_ATTACHMENT0;
+        g_realDrawBuffers(1, &att);
+    }
+    status = g_realCheckFramebufferStatus(MEOW_GL_FRAMEBUFFER);
+    err = meow_snorm_drain_errors();
+
+    g_realBindFramebuffer(MEOW_GL_DRAW_FRAMEBUFFER, (unsigned int)prev_draw);
+    g_realBindFramebuffer(MEOW_GL_READ_FRAMEBUFFER, (unsigned int)prev_read);
+    g_realBindRenderbuffer(MEOW_GL_RENDERBUFFER, (unsigned int)prev_rb);
+    if (fbo != 0) {
+        g_realDeleteFramebuffers(1, &fbo);
+    }
+    if (rb != 0) {
+        g_realDeleteRenderbuffers(1, &rb);
+    }
+    if (err == 0) {
+        err = meow_snorm_drain_errors(); /* include cleanup/restore errors */
+    }
+    *out_status = status;
+    *out_err = err;
+    return status == MEOW_GL_FRAMEBUFFER_COMPLETE && err == 0;
+}
+
+enum {
+    MEOW_SNORM_ALLOC_TEX_IMAGE = 0,
+    MEOW_SNORM_ALLOC_TEX_STORAGE = 1,
+    MEOW_SNORM_ALLOC_RENDERBUFFER = 2,
+};
+
+/* Decide/remap one SNORM allocation. `kind` selects the real-FBO probe shape;
+ * pformat/ptype are the caller's TexImage format/type (GL_TEXTURE_2D only).
+ * Returns the internalformat to pass to the real GL. */
+static unsigned int meow_snorm_apply(unsigned int internalformat, int kind,
+                                     unsigned int pformat, unsigned int ptype) {
+    unsigned int mapped = internalformat;
+    int slot = -1;
+    if (g_snormMode == MEOW_SNORM_FORCE_OFF ||
+        !meow_snorm_map(internalformat, &mapped, &slot)) {
+        return internalformat;
+    }
+    /* FORCE_ON must not depend on the per-context state table or
+     * eglGetCurrentContext: it is the explicit "always remap" fallback. It does
+     * no probe and never calls glGetError. */
+    if (g_snormMode == MEOW_SNORM_FORCE_ON) {
+        if (meow_snorm_claim_log(slot)) {
+            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                         "guard: SNORM RT force-mapping %{public}s(0x%{public}X) -> "
+                         "%{public}s(0x%{public}X) via %{public}s (MEOW_FIX_SNORM_RT=1)",
+                         meow_snorm_name(internalformat), internalformat,
+                         meow_snorm_name(mapped), mapped,
+                         meow_snorm_alloc_name(kind));
+        }
+        return mapped;
+    }
+    meow_snorm_lock();
+    MeowSnormState *st = meow_snorm_state_for_current_locked();
+    if (st == NULL) {
+        meow_snorm_unlock();
+        /* AUTO cannot cache/probe without a state (no current context, table
+         * full, or allocation failure). Fail toward compatibility, not toward
+         * the known-broken native SNORM FBO, and make the fallback visible. */
+        if (meow_snorm_claim_log(slot)) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                         "guard: SNORM RT state unavailable; mapping %{public}s(0x%{public}X) -> "
+                         "%{public}s(0x%{public}X) via %{public}s conservatively (auto)",
+                         meow_snorm_name(internalformat), internalformat,
+                         meow_snorm_name(mapped), mapped,
+                         meow_snorm_alloc_name(kind));
+        }
+        return mapped;
+    }
+    int needs_probe = 0;
+    int should_map = 0;
+    meow_snorm_decide(st, internalformat, 1, &needs_probe, &mapped, &should_map);
+    if (needs_probe) {
+        unsigned int pre = meow_snorm_drain_errors();
+        if (pre != 0 && !g_snormPreErrLogged) {
+            g_snormPreErrLogged = 1;
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                         "guard: SNORM RT probe consumed pre-existing GL error "
+                         "0x%{public}X (auto probes necessarily drain the error queue)",
+                         pre);
+        }
+        unsigned int status = 0;
+        unsigned int perr = 0;
+        int ok;
+        if (!meow_snorm_have_probe_gl()) {
+            static int helpers_logged = 0;
+            if (!helpers_logged) {
+                helpers_logged = 1;
+                OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                             "guard: SNORM probe helpers unavailable; mapping conservatively "
+                             "(auto)");
+            }
+            ok = 0;
+        } else if (kind == MEOW_SNORM_ALLOC_TEX_STORAGE) {
+            ok = meow_snorm_probe_texture(internalformat, 1, 0, 0, &status, &perr);
+        } else if (kind == MEOW_SNORM_ALLOC_RENDERBUFFER) {
+            ok = meow_snorm_probe_renderbuffer(internalformat, &status, &perr);
+        } else {
+            ok = meow_snorm_probe_texture(internalformat, 0, pformat, ptype,
+                                          &status, &perr);
+        }
+        meow_snorm_record_probe(st, internalformat, ok);
+        meow_snorm_decide(st, internalformat, 1, &needs_probe, &mapped, &should_map);
+        if (meow_snorm_claim_log(slot)) {
+            if (ok) {
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "guard: SNORM FBO probe %{public}s(0x%{public}X) via %{public}s "
+                             "complete; keeping native format",
+                             meow_snorm_name(internalformat), internalformat,
+                             meow_snorm_alloc_name(kind));
+            } else {
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "guard: SNORM FBO probe %{public}s(0x%{public}X) via %{public}s unsupported "
+                             "(status=0x%{public}X err=0x%{public}X); mapping to %{public}s"
+                             "(0x%{public}X) (MEOW_FIX_SNORM_RT=0 disables)",
+                             meow_snorm_name(internalformat), internalformat,
+                             meow_snorm_alloc_name(kind), status, perr,
+                             meow_snorm_name(mapped), mapped);
+            }
+        }
+    } else if (should_map && meow_snorm_claim_log(slot)) {
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "guard: SNORM RT mapping %{public}s(0x%{public}X) -> %{public}s(0x%{public}X) "
+                     "via %{public}s (cached unsupported)",
+                     meow_snorm_name(internalformat), internalformat,
+                     meow_snorm_name(mapped), mapped,
+                     meow_snorm_alloc_name(kind));
+    }
+    unsigned int result = should_map ? mapped : internalformat;
+    meow_snorm_unlock();
+    return result;
+}
+
 /* ---------------- the texture-upload family wrappers ---------------- */
 
 static void meow_gl_TexSubImage2D(unsigned int target, int level, int xoff, int yoff, int w, int h,
@@ -284,9 +709,46 @@ static void meow_gl_TexImage2D(unsigned int target, int level, int internalforma
     if (g_realTexImage2D == NULL) {
         return;
     }
+    unsigned int ifmt = (unsigned int)internalformat;
+    if (target == MEOW_GL_TEXTURE_2D && level == 0 && pixels == NULL) {
+        ifmt = meow_snorm_apply(ifmt, MEOW_SNORM_ALLOC_TEX_IMAGE, format, type);
+    }
     meow_gl_sync_before_upload();
-    g_realTexImage2D(target, level, internalformat, w, h, border, format, type, pixels);
+    g_realTexImage2D(target, level, (int)ifmt, w, h, border, format, type, pixels);
     meow_gl_sync_after_upload();
+}
+
+static void meow_gl_TexStorage2D(unsigned int target, int levels, unsigned int internalformat,
+                                 int w, int h) {
+    if (g_realTexStorage2D == NULL) {
+        return;
+    }
+    if (target == MEOW_GL_TEXTURE_2D) {
+        internalformat = meow_snorm_apply(internalformat, MEOW_SNORM_ALLOC_TEX_STORAGE, 0, 0);
+    }
+    g_realTexStorage2D(target, levels, internalformat, w, h);
+}
+
+static void meow_gl_RenderbufferStorage(unsigned int target, unsigned int internalformat,
+                                        int w, int h) {
+    if (g_realRenderbufferStorage == NULL) {
+        return;
+    }
+    if (target == MEOW_GL_RENDERBUFFER) {
+        internalformat = meow_snorm_apply(internalformat, MEOW_SNORM_ALLOC_RENDERBUFFER, 0, 0);
+    }
+    g_realRenderbufferStorage(target, internalformat, w, h);
+}
+
+static void meow_gl_RenderbufferStorageMultisample(unsigned int target, int samples,
+                                                   unsigned int internalformat, int w, int h) {
+    if (g_realRenderbufferStorageMultisample == NULL) {
+        return;
+    }
+    if (target == MEOW_GL_RENDERBUFFER) {
+        internalformat = meow_snorm_apply(internalformat, MEOW_SNORM_ALLOC_RENDERBUFFER, 0, 0);
+    }
+    g_realRenderbufferStorageMultisample(target, samples, internalformat, w, h);
 }
 
 static void meow_gl_TexImage1D(unsigned int target, int level, int internalformat, int w, int border,
@@ -412,8 +874,6 @@ static int g_fixNanDecode = 1;
 static int g_loggedNanDecode = 0;
 static int g_fixGpu4Ext = 1;
 static int g_loggedGpu4Ext = 0;
-typedef void (*FnGetIntegerv)(unsigned int pname, int *params);
-static FnGetIntegerv g_realGetIntegerv = NULL;
 typedef void (*FnShaderSource)(unsigned int shader, int count, const char *const *string, const int *length);
 static FnShaderSource g_realShaderSource = NULL;
 
@@ -475,6 +935,26 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     g_realTexSubImage3D = (FnTexSubImage3D)dlsym(h, "glTexSubImage3D");
     g_realCompressedTexImage2D = (FnCompressedTexImage2D)dlsym(h, "glCompressedTexImage2D");
     g_realCompressedTexSubImage2D = (FnCompressedTexSubImage2D)dlsym(h, "glCompressedTexSubImage2D");
+    g_realTexStorage2D = (FnTexStorage2D)meow_gl_real_proc("glTexStorage2D");
+    g_realRenderbufferStorage = (FnRenderbufferStorage)meow_gl_real_proc("glRenderbufferStorage");
+    g_realRenderbufferStorageMultisample =
+        (FnRenderbufferStorageMultisample)meow_gl_real_proc("glRenderbufferStorageMultisample");
+    g_realGenTextures = (FnGenTextures)meow_gl_real_proc("glGenTextures");
+    g_realBindTexture = (FnBindTexture)meow_gl_real_proc("glBindTexture");
+    g_realDeleteTextures = (FnDeleteTextures)meow_gl_real_proc("glDeleteTextures");
+    g_realGenFramebuffers = (FnGenFramebuffers)meow_gl_real_proc("glGenFramebuffers");
+    g_realBindFramebuffer = (FnBindFramebuffer)meow_gl_real_proc("glBindFramebuffer");
+    g_realFramebufferTexture2D = (FnFramebufferTexture2D)meow_gl_real_proc("glFramebufferTexture2D");
+    g_realFramebufferRenderbuffer =
+        (FnFramebufferRenderbuffer)meow_gl_real_proc("glFramebufferRenderbuffer");
+    g_realDrawBuffers = (FnDrawBuffers)meow_gl_real_proc("glDrawBuffers");
+    g_realCheckFramebufferStatus =
+        (FnCheckFramebufferStatus)meow_gl_real_proc("glCheckFramebufferStatus");
+    g_realDeleteFramebuffers = (FnDeleteFramebuffers)meow_gl_real_proc("glDeleteFramebuffers");
+    g_realGenRenderbuffers = (FnGenRenderbuffers)meow_gl_real_proc("glGenRenderbuffers");
+    g_realBindRenderbuffer = (FnBindRenderbuffer)meow_gl_real_proc("glBindRenderbuffer");
+    g_realDeleteRenderbuffers = (FnDeleteRenderbuffers)meow_gl_real_proc("glDeleteRenderbuffers");
+    g_realGetError = (FnGetError)meow_gl_real_proc("glGetError");
     g_glFinish = (FnVoid)dlsym(h, "glFinish");
     g_glFlush = (FnVoid)dlsym(h, "glFlush");
     g_realGetIntegerv = (FnGetIntegerv)dlsym(h, "glGetIntegerv");
@@ -500,6 +980,16 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
          * exactly those interpolation qualifiers without changing __VERSION__.
          * Set MEOW_FIX_EXT_GPU_SHADER4=0 to disable. */
         g_fixGpu4Ext = meow_fix_flag_from_env("MEOW_FIX_EXT_GPU_SHADER4", g4);
+        const char *snorm = getenv("MEOW_FIX_SNORM_RT");
+        g_snormMode = meow_snorm_parse_mode(snorm);
+        if (snorm != NULL && snorm[0] != '\0' &&
+            strcmp(snorm, "auto") != 0 && strcmp(snorm, "1") != 0 &&
+            strcmp(snorm, "on") != 0 && strcmp(snorm, "0") != 0 &&
+            strcmp(snorm, "off") != 0) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                         "guard: invalid MEOW_FIX_SNORM_RT=%{public}s "
+                         "(use auto/1/0); using auto", snorm);
+        }
     }
     {
         const char *sm = getenv("MEOW_GUARD_SYNC");
@@ -526,6 +1016,16 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
                  "glShaderSource=%{public}p",
                  g_fixScalarFragOut, g_fixNanDecode, g_fixGpu4Ext,
                  (void *)__atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE));
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "guard: SNORM RT fix=%{public}s (real-FBO probe when auto; "
+                 "MEOW_FIX_SNORM_RT=auto|1|0; on/off aliases)",
+                 (g_snormMode == MEOW_SNORM_AUTO) ? "auto" :
+                 (g_snormMode == MEOW_SNORM_FORCE_ON) ? "1" : "0");
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "guard: SNORM RT helpers eglctx=%{public}d probe=%{public}d "
+                 "(auto needs both; force=1 and conservative auto work without eglctx)",
+                 (g_eglCurrentContext != NULL || g_mesaEglCurrentContext != NULL) ? 1 : 0,
+                 meow_snorm_have_probe_gl());
     /* Fail-safe: if glthread is on but this guard cannot protect glTexSubImage2D
      * (missing real symbol / missing sync entry point), do not leave the platform
      * in the unprotected configuration that reintroduces the Mesa staging bug. This runs
@@ -630,13 +1130,30 @@ static GlProc meow_gl_guard_resolve(const char *name) {
      * reports entries that really pass through without any guard coverage. */
     GlProc q = quads_wrap(name, p);
     /* Client-memory texture uploads: only wrap when glthread sync is actually active.
-     * With SYNC_NONE (or glthread off) return the real proc directly with zero trampoline cost. */
-    if (g_glthread && g_syncMode != SYNC_NONE) {
-        if (strcmp(name, "glTexSubImage2D") == 0 && g_realTexSubImage2D != NULL) {
-            return (GlProc)meow_gl_TexSubImage2D;
-        }
+     * A12 SNORM allocation remapping has its own switch and must also wrap with
+     * SYNC_NONE / glthread off; MEOW_FIX_SNORM_RT=0 installs no A12 trampolines. */
+    const int sync_wrap = g_glthread && g_syncMode != SYNC_NONE;
+    const int snorm_wrap = g_snormMode != MEOW_SNORM_FORCE_OFF;
+    if (sync_wrap || snorm_wrap) {
         if (strcmp(name, "glTexImage2D") == 0 && g_realTexImage2D != NULL) {
             return (GlProc)meow_gl_TexImage2D;
+        }
+    }
+    if (snorm_wrap) {
+        if (strcmp(name, "glTexStorage2D") == 0 && g_realTexStorage2D != NULL) {
+            return (GlProc)meow_gl_TexStorage2D;
+        }
+        if (strcmp(name, "glRenderbufferStorage") == 0 && g_realRenderbufferStorage != NULL) {
+            return (GlProc)meow_gl_RenderbufferStorage;
+        }
+        if (strcmp(name, "glRenderbufferStorageMultisample") == 0 &&
+            g_realRenderbufferStorageMultisample != NULL) {
+            return (GlProc)meow_gl_RenderbufferStorageMultisample;
+        }
+    }
+    if (sync_wrap) {
+        if (strcmp(name, "glTexSubImage2D") == 0 && g_realTexSubImage2D != NULL) {
+            return (GlProc)meow_gl_TexSubImage2D;
         }
         if (strcmp(name, "glTexImage1D") == 0 && g_realTexImage1D != NULL) {
             return (GlProc)meow_gl_TexImage1D;

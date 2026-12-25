@@ -39,7 +39,8 @@ target_link_libraries(meowcraftbridge PUBLIC
 # 后续阶段在此给少数"客户端内存入口"补同步拷贝，规避 Mesa glthread 的 UAF。
 add_library(meowglguard SHARED
     meowcraftbridge/meowglguard.c
-    meowcraftbridge/meowglshader.c)
+    meowcraftbridge/meowglshader.c
+    meowcraftbridge/meowglsnorm.c)
 
 target_link_libraries(meowglguard PUBLIC
     libhilog_ndk.z.so)
