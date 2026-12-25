@@ -32,10 +32,12 @@ typedef struct {
  * fix_nan:    insert `if (f > 4.0) return vec3(0.0);` after Spheremap
  *             decode's `float f = dot(fenc, fenc);` (returns vec3 only).
  * fix_gpu4:   for `#version 110/120` sources that declare `flat` or
- *             `noperspective` on `varying`, inject
+ *             `noperspective` on `varying`, or call `GL_EXT_gpu_shader4`-only
+ *             texture built-ins (e.g. `texelFetch2D`, `textureSize2D`,
+ *             `texture2DGrad`) without defining them locally, inject
  *             `#extension GL_EXT_gpu_shader4 : enable` after the version line.
- *             This is the compatibility-profile extension that adds the
- *             GLSL 1.30 interpolation qualifiers to GLSL 1.10/1.20; it keeps
+ *             This is the compatibility-profile extension that adds those
+ *             GLSL 1.30 qualifiers and built-ins to GLSL 1.10/1.20; it keeps
  *             `__VERSION__` and legacy built-ins intact. Only run it on a
  *             Compatibility context (the guard checks the profile).
  *

@@ -85,9 +85,10 @@
  *     `f > 4.0 -> vec3(0)` guard in vec3 Spheremap decode functions used by
  *     Chocapic13-family packs (MEOW_FIX_NAN_DECODE), and an
  *     `#extension GL_EXT_gpu_shader4 : enable` header for legacy
- *     `#version 110/120` sources that declare `flat`/`noperspective varying`
- *     (MEOW_FIX_EXT_GPU_SHADER4; only on a Compatibility context, e.g. BSL
- *     gbuffers_basic on 1.16.5 + Iris 1.4.5). The rewrite logic lives in
+ *     `#version 110/120` sources that declare `flat`/`noperspective varying` or
+ *     call `GL_EXT_gpu_shader4`-only texture built-ins (MEOW_FIX_EXT_GPU_SHADER4;
+ *     only on a Compatibility context, e.g. BSL gbuffers_basic and Bliss
+ *     deferred1 on 1.16.5 + Iris 1.4.5). The rewrite logic lives in
  *     meowglshader.c and is host-tested; all three knobs default on and can be
  *     set to 0 in the extra render env. GL4ES/Vulkan never load this guard.
  *   - Deliberately NOT wrapped by the texture-sync scope (hot per-frame paths,
@@ -974,11 +975,13 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
          * to render pitch black. Set MEOW_FIX_NAN_DECODE=0 to disable. */
         g_fixNanDecode = meow_fix_flag_from_env("MEOW_FIX_NAN_DECODE", nd);
         const char *g4 = getenv("MEOW_FIX_EXT_GPU_SHADER4");
-        /* Enabled by default: Iris 1.4.5 leaves BSL's legacy `#version 120` +
-         * `flat varying` untouched, which Mesa's strict GLSL 1.20 parser rejects.
-         * On a Compatibility context the GL_EXT_gpu_shader4 extension provides
-         * exactly those interpolation qualifiers without changing __VERSION__.
-         * Set MEOW_FIX_EXT_GPU_SHADER4=0 to disable. */
+        /* Enabled by default: Iris 1.4.5 leaves legacy `#version 110/120`
+         * shaders using `flat`/`noperspective varying` (BSL) or
+         * `GL_EXT_gpu_shader4`-only texture built-ins such as `texelFetch2D`
+         * (Bliss, Continuum) untouched, which Mesa's strict GLSL 1.10/1.20
+         * parser rejects. On a Compatibility context the GL_EXT_gpu_shader4
+         * extension provides those qualifiers and built-ins without changing
+         * __VERSION__. Set MEOW_FIX_EXT_GPU_SHADER4=0 to disable. */
         g_fixGpu4Ext = meow_fix_flag_from_env("MEOW_FIX_EXT_GPU_SHADER4", g4);
         const char *snorm = getenv("MEOW_FIX_SNORM_RT");
         g_snormMode = meow_snorm_parse_mode(snorm);
@@ -1045,8 +1048,9 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
  * The actual rewrites live in meowglshader.c (pure C, host-tested):
  *   1. Iris 1.4.5 centerDepth.fsh scalar `out float outputColor` -> `out vec4`
  *   2. vec3 Spheremap decode: insert `if (f > 4.0) return vec3(0.0);`
- *   3. legacy #version 110/120 flat/noperspective varying: inject
- *      `#extension GL_EXT_gpu_shader4 : enable` (Compat contexts only)
+ *   3. legacy #version 110/120 flat/noperspective varying or gpu_shader4
+ *      texture built-ins: inject `#extension GL_EXT_gpu_shader4 : enable`
+ *      (Compat contexts only)
  * Only count==1 sources are handled; everything else, and any source that does
  * not safely match, is forwarded unchanged. All three switches default on and can be
  * disabled with MEOW_FIX_* = 0; GL4ES/Vulkan never load this guard.
@@ -1097,7 +1101,7 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
                 !__atomic_exchange_n(&g_loggedGpu4Ext, 1, __ATOMIC_RELAXED)) {
                 OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                              "guard: injected GL_EXT_gpu_shader4 for legacy #version 110/120 "
-                             "flat/noperspective varying (mode=%{public}d; "
+                             "flat/noperspective varying or gpu_shader4 built-ins (mode=%{public}d; "
                              "MEOW_FIX_EXT_GPU_SHADER4=0 disables)",
                              rewrite.gpu4_mode);
             }
