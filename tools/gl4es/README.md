@@ -277,7 +277,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
     - `[meow-gl4es] mda(QUADS) ebo=1 primcount=7 raw=6 merged=1 u16=4 u32=0 max16=956 max32=0`
     - **55 FPS**（`Alt+F3` 帧时间：`13 ms min / 18 ms avg / 27 ms max`，TPS `4/11/35 ms`），地形/水体/树叶/箱子/UI/Fancy 3D 云正常且无 Z-fighting，无非 `GL_PIXEL_UNPACK_BUFFER` 的 `LIBGL:` 错误，无 `quad EBO slots full`，无崩溃。
   - `openglv4 + glthread=on`（同世界，`Chunk Renderer: Multidraw`，`Active Buffers: 16–19`，`Submission Mode: Buffer`，Fancy 3D 云开启）：
-    - `guard: GLv4 compatibility QUADS enabled`（历史基线：该实测在 `c295453` 上完成，原始日志为 `... for 1.16.5`；合并 `31f3bd5` 后门控统一为 `MEOW_GL_QUADS=1.16`、日志 `... for 1.16.x`；2026-12-24 起改为布尔开关 `MEOW_GL_QUADS=1`、日志不带版本，版本范围由 `RendererPolicy` 决定，见 `tools/glv4/QUADS_1_16.zh.md`）
+    - `guard: GLv4 compatibility QUADS enabled`（历史基线：该实测在 `c295453` 上完成，原始日志为 `... for 1.16.5`；合并 `31f3bd5` 后门控统一为 `MEOW_GL_QUADS=1.16`、日志 `... for 1.16.x`；2026-12-24 起改为布尔开关 `MEOW_GL_QUADS=1`、日志不带版本，版本范围由 `RendererPolicy` 决定，见 `tools/glv4/quads-test/README.md`）
     - `guard: multiDrawArraysIndirect(QUADS) dc=7 max=208 ok=1 pv=0 prog=17 c0=(152,1,0,0)`
     - **59–60 FPS**（vsync 60 Hz 满帧；`c295453` 基线 59 FPS，加入本次新增失效钩子后 60 FPS），零 `fallback to original` / `DEVICE_LOST` / 崩溃。
   - 1.7.10 Forge + OptiFine、1.20.6 Fabric、1.16 GL4ES + Fabric 已在该件实测通过（2026-12-24，`notes/00-current/现状基线.md` §5 第 26 条）；`maxlevel` 新件的待测项见下节。
