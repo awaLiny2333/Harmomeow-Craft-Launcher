@@ -1,7 +1,7 @@
 /*
  * meowglshader.c - runtime GLSL compatibility rewrites for Maleoon BiSheng.
  *
- * Only two source shapes are touched; everything else is passed through and
+ * Three source shapes are touched; everything else is passed through and
  * allocation failures leave the original source untouched:
  *
  * 1. Iris 1.4.5 centerDepth.fsh (MC 1.16.5 + GLv4):
@@ -17,10 +17,27 @@
  *    have f in [0, 4]; the f=8 sentinel from gnormal=(0,0,0) returns zero instead
  *    of producing sqrt(-1)=NaN. All matching vec3 functions are rewritten.
  *
+ * 3. Legacy GLSL `#version 110/120` sources using `flat` or `noperspective`
+ *    on `varying` (BSL v10.1.10 gbuffers_basic on 1.16.5 + Iris 1.4.5):
+ *    inject `#extension GL_EXT_gpu_shader4 : enable` after the `#version` line.
+ *    That is the Compatibility-profile extension that adds the GLSL 1.30
+ *    interpolation qualifiers to GLSL 1.10/1.20 while keeping `__VERSION__`
+ *    and all legacy built-ins unchanged. Only sources with that exact legacy
+ *    shape are touched; >=130, ES, `flat out/in`, unexpanded preprocessor
+ *    directives, `flat` used as an identifier and `flat`+`centroid`
+ *    (forbidden by the extension) are passed through unchanged. When the line
+ *    after `#version` is blank or a `//` comment, that line is replaced by the
+ *    extension line (preserving the comment and line numbers); otherwise a
+ *    line is inserted.
+ *
+ * The header injection is independent of shapes 1/2 and is applied after them
+ * when both match; all requested matches are reported in the result.
+ *
  * Comments are replaced by spaces in a same-length matching copy so offsets
  * still address the original source (comments are preserved in the output).
  * Matching is lexical, not a full GLSL parser: unusual formatting, macros, or
- * a function that returns a non-vec3 type are deliberately left unchanged.
+ * a function that returns a non-vec3 type, or a non-understood preprocessor
+ * state, are deliberately left unchanged.
  */
 #include "meowglshader.h"
 
@@ -32,6 +49,7 @@
 #define MEOW_NAN_MAX (512u * 1024u)
 #define MEOW_DOT_LOOKBACK 96u
 #define MEOW_N_XY_LOOKAHEAD 160u
+#define MEOW_GPU4_MAX (1024u * 1024u)
 
 static const char kDeclOld[] = "out float outputColor;";
 static const char kDeclNew[] = "out vec4 outputColor;";
@@ -39,6 +57,7 @@ static const char kAssignOld[] = "outputColor = mix(oldDepth, currentDepth, deca
 static const char kAssignNew[] =
     "outputColor = vec4(mix(oldDepth, currentDepth, decay2), 0.0, 0.0, 1.0);";
 static const char kNanGuard[] = " if (f > 4.0) return vec3(0.0);";
+static const char kGpu4ExtLine[] = "#extension GL_EXT_gpu_shader4 : enable";
 
 static int is_glsl_space(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
@@ -405,8 +424,382 @@ done:
     return ok;
 }
 
+/* ------------------------------------------------------------------------- *
+ * GL_EXT_gpu_shader4 header injection for legacy #version 110/120 sources.
+ *
+ * The source handed to the guard is what Iris 1.4.5 actually compiles: it has
+ * already been preprocessed, so only #version/#extension/#pragma directives
+ * remain. We deliberately decline anything we do not fully understand.
+ * ------------------------------------------------------------------------- */
+
+static size_t gpu4_line_end(const char *s, size_t len, size_t pos) {
+    while (pos < len && s[pos] != '\n' && s[pos] != '\r') {
+        pos++;
+    }
+    return pos;
+}
+
+static size_t gpu4_next_line(const char *s, size_t len, size_t line_end) {
+    if (line_end >= len) {
+        return len;
+    }
+    if (s[line_end] == '\r' && line_end + 1 < len && s[line_end + 1] == '\n') {
+        return line_end + 2;
+    }
+    return line_end + 1;
+}
+
+/* Accept only `#version 110/120` as the first non-comment token, with no
+ * profile suffix or trailing junk. `code` has comments replaced by spaces. */
+static int gpu4_parse_version(const char *code, size_t len, size_t *vstart) {
+    size_t i = 0;
+    while (i < len && is_glsl_space(code[i])) {
+        i++;
+    }
+    if (i + 8 > len || strncmp(code + i, "#version", 8) != 0) {
+        return 0;
+    }
+    if (i + 8 < len && is_glsl_ident(code[i + 8])) {
+        return 0;
+    }
+    size_t end = gpu4_line_end(code, len, i);
+    size_t p = i + 8;
+    while (p < end && (code[p] == ' ' || code[p] == '\t')) {
+        p++;
+    }
+    if (p >= end || code[p] < '0' || code[p] > '9') {
+        return 0;
+    }
+    int ver = 0;
+    while (p < end && code[p] >= '0' && code[p] <= '9') {
+        if (ver > 10000) {
+            return 0;
+        }
+        ver = ver * 10 + (code[p] - '0');
+        p++;
+    }
+    while (p < end && (code[p] == ' ' || code[p] == '\t')) {
+        p++;
+    }
+    if (p != end || (ver != 110 && ver != 120)) {
+        return 0;
+    }
+    *vstart = i;
+    return 1;
+}
+
+/* Scan preprocessor lines. Returns 0 when GL_EXT_gpu_shader4 is absent,
+ * 1 when it is enabled/required, -1 when disabled/other; *has_other_pp is set
+ * for any directive other than #version/#extension/#pragma. */
+static int gpu4_extension_state(const char *code, size_t len, int *has_other_pp) {
+    int state = 0;
+    *has_other_pp = 0;
+    size_t pos = 0;
+    while (pos < len) {
+        size_t end = gpu4_line_end(code, len, pos);
+        size_t p = pos;
+        while (p < end && (code[p] == ' ' || code[p] == '\t')) {
+            p++;
+        }
+        if (p < end && code[p] == '#') {
+            p++;
+            while (p < end && (code[p] == ' ' || code[p] == '\t')) {
+                p++;
+            }
+            size_t wstart = p;
+            while (p < end && is_glsl_ident(code[p])) {
+                p++;
+            }
+            size_t wlen = p - wstart;
+            int is_version = (wlen == 7 && strncmp(code + wstart, "version", 7) == 0);
+            int is_extension = (wlen == 9 && strncmp(code + wstart, "extension", 9) == 0);
+            int is_pragma = (wlen == 6 && strncmp(code + wstart, "pragma", 6) == 0);
+            if (!is_version && !is_extension && !is_pragma) {
+                *has_other_pp = 1;
+            }
+            if (is_extension) {
+                while (p < end && (code[p] == ' ' || code[p] == '\t')) {
+                    p++;
+                }
+                size_t nstart = p;
+                while (p < end && is_glsl_ident(code[p])) {
+                    p++;
+                }
+                size_t nlen = p - nstart;
+                if (nlen == 18 &&
+                    strncmp(code + nstart, "GL_EXT_gpu_shader4", 18) == 0) {
+                    while (p < end && (code[p] == ' ' || code[p] == '\t')) {
+                        p++;
+                    }
+                    if (p < end && code[p] == ':') {
+                        p++;
+                        while (p < end && (code[p] == ' ' || code[p] == '\t')) {
+                            p++;
+                        }
+                        int enabled = (p + 6 <= end &&
+                                       strncmp(code + p, "enable", 6) == 0 &&
+                                       (p + 6 == end || !is_glsl_ident(code[p + 6])));
+                        int required = (p + 7 <= end &&
+                                        strncmp(code + p, "require", 7) == 0 &&
+                                        (p + 7 == end || !is_glsl_ident(code[p + 7])));
+                        state = (enabled || required) ? 1 : -1;
+                    } else {
+                        state = -1;
+                    }
+                }
+            }
+        }
+        if (end >= len) {
+            break;
+        }
+        pos = gpu4_next_line(code, len, end);
+    }
+    return state;
+}
+
+/* Return 1 if the qualifier prefix immediately before `pos` contains
+ * `centroid`; walk backwards over known qualifier words only. */
+static int gpu4_prefix_has_centroid(const char *code, size_t pos) {
+    size_t p = pos;
+    for (;;) {
+        while (p > 0 && is_glsl_space(code[p - 1])) {
+            p--;
+        }
+        if (p == 0) {
+            return 0;
+        }
+        size_t end = p;
+        while (p > 0 && is_glsl_ident(code[p - 1])) {
+            p--;
+        }
+        if (p == end) {
+            return 0;
+        }
+        size_t n = end - p;
+        if (n == 8 && memcmp(code + p, "centroid", 8) == 0) {
+            return 1;
+        }
+        if ((n == 4 && memcmp(code + p, "flat", 4) == 0) ||
+            (n == 13 && memcmp(code + p, "noperspective", 13) == 0) ||
+            (n == 9 && memcmp(code + p, "invariant", 9) == 0)) {
+            continue;
+        }
+        return 0;
+    }
+}
+
+/* After a flat/noperspective token, scan the rest of the qualifier list.
+ * Returns 1 only when the declaration reaches `varying`; flags centroid and
+ * any unexpected token. */
+static int gpu4_forward_qualifiers(const char *code, size_t len, size_t pos,
+                                   int *saw_centroid, int *saw_varying) {
+    size_t p = pos;
+    *saw_centroid = 0;
+    *saw_varying = 0;
+    for (;;) {
+        while (p < len && is_glsl_space(code[p])) {
+            p++;
+        }
+        if (p >= len || !is_glsl_ident(code[p])) {
+            return 0;
+        }
+        size_t q = p;
+        while (q < len && is_glsl_ident(code[q])) {
+            q++;
+        }
+        size_t n = q - p;
+        if (n == 7 && memcmp(code + p, "varying", 7) == 0) {
+            *saw_varying = 1;
+            return 1;
+        }
+        if (n == 8 && memcmp(code + p, "centroid", 8) == 0) {
+            *saw_centroid = 1;
+        } else if (!((n == 9 && memcmp(code + p, "invariant", 9) == 0) ||
+                     (n == 4 && memcmp(code + p, "flat", 4) == 0) ||
+                     (n == 13 && memcmp(code + p, "noperspective", 13) == 0))) {
+            return 0;
+        }
+        p = q;
+    }
+}
+
+/* Returns 1 when at least one flat/noperspective token is an interpolation
+ * qualifier on a `varying` declaration and none is used as an identifier,
+ * `flat out/in`, or combined with centroid. */
+static int gpu4_scan_qualifiers(const char *code, size_t len) {
+    int needed = 0;
+    size_t i = 0;
+    while (i < len) {
+        if (!is_glsl_ident(code[i]) || (i > 0 && is_glsl_ident(code[i - 1]))) {
+            i++;
+            continue;
+        }
+        size_t j = i;
+        while (j < len && is_glsl_ident(code[j])) {
+            j++;
+        }
+        size_t n = j - i;
+        int is_flat = (n == 4 && strncmp(code + i, "flat", 4) == 0);
+        int is_noper = (n == 13 && strncmp(code + i, "noperspective", 13) == 0);
+        if (is_flat || is_noper) {
+            size_t k = i;
+            while (k > 0 && is_glsl_space(code[k - 1])) {
+                k--;
+            }
+            if (k > 0 && code[k - 1] == '.') {
+                return 0;
+            }
+            int saw_centroid = 0;
+            int saw_varying = 0;
+            if (!gpu4_forward_qualifiers(code, len, j, &saw_centroid, &saw_varying)) {
+                return 0;
+            }
+            if (!saw_varying || saw_centroid ||
+                gpu4_prefix_has_centroid(code, i)) {
+                return 0;
+            }
+            needed = 1;
+        }
+        i = j;
+    }
+    return needed;
+}
+
+/* Inject `#extension GL_EXT_gpu_shader4 : enable` after #version for the
+ * legacy flat/noperspective varying shape. Modes:
+ *   1 = replaced a `//` comment line (line numbers and comment preserved)
+ *   2 = replaced a blank line (line numbers preserved)
+ *   3 = inserted a new line after #version
+ */
+static int rewrite_gpu4(const char *src, size_t len, MeowShaderRewrite *out) {
+    if (src == NULL || out == NULL || len == 0 || len > MEOW_GPU4_MAX) {
+        return 0;
+    }
+    memset(out, 0, sizeof(*out));
+    char *code = copy_without_comments(src, len);
+    if (code == NULL) {
+        return 0;
+    }
+    size_t vstart = 0;
+    int ok = 0;
+    if (!gpu4_parse_version(code, len, &vstart)) {
+        goto done;
+    }
+    int has_other_pp = 0;
+    int state = gpu4_extension_state(code, len, &has_other_pp);
+    if (has_other_pp || state != 0) {
+        goto done;
+    }
+    if (!gpu4_scan_qualifiers(code, len)) {
+        goto done;
+    }
+
+    size_t vline_end = gpu4_line_end(src, len, vstart);
+    size_t next = gpu4_next_line(src, len, vline_end);
+    size_t eol_len = 1;
+    if (vline_end < len) {
+        size_t nx = gpu4_next_line(src, len, vline_end);
+        if (nx - vline_end == 2) {
+            eol_len = 2;
+        }
+    }
+    const char *eol = (eol_len == 2) ? "\r\n" : "\n";
+    const size_t extlen = sizeof(kGpu4ExtLine) - 1;
+    const size_t cap = len + extlen + 16;
+    char *buf = (char *)malloc(cap);
+    if (buf == NULL) {
+        goto done;
+    }
+
+    int mode = 3;
+    size_t rep_start = 0;
+    size_t rep_end = 0;
+    size_t rep_next = 0;
+    size_t comment_start = 0;
+    if (next < len) {
+        size_t l_end = gpu4_line_end(src, len, next);
+        size_t l_next = gpu4_next_line(src, len, l_end);
+        size_t p = next;
+        while (p < l_end && (src[p] == ' ' || src[p] == '\t')) {
+            p++;
+        }
+        if (p == l_end) {
+            mode = 2;
+            rep_start = next;
+            rep_end = l_end;
+            rep_next = l_next;
+        } else if (p + 1 < l_end && src[p] == '/' && src[p + 1] == '/') {
+            mode = 1;
+            rep_start = next;
+            rep_end = l_end;
+            rep_next = l_next;
+            comment_start = p;
+        }
+    }
+
+    size_t to = 0;
+    if (mode == 1) {
+        memcpy(buf + to, src, rep_start);
+        to += rep_start;
+        memcpy(buf + to, kGpu4ExtLine, extlen);
+        to += extlen;
+        buf[to++] = ' ';
+        memcpy(buf + to, src + comment_start, rep_end - comment_start);
+        to += rep_end - comment_start;
+        memcpy(buf + to, src + rep_end, rep_next - rep_end);
+        to += rep_next - rep_end;
+        memcpy(buf + to, src + rep_next, len - rep_next);
+        to += len - rep_next;
+    } else if (mode == 2) {
+        memcpy(buf + to, src, rep_start);
+        to += rep_start;
+        memcpy(buf + to, kGpu4ExtLine, extlen);
+        to += extlen;
+        memcpy(buf + to, src + rep_end, rep_next - rep_end);
+        to += rep_next - rep_end;
+        memcpy(buf + to, src + rep_next, len - rep_next);
+        to += len - rep_next;
+    } else if (next >= len) {
+        memcpy(buf + to, src, len);
+        to += len;
+        memcpy(buf + to, eol, eol_len);
+        to += eol_len;
+        memcpy(buf + to, kGpu4ExtLine, extlen);
+        to += extlen;
+        memcpy(buf + to, eol, eol_len);
+        to += eol_len;
+    } else {
+        memcpy(buf + to, src, next);
+        to += next;
+        memcpy(buf + to, kGpu4ExtLine, extlen);
+        to += extlen;
+        memcpy(buf + to, eol, eol_len);
+        to += eol_len;
+        memcpy(buf + to, src + next, len - next);
+        to += len - next;
+    }
+    if (to >= cap) {
+        free(buf);
+        goto done;
+    }
+    buf[to] = '\0';
+    out->data = buf;
+    out->len = to;
+    out->gpu4_ext = 1;
+    out->gpu4_mode = mode;
+    ok = 1;
+
+done:
+    free(code);
+    if (!ok && out->data != NULL) {
+        free(out->data);
+        memset(out, 0, sizeof(*out));
+    }
+    return ok;
+}
+
 int meow_shader_rewrite(const char *source, size_t len,
-                        int fix_scalar, int fix_nan,
+                        int fix_scalar, int fix_nan, int fix_gpu4,
                         MeowShaderRewrite *out) {
     if (out != NULL) {
         memset(out, 0, sizeof(*out));
@@ -414,17 +807,38 @@ int meow_shader_rewrite(const char *source, size_t len,
     if (out == NULL || source == NULL || len == 0) {
         return 0;
     }
+    MeowShaderRewrite body;
+    memset(&body, 0, sizeof(body));
+    int have_body = 0;
     if (fix_scalar && len < MEOW_SCALAR_MAX) {
-        if (rewrite_scalar(source, len, out)) {
-            return 1;
-        }
+        have_body = rewrite_scalar(source, len, &body);
     }
-    if (fix_nan && len >= 64 && len < MEOW_NAN_MAX) {
-        if (rewrite_nan(source, len, out)) {
-            return 1;
-        }
+    if (!have_body && fix_nan && len >= 64 && len < MEOW_NAN_MAX) {
+        have_body = rewrite_nan(source, len, &body);
     }
-    return 0;
+
+    const char *cur = have_body ? body.data : source;
+    size_t cur_len = have_body ? body.len : len;
+    MeowShaderRewrite ext;
+    memset(&ext, 0, sizeof(ext));
+    int have_ext = 0;
+    if (fix_gpu4 && cur_len <= MEOW_GPU4_MAX) {
+        have_ext = rewrite_gpu4(cur, cur_len, &ext);
+    }
+    if (!have_body && !have_ext) {
+        return 0;
+    }
+    if (have_ext) {
+        *out = ext;
+        if (have_body) {
+            out->scalar_promoted = body.scalar_promoted;
+            out->nan_guards = body.nan_guards;
+            free(body.data);
+        }
+        return 1;
+    }
+    *out = body;
+    return 1;
 }
 
 void meow_shader_rewrite_free(MeowShaderRewrite *out) {

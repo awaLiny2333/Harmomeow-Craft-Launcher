@@ -79,13 +79,17 @@
  *     ArkTS RendererPolicy) can replace safe GL_QUADS draws with indexed triangles
  *     (meowglquads.h); this does not change texture synchronization.
  *   - Shader-source compatibility (cold glShaderSource path only): the guard wraps
- *     glShaderSource to apply two Maleoon BiSheng compiler workarounds without
- *     touching external shaderpack files: Iris 1.4.5 centerDepth.fsh scalar
- *     `out float outputColor` -> `out vec4` (MEOW_FIX_SCALAR_FRAG_OUT), and a
+ *     glShaderSource to apply three source rewrites without touching external
+ *     shaderpack files: Iris 1.4.5 centerDepth.fsh scalar
+ *     `out float outputColor` -> `out vec4` (MEOW_FIX_SCALAR_FRAG_OUT), a
  *     `f > 4.0 -> vec3(0)` guard in vec3 Spheremap decode functions used by
- *     Chocapic13-family packs (MEOW_FIX_NAN_DECODE). The rewrite logic lives in
- *     meowglshader.c and is host-tested; both knobs default on and can be set to 0
- *     in the extra render env. GL4ES/Vulkan never load this guard.
+ *     Chocapic13-family packs (MEOW_FIX_NAN_DECODE), and an
+ *     `#extension GL_EXT_gpu_shader4 : enable` header for legacy
+ *     `#version 110/120` sources that declare `flat`/`noperspective varying`
+ *     (MEOW_FIX_EXT_GPU_SHADER4; only on a Compatibility context, e.g. BSL
+ *     gbuffers_basic on 1.16.5 + Iris 1.4.5). The rewrite logic lives in
+ *     meowglshader.c and is host-tested; all three knobs default on and can be
+ *     set to 0 in the extra render env. GL4ES/Vulkan never load this guard.
  *   - Deliberately NOT wrapped by the texture-sync scope (hot per-frame paths,
  *     no evidence yet):
  *     glBufferData / glBufferSubData, glMapBuffer and friends (map/unmap), client
@@ -406,6 +410,10 @@ static int g_fixScalarFragOut = 1;
 static int g_loggedScalarFragOut = 0;
 static int g_fixNanDecode = 1;
 static int g_loggedNanDecode = 0;
+static int g_fixGpu4Ext = 1;
+static int g_loggedGpu4Ext = 0;
+typedef void (*FnGetIntegerv)(unsigned int pname, int *params);
+static FnGetIntegerv g_realGetIntegerv = NULL;
 typedef void (*FnShaderSource)(unsigned int shader, int count, const char *const *string, const int *length);
 static FnShaderSource g_realShaderSource = NULL;
 
@@ -469,6 +477,7 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     g_realCompressedTexSubImage2D = (FnCompressedTexSubImage2D)dlsym(h, "glCompressedTexSubImage2D");
     g_glFinish = (FnVoid)dlsym(h, "glFinish");
     g_glFlush = (FnVoid)dlsym(h, "glFlush");
+    g_realGetIntegerv = (FnGetIntegerv)dlsym(h, "glGetIntegerv");
     __atomic_store_n(&g_realShaderSource, (FnShaderSource)dlsym(h, "glShaderSource"),
                      __ATOMIC_RELEASE);
     g_glthread = env_truthy(getenv("GALLIUM_THREAD"));
@@ -484,6 +493,13 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
          * (`sqrt(1 - f/4) = sqrt(-1) = NaN`), causing handheld items in Chocapic13-family packs
          * to render pitch black. Set MEOW_FIX_NAN_DECODE=0 to disable. */
         g_fixNanDecode = meow_fix_flag_from_env("MEOW_FIX_NAN_DECODE", nd);
+        const char *g4 = getenv("MEOW_FIX_EXT_GPU_SHADER4");
+        /* Enabled by default: Iris 1.4.5 leaves BSL's legacy `#version 120` +
+         * `flat varying` untouched, which Mesa's strict GLSL 1.20 parser rejects.
+         * On a Compatibility context the GL_EXT_gpu_shader4 extension provides
+         * exactly those interpolation qualifiers without changing __VERSION__.
+         * Set MEOW_FIX_EXT_GPU_SHADER4=0 to disable. */
+        g_fixGpu4Ext = meow_fix_flag_from_env("MEOW_FIX_EXT_GPU_SHADER4", g4);
     }
     {
         const char *sm = getenv("MEOW_GUARD_SYNC");
@@ -506,8 +522,9 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
                  (void *)g_realCompressedTexImage2D, (void *)g_realCompressedTexSubImage2D,
                  (void *)g_glFinish, (void *)g_glFlush);
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                 "guard: shader workarounds scalar=%{public}d nan=%{public}d glShaderSource=%{public}p",
-                 g_fixScalarFragOut, g_fixNanDecode,
+                 "guard: shader workarounds scalar=%{public}d nan=%{public}d gpu4ext=%{public}d "
+                 "glShaderSource=%{public}p",
+                 g_fixScalarFragOut, g_fixNanDecode, g_fixGpu4Ext,
                  (void *)__atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE));
     /* Fail-safe: if glthread is on but this guard cannot protect glTexSubImage2D
      * (missing real symbol / missing sync entry point), do not leave the platform
@@ -528,22 +545,41 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
  * The actual rewrites live in meowglshader.c (pure C, host-tested):
  *   1. Iris 1.4.5 centerDepth.fsh scalar `out float outputColor` -> `out vec4`
  *   2. vec3 Spheremap decode: insert `if (f > 4.0) return vec3(0.0);`
+ *   3. legacy #version 110/120 flat/noperspective varying: inject
+ *      `#extension GL_EXT_gpu_shader4 : enable` (Compat contexts only)
  * Only count==1 sources are handled; everything else, and any source that does
- * not safely match, is forwarded unchanged. Both switches default on and can be
+ * not safely match, is forwarded unchanged. All three switches default on and can be
  * disabled with MEOW_FIX_* = 0; GL4ES/Vulkan never load this guard.
  */
+static int meow_gpu4_context_is_compat(void) {
+    if (g_realGetIntegerv == NULL || meow_gl_current_context() == NULL) {
+        return 1; /* cannot determine: keep the legacy-source rewrite available */
+    }
+    int mask = 0;
+    /* GL_CONTEXT_PROFILE_MASK is core in GL 3.2+; the guard only runs on GLv4
+     * (4.2). A zero mask means a profile-less/compatibility context. */
+    g_realGetIntegerv(0x9126u /* GL_CONTEXT_PROFILE_MASK */, &mask);
+    if (mask == 0) {
+        return 1;
+    }
+    return (mask & 0x0002 /* GL_CONTEXT_COMPATIBILITY_PROFILE_BIT */) != 0;
+}
+
 static void meow_gl_ShaderSource(unsigned int shader, int count,
                                  const char *const *string, const int *length) {
     FnShaderSource real = __atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE);
     if (real == NULL) {
         return;
     }
-    if ((g_fixScalarFragOut || g_fixNanDecode) && count == 1 &&
+    const int fix_scalar = g_fixScalarFragOut;
+    const int fix_nan = g_fixNanDecode;
+    const int fix_gpu4 = g_fixGpu4Ext && meow_gpu4_context_is_compat();
+    if ((fix_scalar || fix_nan || fix_gpu4) && count == 1 &&
         string != NULL && string[0] != NULL) {
         size_t len = (length != NULL && length[0] >= 0)
             ? (size_t)length[0] : strlen(string[0]);
         MeowShaderRewrite rewrite;
-        if (meow_shader_rewrite(string[0], len, g_fixScalarFragOut, g_fixNanDecode,
+        if (meow_shader_rewrite(string[0], len, fix_scalar, fix_nan, fix_gpu4,
                                 &rewrite)) {
             if (rewrite.scalar_promoted &&
                 !__atomic_exchange_n(&g_loggedScalarFragOut, 1, __ATOMIC_RELAXED)) {
@@ -556,6 +592,13 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
                 OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                              "guard: guarded Spheremap decode(enc) for f>4.0 -> vec3(0.0) "
                              "(BiSheng NaN-branch workaround; MEOW_FIX_NAN_DECODE=0 disables)");
+            }
+            if (rewrite.gpu4_ext &&
+                !__atomic_exchange_n(&g_loggedGpu4Ext, 1, __ATOMIC_RELAXED)) {
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "guard: injected GL_EXT_gpu_shader4 for legacy #version 120 "
+                             "flat/noperspective varying (BSL gbuffers_basic compatibility; "
+                             "MEOW_FIX_EXT_GPU_SHADER4=0 disables)");
             }
             const char *arr[1] = { rewrite.data };
             int outLen = (int)rewrite.len;
@@ -573,7 +616,7 @@ static GlProc meow_gl_guard_resolve(const char *name) {
     }
     GlProc p = meow_gl_real_proc(name);
     if (p != NULL && strcmp(name, "glShaderSource") == 0 &&
-        (g_fixScalarFragOut || g_fixNanDecode)) {
+        (g_fixScalarFragOut || g_fixNanDecode || g_fixGpu4Ext)) {
         FnShaderSource real = __atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE);
         if (real == NULL) {
             __atomic_store_n(&g_realShaderSource, (FnShaderSource)p, __ATOMIC_RELEASE);

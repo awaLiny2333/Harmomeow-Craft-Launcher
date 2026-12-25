@@ -19,6 +19,8 @@ typedef struct {
     size_t len;          /* length without the trailing NUL */
     int scalar_promoted; /* 1 when the Iris 1.4.5 centerDepth rewrite ran */
     int nan_guards;      /* number of Spheremap decode guards inserted */
+    int gpu4_ext;        /* 1 when the GL_EXT_gpu_shader4 header was injected */
+    int gpu4_mode;       /* 0 none, 1 comment slot, 2 blank slot, 3 inserted */
 } MeowShaderRewrite;
 
 /*
@@ -29,13 +31,20 @@ typedef struct {
  *             discarded by GL).
  * fix_nan:    insert `if (f > 4.0) return vec3(0.0);` after Spheremap
  *             decode's `float f = dot(fenc, fenc);` (returns vec3 only).
+ * fix_gpu4:   for `#version 110/120` sources that declare `flat` or
+ *             `noperspective` on `varying`, inject
+ *             `#extension GL_EXT_gpu_shader4 : enable` after the version line.
+ *             This is the compatibility-profile extension that adds the
+ *             GLSL 1.30 interpolation qualifiers to GLSL 1.10/1.20; it keeps
+ *             `__VERSION__` and legacy built-ins intact. Only run it on a
+ *             Compatibility context (the guard checks the profile).
  *
  * Returns 1 and fills *out when the source changed (caller frees with
  * meow_shader_rewrite_free). Returns 0 and leaves *out zeroed when unchanged
  * or when no safe rewrite applies. Allocation failures also return 0.
  */
 int meow_shader_rewrite(const char *source, size_t len,
-                        int fix_scalar, int fix_nan,
+                        int fix_scalar, int fix_nan, int fix_gpu4,
                         MeowShaderRewrite *out);
 
 void meow_shader_rewrite_free(MeowShaderRewrite *out);
