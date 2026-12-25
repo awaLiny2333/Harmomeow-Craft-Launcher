@@ -1096,9 +1096,10 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
             if (rewrite.gpu4_ext &&
                 !__atomic_exchange_n(&g_loggedGpu4Ext, 1, __ATOMIC_RELAXED)) {
                 OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                             "guard: injected GL_EXT_gpu_shader4 for legacy #version 120 "
-                             "flat/noperspective varying (BSL gbuffers_basic compatibility; "
-                             "MEOW_FIX_EXT_GPU_SHADER4=0 disables)");
+                             "guard: injected GL_EXT_gpu_shader4 for legacy #version 110/120 "
+                             "flat/noperspective varying (mode=%{public}d; "
+                             "MEOW_FIX_EXT_GPU_SHADER4=0 disables)",
+                             rewrite.gpu4_mode);
             }
             const char *arr[1] = { rewrite.data };
             int outLen = (int)rewrite.len;

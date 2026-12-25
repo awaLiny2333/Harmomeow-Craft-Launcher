@@ -437,6 +437,16 @@ int main(void) {
         CHECK(r.data != NULL && r.gpu4_ext == 1, "gpu4 noperspective accepted");
         meow_shader_rewrite_free(&r);
 
+        r = run_flags("#version 120\nnoperspective centroid varying vec4 c;\n", 1, 1, 1);
+        CHECK(r.data != NULL && r.gpu4_ext == 1,
+              "gpu4 noperspective centroid accepted");
+        meow_shader_rewrite_free(&r);
+
+        r = run_flags("#version 120\ncentroid noperspective varying vec4 c;\n", 1, 1, 1);
+        CHECK(r.data != NULL && r.gpu4_ext == 1,
+              "gpu4 prefix centroid + noperspective accepted");
+        meow_shader_rewrite_free(&r);
+
         r = run_flags("#version 120\ninvariant flat varying vec4 c;\n", 1, 1, 1);
         CHECK(r.data != NULL && r.gpu4_ext == 1, "gpu4 invariant flat accepted");
         meow_shader_rewrite_free(&r);
@@ -513,6 +523,37 @@ int main(void) {
             "#version 120\nflat centroid varying vec4 c;\n");
         check_gpu4_unchanged("gpu4 centroid+flat untouched",
             "#version 120\ncentroid flat varying vec4 c;\n");
+        check_gpu4_unchanged("gpu4 flat+noperspective untouched",
+            "#version 120\nflat noperspective varying vec4 c;\n");
+        check_gpu4_unchanged("gpu4 noperspective+flat untouched",
+            "#version 120\nnoperspective flat varying vec4 c;\n");
+        check_gpu4_unchanged("gpu4 duplicate flat untouched",
+            "#version 120\nflat flat varying vec4 c;\n");
+        check_gpu4_unchanged("gpu4 duplicate noperspective untouched",
+            "#version 120\nnoperspective noperspective varying vec4 c;\n");
+        /* GLSL splices backslash-newline before comment removal: the next line
+         * is still part of the // comment and must not trigger the rewrite. */
+        {
+            static const char kLineCont[] =
+                "#version 120\n"
+                "// keep going \\" "\n"
+                "flat varying vec4 c;\n"
+                "float uvec2 = 1.0;\n"
+                "void main() {}\n";
+            check_gpu4_unchanged("gpu4 // continuation untouched", kLineCont);
+            static const char kLineContCrlf[] =
+                "#version 120\r\n"
+                "// keep going \\" "\r\n"
+                "flat varying vec4 c;\r\n"
+                "float uvec2 = 1.0;\r\n"
+                "void main() {}\r\n";
+            check_gpu4_unchanged("gpu4 // CRLF continuation untouched", kLineContCrlf);
+        }
+        /* Preprocessor directive lines are not GLSL declarations. */
+        check_gpu4_unchanged("gpu4 #pragma flat varying untouched",
+            "#version 120\n#pragma foo flat varying bar\nvoid main() {}\n");
+        check_gpu4_unchanged("gpu4 #pragma noperspective untouched",
+            "#version 120\n#pragma noperspective centroid varying\nvoid main() {}\n");
         check_gpu4_unchanged("gpu4 version+profile untouched",
             "#version 120 compatibility\nflat varying vec4 c;\n");
     }

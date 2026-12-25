@@ -86,7 +86,28 @@ static char *copy_without_comments(const char *src, size_t len) {
             out[i] = ' ';
             out[i + 1] = ' ';
             i += 2;
-            while (i < len && src[i] != '\n') {
+            /* GLSL splices a backslash-newline before comment removal, so a
+             * `// ... \` comment continues on the next physical line. Keep the
+             * newline characters (line numbers stay stable), mark the continued
+             * line as comment too, and only stop at an unspliced newline. */
+            while (i < len) {
+                if (src[i] == '\\' && i + 1 < len && src[i + 1] == '\n') {
+                    out[i] = ' ';
+                    out[i + 1] = '\n';
+                    i += 2;
+                    continue;
+                }
+                if (src[i] == '\\' && i + 2 < len &&
+                    src[i + 1] == '\r' && src[i + 2] == '\n') {
+                    out[i] = ' ';
+                    out[i + 1] = '\r';
+                    out[i + 2] = '\n';
+                    i += 3;
+                    continue;
+                }
+                if (src[i] == '\n' || src[i] == '\r') {
+                    break;
+                }
                 out[i] = ' ';
                 i++;
             }
@@ -590,11 +611,17 @@ static int gpu4_prefix_has_centroid(const char *code, size_t pos) {
 
 /* After a flat/noperspective token, scan the rest of the qualifier list.
  * Returns 1 only when the declaration reaches `varying`; flags centroid and
- * any unexpected token. */
+ * any unexpected token. Tracks both interpolation qualifiers so illegal
+ * combinations (`flat noperspective`, duplicate interpolation qualifiers) are
+ * rejected; `noperspective centroid` remains legal. */
 static int gpu4_forward_qualifiers(const char *code, size_t len, size_t pos,
-                                   int *saw_centroid, int *saw_varying) {
+                                   int first_is_flat, int *saw_centroid,
+                                   int *saw_flat, int *saw_noper,
+                                   int *saw_varying) {
     size_t p = pos;
     *saw_centroid = 0;
+    *saw_flat = first_is_flat;
+    *saw_noper = first_is_flat ? 0 : 1;
     *saw_varying = 0;
     for (;;) {
         while (p < len && is_glsl_space(code[p])) {
@@ -614,22 +641,59 @@ static int gpu4_forward_qualifiers(const char *code, size_t len, size_t pos,
         }
         if (n == 8 && memcmp(code + p, "centroid", 8) == 0) {
             *saw_centroid = 1;
-        } else if (!((n == 9 && memcmp(code + p, "invariant", 9) == 0) ||
-                     (n == 4 && memcmp(code + p, "flat", 4) == 0) ||
-                     (n == 13 && memcmp(code + p, "noperspective", 13) == 0))) {
+        } else if (n == 9 && memcmp(code + p, "invariant", 9) == 0) {
+            /* allowed alongside either interpolation qualifier */
+        } else if (n == 4 && memcmp(code + p, "flat", 4) == 0) {
+            if (*saw_flat) {
+                return 0;
+            }
+            *saw_flat = 1;
+            if (*saw_noper) {
+                return 0;
+            }
+        } else if (n == 13 && memcmp(code + p, "noperspective", 13) == 0) {
+            if (*saw_noper) {
+                return 0;
+            }
+            *saw_noper = 1;
+            if (*saw_flat) {
+                return 0;
+            }
+        } else {
             return 0;
         }
         p = q;
     }
 }
 
+/* True when the physical line containing `pos` is a preprocessor directive
+ * (`#pragma`, `#version`, `#extension`, ...). Comments are already spaces. */
+static int gpu4_line_is_directive(const char *code, size_t len, size_t pos) {
+    size_t ls = pos;
+    while (ls > 0 && code[ls - 1] != '\n' && code[ls - 1] != '\r') {
+        ls--;
+    }
+    size_t p = ls;
+    while (p < len && (code[p] == ' ' || code[p] == '\t')) {
+        p++;
+    }
+    return p < len && code[p] == '#';
+}
+
 /* Returns 1 when at least one flat/noperspective token is an interpolation
  * qualifier on a `varying` declaration and none is used as an identifier,
- * `flat out/in`, or combined with centroid. */
+ * `flat out/in`, or combined illegally (`flat` with `centroid`, `flat` with
+ * `noperspective`, or duplicates). `noperspective centroid` is accepted.
+ * Preprocessor directive lines (e.g. `#pragma`) are skipped: their words are not
+ * GLSL declarations. */
 static int gpu4_scan_qualifiers(const char *code, size_t len) {
     int needed = 0;
     size_t i = 0;
     while (i < len) {
+        if (gpu4_line_is_directive(code, len, i)) {
+            i = gpu4_next_line(code, len, gpu4_line_end(code, len, i));
+            continue;
+        }
         if (!is_glsl_ident(code[i]) || (i > 0 && is_glsl_ident(code[i - 1]))) {
             i++;
             continue;
@@ -650,12 +714,15 @@ static int gpu4_scan_qualifiers(const char *code, size_t len) {
                 return 0;
             }
             int saw_centroid = 0;
+            int saw_flat = 0;
+            int saw_noper = 0;
             int saw_varying = 0;
-            if (!gpu4_forward_qualifiers(code, len, j, &saw_centroid, &saw_varying)) {
+            if (!gpu4_forward_qualifiers(code, len, j, is_flat, &saw_centroid,
+                                         &saw_flat, &saw_noper, &saw_varying)) {
                 return 0;
             }
-            if (!saw_varying || saw_centroid ||
-                gpu4_prefix_has_centroid(code, i)) {
+            if (!saw_varying || (saw_flat && saw_noper) ||
+                (saw_flat && (saw_centroid || gpu4_prefix_has_centroid(code, i)))) {
                 return 0;
             }
             needed = 1;
