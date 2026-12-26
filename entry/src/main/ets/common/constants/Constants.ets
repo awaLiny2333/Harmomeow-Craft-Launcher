@@ -14,6 +14,12 @@ export const LOG_DOMAIN: number = 0x0001;
 // 只在本应用内发布/订阅（发布方与订阅方都按 bundleName 限定）。
 export const COMMON_EVENT_ACCOUNTS_CHANGED: string = 'meow.liny.craft.awa.event.accounts_changed';
 
+// 测试/自动化：把正在运行的游戏窗口移到指定 display（主进程收到 want 后发布，:game 进程订阅）。
+// 只在本应用内发布/订阅；payload = { displayId: number }。
+export const COMMON_EVENT_MOVE_GAME_DISPLAY: string = 'meow.liny.craft.awa.event.move_game_display';
+export const WANT_PARAM_GAME_DISPLAY_ID: string = 'gameDisplayId';
+export const WANT_PARAM_MOVE_GAME_DISPLAY: string = 'moveGameDisplayId';
+
 // 路由：loadContent 使用的页面路径。路径与 main_pages.json 中注册的页面一一对应，
 // 修改页面结构时需同步此处与资源文件。
 export const ROUTE_INDEX: string = 'pages/Index';

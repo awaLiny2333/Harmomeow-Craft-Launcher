@@ -15,9 +15,12 @@
 
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { BusinessError } from '@kit.BasicServicesKit';
-import { window } from '@kit.ArkUI';
-import { IMMERSIVE_STATE, LOG_DOMAIN } from '../common/constants/Constants';
+import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
+import { display, window } from '@kit.ArkUI';
+import {
+  COMMON_EVENT_MOVE_GAME_DISPLAY, IMMERSIVE_STATE, LOG_DOMAIN
+} from '../common/constants/Constants';
+import { WINDOW_DEFAULT_X, WINDOW_DEFAULT_Y } from '../common/constants/LaunchDefaults';
 import { gameLaunchParams, setGameLaunchParams } from '../common/state/GameLaunchParams';
 import { notifyWindowActive } from '../common/state/JvmLauncher';
 import { GAME_ROUTE } from '../common/constants/LaunchContract';
@@ -37,6 +40,8 @@ export default class GameAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
   /** 诊断日志去重：记录上一次打印的事件 type（首见 / 变化才打，低频不刷屏）。 */
   private lastLoggedWinEvent: number = -1;
+  /** 跨屏移动事件订阅（主进程 want → common event → 本进程移动游戏窗）。 */
+  private moveDisplaySubscriber: commonEventManager.CommonEventSubscriber | null = null;
 
   /** 窗口级获焦/失焦回调（保存引用，供销毁时 off 使用）。 */
   private winEventCb: (ev: window.WindowEventType) => void = (ev: window.WindowEventType): void => {
@@ -92,7 +97,77 @@ export default class GameAbility extends UIAbility {
       this.applyWindowTitle(windowStage);
       // 焦点是窗口粒度：按官方推荐在窗口级监听。详见 IMPL-window-event.md。
       this.registerFocus(windowStage);
+      this.subscribeMoveDisplay();
     });
+  }
+
+  /** 订阅"把运行中的游戏窗口移到指定 display"的应用内事件；发送方见 EntryAbility.onNewWant。 */
+  private subscribeMoveDisplay(): void {
+    try {
+      const info: commonEventManager.CommonEventSubscribeInfo = {
+        events: [COMMON_EVENT_MOVE_GAME_DISPLAY],
+        publisherBundleName: this.context.abilityInfo.bundleName,
+      };
+      const subscriber = commonEventManager.createSubscriberSync(info);
+      commonEventManager.subscribe(subscriber,
+        (err: BusinessError, data: commonEventManager.CommonEventData) => {
+          if (err) {
+            hilog.warn(LOG_DOMAIN, LOG_TAG, 'move-display event err: %{public}s', JSON.stringify(err));
+            return;
+          }
+          const params: Record<string, Object> | undefined =
+            data.parameters as Record<string, Object> | undefined;
+          const raw: Object | undefined = params?.displayId;
+          const target = Number(raw);
+          if (!Number.isFinite(target)) {
+            hilog.warn(LOG_DOMAIN, LOG_TAG, 'move-display event invalid payload: %{public}s',
+              JSON.stringify(data.parameters ?? {}));
+            return;
+          }
+          this.moveToDisplay(Math.trunc(target));
+        });
+      this.moveDisplaySubscriber = subscriber;
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'move-display event subscribed');
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'move-display subscribe failed: %{public}s',
+        (e as Error).message);
+    }
+  }
+
+  /** 在自由窗口（非最大化/全屏）下把游戏窗口移到目标 display；坐标相对目标屏左上角。 */
+  private moveToDisplay(displayId: number): void {
+    const win: window.Window | null = this.mainWindow;
+    if (win === null) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'move-display ignored: main window not ready yet');
+      return;
+    }
+    try {
+      display.getDisplayByIdSync(displayId);
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'move-display ignored: display %{public}d not found', displayId);
+      return;
+    }
+    try {
+      const config: window.MoveConfiguration = { displayId: displayId };
+      win.moveWindowToAsync(WINDOW_DEFAULT_X, WINDOW_DEFAULT_Y, config)
+        .then(() => {
+          try {
+            const props = win.getWindowProperties();
+            hilog.info(LOG_DOMAIN, LOG_TAG, 'moved game window -> display=%{public}d (%{public}d,%{public}d)',
+              props.displayId ?? -1, props.windowRect.left, props.windowRect.top);
+          } catch (e) {
+            hilog.warn(LOG_DOMAIN, LOG_TAG, 'moved game window, props read failed: %{public}s',
+              (e as Error).message);
+          }
+        })
+        .catch((e: BusinessError) => {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, 'moveToDisplay(%{public}d) failed: %{public}s',
+            displayId, JSON.stringify(e));
+        });
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'moveToDisplay(%{public}d) threw: %{public}s',
+        displayId, (e as Error).message);
+    }
   }
 
   /**
@@ -179,6 +254,15 @@ export default class GameAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    if (this.moveDisplaySubscriber !== null) {
+      try {
+        commonEventManager.unsubscribe(this.moveDisplaySubscriber);
+      } catch (e) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'move-display unsubscribe failed: %{public}s',
+          (e as Error).message);
+      }
+      this.moveDisplaySubscriber = null;
+    }
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s', 'GameAbility onDestroy');
   }
 }

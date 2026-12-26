@@ -18,7 +18,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { window, ThemeControl } from '@kit.ArkUI';
 import {
-  COMMON_EVENT_ACCOUNTS_CHANGED, IMMERSIVE_STATE, LOG_DOMAIN, ROUTE_INDEX, WINDOW_DECOR_HEIGHT
+  COMMON_EVENT_ACCOUNTS_CHANGED, COMMON_EVENT_MOVE_GAME_DISPLAY, IMMERSIVE_STATE, LOG_DOMAIN,
+  ROUTE_INDEX, WANT_PARAM_GAME_DISPLAY_ID, WANT_PARAM_MOVE_GAME_DISPLAY, WINDOW_DECOR_HEIGHT
 } from '../common/constants/Constants';
 import { MEOW_THEME } from '../common/theme/AppTheme';
 import { windowHolder } from '../common/state/WindowHolder';
@@ -50,7 +51,62 @@ export default class EntryAbility extends UIAbility {
     }
     // 供独立游戏窗口（startAbility 第二 UIAbility）使用
     windowHolder.init(this.context);
+    this.applyLaunchParams(want, 'onCreate');
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s', 'Ability onCreate');
+  }
+
+  /**
+   * 测试/自动化入口（want 整数参数，见设备操作测试指南）：
+   * - gameDisplayId N：下一次从启动器打开游戏窗口时放到 display N（0=主屏，1=扩展屏）。
+   * - moveGameDisplayId N：把已在运行的游戏窗口移到 display N（经应用内 common event 通知 :game）。
+   * 无参数时保持默认主屏。仅用于设备测试/调试，不改变启动器 UI。
+   */
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s', 'Ability onNewWant');
+    this.applyLaunchParams(want, 'onNewWant');
+  }
+
+  private applyLaunchParams(want: Want, source: string): void {
+    const params = want.parameters as Record<string, Object> | undefined;
+    if (params === undefined) {
+      return;
+    }
+    const target = params[WANT_PARAM_GAME_DISPLAY_ID];
+    if (target !== undefined) {
+      windowHolder.setTargetDisplayId(Number(target));
+      hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s gameDisplayId=%{public}s (target=%{public}d)',
+        source, String(target), windowHolder.getTargetDisplayId());
+    }
+    const move = params[WANT_PARAM_MOVE_GAME_DISPLAY];
+    if (move !== undefined) {
+      this.requestMoveGameDisplay(Number(move), source);
+    }
+  }
+
+  private requestMoveGameDisplay(displayId: number, source: string): void {
+    if (!Number.isFinite(displayId) || Math.floor(displayId) !== displayId || displayId < 0) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '%{public}s ignore invalid moveGameDisplayId=%{public}s',
+        source, String(displayId));
+      return;
+    }
+    try {
+      const data: commonEventManager.CommonEventPublishData = {
+        bundleName: this.context.abilityInfo.bundleName,
+        parameters: { displayId: displayId },
+      };
+      commonEventManager.publish(COMMON_EVENT_MOVE_GAME_DISPLAY, data, (err: BusinessError) => {
+        if (err) {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, '%{public}s move-game-display event failed: %{public}s',
+            source, JSON.stringify(err));
+        } else {
+          hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s move-game-display event sent -> display %{public}d',
+            source, displayId);
+        }
+      });
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '%{public}s move-game-display publish threw: %{public}s',
+        source, (e as Error).message);
+    }
   }
 
   onDestroy(): void {

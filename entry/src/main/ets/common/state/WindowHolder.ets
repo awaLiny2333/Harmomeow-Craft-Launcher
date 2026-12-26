@@ -1,6 +1,7 @@
 import { common, Want } from '@kit.AbilityKit';
 import { bundleManager } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { display } from '@kit.ArkUI';
 import { GameLaunchParams } from './GameLaunchParams';
 import { ENTRY_MODULE, GAME_ABILITY } from '../constants/LaunchContract';
 
@@ -22,10 +23,32 @@ const LOG_TAG = 'WindowHolder';
  */
 class WindowHolder {
   private context: common.UIAbilityContext | null = null;
+  /** 下一次打开游戏窗口的目标 display；默认 0（主屏）。由 EntryAbility 的 want 参数设置。 */
+  private targetDisplayId: number = 0;
 
   /** EntryAbility.onCreate 注入。 */
   init(context: common.UIAbilityContext): void {
     this.context = context;
+  }
+
+  /** 设置下一次打开游戏窗口的显示器；不存在的 display 忽略并保留原值。 */
+  setTargetDisplayId(displayId: number): void {
+    if (!Number.isFinite(displayId) || Math.floor(displayId) !== displayId || displayId < 0) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'ignore invalid target displayId=%{public}s', String(displayId));
+      return;
+    }
+    try {
+      display.getDisplayByIdSync(displayId);
+      this.targetDisplayId = displayId;
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'target game display set to %{public}d', displayId);
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'target display %{public}d not found; keep %{public}d',
+        displayId, this.targetDisplayId);
+    }
+  }
+
+  getTargetDisplayId(): number {
+    return this.targetDisplayId;
   }
 
   /**
@@ -39,6 +62,13 @@ class WindowHolder {
       hilog.error(LOG_DOMAIN, LOG_TAG, 'UIAbilityContext not initialized');
       return false;
     }
+    let displayId: number = this.targetDisplayId;
+    try {
+      display.getDisplayByIdSync(displayId);
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'target display %{public}d unavailable; fallback 0', displayId);
+      displayId = 0;
+    }
     const want: Want = {
       bundleName: ctx.abilityInfo.bundleName,
       moduleName: ENTRY_MODULE,
@@ -51,7 +81,7 @@ class WindowHolder {
     };
     try {
       await ctx.startAbility(want, {
-        displayId: 0,
+        displayId: displayId,
         windowLeft: left,
         windowTop: top,
         windowWidth: width,
@@ -61,7 +91,7 @@ class WindowHolder {
           bundleManager.SupportWindowMode.FULL_SCREEN,
         ],
       });
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'GameAbility started (independent window)');
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'GameAbility started (independent window, display=%{public}d)', displayId);
       return true;
     } catch (e) {
       hilog.error(LOG_DOMAIN, LOG_TAG, 'startAbility failed: %{public}s', JSON.stringify(e));
