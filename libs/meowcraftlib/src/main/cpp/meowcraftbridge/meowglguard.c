@@ -228,6 +228,8 @@ static void *meow_gl_current_context(void) {
 }
 #define MEOW_QUADS_CURRENT_CTX meow_gl_current_context
 
+#include "meowglperf.h"
+#define MEOW_PERF_HOOKS 1
 #include "meowglquads.h"
 
 static FnTexSubImage2D g_realTexSubImage2D = NULL;
@@ -699,6 +701,7 @@ static void meow_gl_TexSubImage2D(unsigned int target, int level, int xoff, int 
     if (g_realTexSubImage2D == NULL) {
         return;
     }
+    perf_note_tex_upload(target);
     meow_gl_sync_before_upload();
     g_realTexSubImage2D(target, level, xoff, yoff, w, h, format, type, pixels);
     meow_gl_sync_after_upload();
@@ -710,6 +713,7 @@ static void meow_gl_TexImage2D(unsigned int target, int level, int internalforma
     if (g_realTexImage2D == NULL) {
         return;
     }
+    perf_note_tex_upload(target);
     unsigned int ifmt = (unsigned int)internalformat;
     if (target == MEOW_GL_TEXTURE_2D && level == 0 && pixels == NULL) {
         ifmt = meow_snorm_apply(ifmt, MEOW_SNORM_ALLOC_TEX_IMAGE, format, type);
@@ -724,6 +728,7 @@ static void meow_gl_TexStorage2D(unsigned int target, int levels, unsigned int i
     if (g_realTexStorage2D == NULL) {
         return;
     }
+    perf_note_tex_upload(target);
     if (target == MEOW_GL_TEXTURE_2D) {
         internalformat = meow_snorm_apply(internalformat, MEOW_SNORM_ALLOC_TEX_STORAGE, 0, 0);
     }
@@ -928,6 +933,7 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     }
 #endif
     quads_init();
+    perf_init();
     g_realTexSubImage2D = (FnTexSubImage2D)dlsym(h, "glTexSubImage2D");
     g_realTexImage2D = (FnTexImage2D)dlsym(h, "glTexImage2D");
     g_realTexImage1D = (FnTexImage1D)dlsym(h, "glTexImage1D");
@@ -1134,20 +1140,30 @@ static GlProc meow_gl_guard_resolve(const char *name) {
     /* Wrap draw/quads state entries first so the "unwrapped" diagnostic below only
      * reports entries that really pass through without any guard coverage. */
     GlProc q = quads_wrap(name, p);
+    if (q == p) {
+        q = perf_wrap(name, p);
+    }
     /* Client-memory texture uploads: only wrap when glthread sync is actually active.
      * A12 SNORM allocation remapping has its own switch and must also wrap with
      * SYNC_NONE / glthread off; MEOW_FIX_SNORM_RT=0 installs no A12 trampolines. */
     const int sync_wrap = g_glthread && g_syncMode != SYNC_NONE;
     const int snorm_wrap = g_snormMode != MEOW_SNORM_FORCE_OFF;
-    if (sync_wrap || snorm_wrap) {
+    if (sync_wrap || snorm_wrap || g_perf_skip_clear) {
         if (strcmp(name, "glTexImage2D") == 0 && g_realTexImage2D != NULL) {
             return (GlProc)meow_gl_TexImage2D;
         }
     }
-    if (snorm_wrap) {
+    if (snorm_wrap || g_perf_skip_clear) {
         if (strcmp(name, "glTexStorage2D") == 0 && g_realTexStorage2D != NULL) {
             return (GlProc)meow_gl_TexStorage2D;
         }
+    }
+    if (g_perf_skip_clear && !sync_wrap) {
+        if (strcmp(name, "glTexSubImage2D") == 0 && g_realTexSubImage2D != NULL) {
+            return (GlProc)meow_gl_TexSubImage2D;
+        }
+    }
+    if (snorm_wrap) {
         if (strcmp(name, "glRenderbufferStorage") == 0 && g_realRenderbufferStorage != NULL) {
             return (GlProc)meow_gl_RenderbufferStorage;
         }
