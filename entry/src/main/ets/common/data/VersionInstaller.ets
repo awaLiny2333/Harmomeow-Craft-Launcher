@@ -8,7 +8,7 @@ import { DEFAULT_LIBRARY_URL, DOWNLOAD_CONCURRENCY, ENV_OS_ARCH, ENV_OS_BITS, EN
   LEGACY_INDEX_URL_PREFIX, MOJANG_RESOURCES, NEOFORGE_RELEASES, SOURCE_OFFICIAL,
   fabricLaunchMetaCandidates, fabricLoaderListCandidates, fileCandidates, forgeBmclListUrl,
   forgeInstallerCandidates, forgeMetadataCandidates, manifestCandidates,
-  neoforgeInstallerCandidates } from '../constants/DownloadContract';
+  neoforgeInstallerCandidates, resolveDownloadConcurrency } from '../constants/DownloadContract';
 import { ASSET_HASH_PREFIX_LENGTH, assetObjectPath, assetsIndexesDir, FORGE_INSTALLER_DIR, librariesDir,
   NEO_INSTALLER_DIR, NEO_JVM_RESULT, NEO_JVM_TOOL_LOG, versionDir, versionJarPath,
   versionJsonPath } from '../constants/Paths';
@@ -589,7 +589,8 @@ const PROGRESS_TAIL_BYTES: number = 1;
 async function runDownloads(items: DownloadItem[], source: string,
   onCount: (done: number, total: number) => void,
   onCurrent: (label: string) => void,
-  onBytes: (done: number, total: number) => void): Promise<void> {
+  onBytes: (done: number, total: number) => void,
+  concurrency: number = DOWNLOAD_CONCURRENCY): Promise<void> {
   // 防御性去重：同一 destPath 只能有一个下载任务（否则并发写同一 .part → 互相截断/损坏）。
   const unique: DownloadItem[] = [];
   const seenPaths: Set<string> = new Set<string>();
@@ -601,6 +602,10 @@ async function runDownloads(items: DownloadItem[], source: string,
     unique.push(it);
   }
   const total = unique.length;
+  const effectiveConcurrency = resolveDownloadConcurrency(concurrency);
+  hilog.info(LOG_DOMAIN, LOG_TAG,
+    'download batch start: items=%{public}d concurrency=%{public}d source=%{public}s',
+    total, effectiveConcurrency, source);
 
   // ---- 批次聚合状态（局部变量，随本次调用销毁）----
   // 口径：bytesDone = settled + inflightSum + unknownSum；bytesTotal = knownTotal + unknownSum。
@@ -735,7 +740,7 @@ async function runDownloads(items: DownloadItem[], source: string,
     }
   };
   const workers: Promise<void>[] = [];
-  const count = Math.min(DOWNLOAD_CONCURRENCY, total);
+  const count = Math.min(effectiveConcurrency, total);
   for (let i = 0; i < count; i++) {
     workers.push(worker());
   }
@@ -852,7 +857,8 @@ export async function installVersion(gameRoot: string, remote: RemoteVersion, so
   onPhase: (phase: number) => void,
   onCount: (done: number, total: number) => void,
   onCurrent: (label: string) => void,
-  onBytes: (done: number, total: number) => void): Promise<void> {
+  onBytes: (done: number, total: number) => void,
+  concurrency: number = DOWNLOAD_CONCURRENCY): Promise<void> {
   if (!isValidInstanceName(instanceName)) {
     throw new Error('invalid instance name');
   }
@@ -885,7 +891,7 @@ export async function installVersion(gameRoot: string, remote: RemoteVersion, so
   if (indexItem !== null) {
     files.push(indexItem);
   }
-  await runDownloads(files, source, onCount, onCurrent, onBytes);
+  await runDownloads(files, source, onCount, onCurrent, onBytes, concurrency);
 
   // 第二批：资源对象（依赖已下好的资源索引）
   const assetId = (versionJson.assetIndex?.id ?? '').length > 0
@@ -901,7 +907,7 @@ export async function installVersion(gameRoot: string, remote: RemoteVersion, so
       index = {};
     }
     const objects = assetObjectItems(gameRoot, index);
-    await runDownloads(objects, source, onCount, onCurrent, onBytes);
+    await runDownloads(objects, source, onCount, onCurrent, onBytes, concurrency);
   }
 
   // 最后写版本清单：扫描器只认这个文件，保证不出现"半装被识别"的版本
@@ -1050,7 +1056,8 @@ export async function installFabricVersion(gameRoot: string, gameRemote: RemoteV
   onPhase: (phase: number) => void,
   onCount: (done: number, total: number) => void,
   onCurrent: (label: string) => void,
-  onBytes: (done: number, total: number) => void): Promise<void> {
+  onBytes: (done: number, total: number) => void,
+  concurrency: number = DOWNLOAD_CONCURRENCY): Promise<void> {
   if (!isValidInstanceName(instanceName)) {
     throw new Error('invalid instance name');
   }
@@ -1094,7 +1101,7 @@ export async function installFabricVersion(gameRoot: string, gameRemote: RemoteV
   if (indexItem !== null) {
     files.push(indexItem);
   }
-  await runDownloads(files, loaderSource, onCount, onCurrent, onBytes);
+  await runDownloads(files, loaderSource, onCount, onCurrent, onBytes, concurrency);
 
   // 4) 资源对象（依赖已下好的索引；Fabric 源）
   const assetId = (vanilla.assetIndex?.id ?? '').length > 0
@@ -1108,7 +1115,7 @@ export async function installFabricVersion(gameRoot: string, gameRemote: RemoteV
     } catch {
       index = {};
     }
-    await runDownloads(assetObjectItems(gameRoot, index), loaderSource, onCount, onCurrent, onBytes);
+    await runDownloads(assetObjectItems(gameRoot, index), loaderSource, onCount, onCurrent, onBytes, concurrency);
   }
 
   // 5) Fabric 库（Fabric 源；maven.fabricmc.net → 镜像/官方）
@@ -1120,7 +1127,7 @@ export async function installFabricVersion(gameRoot: string, gameRemote: RemoteV
       fabricItems.push(item);
     }
   }
-  await runDownloads(fabricItems, loaderSource, onCount, onCurrent, onBytes);
+  await runDownloads(fabricItems, loaderSource, onCount, onCurrent, onBytes, concurrency);
 
   // 6) 写清单：顶层扁平化 + patches[game,fabric]
   onPhase(PHASE_WRITE);
@@ -1145,7 +1152,8 @@ export async function updateFabricVersion(gameRoot: string, instanceId: string,
   gameVersion: string, targetLoader: string, loaderSource: string,
   onCount: (done: number, total: number) => void,
   onCurrent: (label: string) => void,
-  onBytes: (done: number, total: number) => void): Promise<void> {
+  onBytes: (done: number, total: number) => void,
+  concurrency: number = DOWNLOAD_CONCURRENCY): Promise<void> {
   if (!isValidInstanceName(instanceId)) {
     throw new Error('invalid instance name');
   }
@@ -1212,7 +1220,7 @@ export async function updateFabricVersion(gameRoot: string, instanceId: string,
       items.push(item);
     }
   }
-  await runDownloads(items, loaderSource, onCount, onCurrent, onBytes);
+  await runDownloads(items, loaderSource, onCount, onCurrent, onBytes, concurrency);
 
   // 顶层库 = 原有顶层库去掉旧 fabric 补丁库 + 新 fabric 补丁库。
   // 匹配优先按完整 JSON（同一来源写入的条目逐字段一致），兜底按 maven 名，兼容外部写回的清单。
@@ -1446,7 +1454,8 @@ export async function installNeoForgeVersion(ctx: common.UIAbilityContext, gameR
   onPhase: (phase: number) => void,
   onCount: (done: number, total: number) => void,
   onCurrent: (label: string) => void,
-  onBytes: (done: number, total: number) => void): Promise<void> {
+  onBytes: (done: number, total: number) => void,
+  concurrency: number = DOWNLOAD_CONCURRENCY): Promise<void> {
   if (!isValidInstanceName(instanceName)) {
     throw new Error('invalid instance name');
   }
@@ -1586,7 +1595,7 @@ export async function installNeoForgeVersion(ctx: common.UIAbilityContext, gameR
       files.push(newItem(e.fileName, [`${NEOFORGE_RELEASES}${e.relPath}`], dest, '', 0));
     }
   }
-  await runDownloads(files, loaderSource, onCount, onCurrent, onBytes);
+  await runDownloads(files, loaderSource, onCount, onCurrent, onBytes, concurrency);
 
   // 4) 资源对象（依赖已下好的索引；NeoForge 源）
   const assetId = (vanilla.assetIndex?.id ?? '').length > 0
@@ -1600,7 +1609,7 @@ export async function installNeoForgeVersion(ctx: common.UIAbilityContext, gameR
     } catch {
       index = {};
     }
-    await runDownloads(assetObjectItems(gameRoot, index), loaderSource, onCount, onCurrent, onBytes);
+    await runDownloads(assetObjectItems(gameRoot, index), loaderSource, onCount, onCurrent, onBytes, concurrency);
   }
 
   // 5) processor 链：installer 只当数据容器，按 profile 顺序执行工具，产出 patched client jar。
@@ -2555,7 +2564,8 @@ export async function installForgeVersion(ctx: common.UIAbilityContext, gameRoot
   onPhase: (phase: number) => void,
   onCount: (done: number, total: number) => void,
   onCurrent: (label: string) => void,
-  onBytes: (done: number, total: number) => void): Promise<void> {
+  onBytes: (done: number, total: number) => void,
+  concurrency: number = DOWNLOAD_CONCURRENCY): Promise<void> {
   if (!isValidInstanceName(instanceName)) {
     throw new Error('invalid instance name');
   }
@@ -2656,7 +2666,7 @@ export async function installForgeVersion(ctx: common.UIAbilityContext, gameRoot
     hilog.info(LOG_DOMAIN, LOG_TAG, 'forge spec+processors form (client=%{public}d); delegating to new chain',
       forgeClientProcessorCount(profile));
     await installForgeNewVersion(ctx, gameRoot, gameRootUri, gameRemote, loaderVersion, instanceName,
-      loaderSource, cacheDir, jreId, onPhase, onCount, onCurrent, onBytes);
+      loaderSource, cacheDir, jreId, onPhase, onCount, onCurrent, onBytes, concurrency);
     return;
   }
   if (form === FORGE_FORM_UNSUPPORTED) {
@@ -2762,7 +2772,7 @@ export async function installForgeVersion(ctx: common.UIAbilityContext, gameRoot
       files.push(item);
     }
   }
-  await runDownloads(files, loaderSource, onCount, onCurrent, onBytes);
+  await runDownloads(files, loaderSource, onCount, onCurrent, onBytes, concurrency);
 
   // 7) 资源对象（依赖已下好的索引；Forge 源）
   const assetId = (vanilla.assetIndex?.id ?? '').length > 0
@@ -2776,7 +2786,7 @@ export async function installForgeVersion(ctx: common.UIAbilityContext, gameRoot
     } catch {
       index = {};
     }
-    await runDownloads(assetObjectItems(gameRoot, index), loaderSource, onCount, onCurrent, onBytes);
+    await runDownloads(assetObjectItems(gameRoot, index), loaderSource, onCount, onCurrent, onBytes, concurrency);
   }
 
   // 8) 写清单：顶层扁平 + patches[game, forge]
@@ -2818,7 +2828,8 @@ export async function installForgeNewVersion(ctx: common.UIAbilityContext, gameR
   onPhase: (phase: number) => void,
   onCount: (done: number, total: number) => void,
   onCurrent: (label: string) => void,
-  onBytes: (done: number, total: number) => void): Promise<void> {
+  onBytes: (done: number, total: number) => void,
+  concurrency: number = DOWNLOAD_CONCURRENCY): Promise<void> {
   if (!isValidInstanceName(instanceName)) {
     throw new Error('invalid instance name');
   }
@@ -2949,7 +2960,7 @@ export async function installForgeNewVersion(ctx: common.UIAbilityContext, gameR
       files.push(item);
     }
   }
-  await runDownloads(files, loaderSource, onCount, onCurrent, onBytes);
+  await runDownloads(files, loaderSource, onCount, onCurrent, onBytes, concurrency);
 
   // 5) 资源对象（依赖已下好的索引；Forge 源）
   const assetId = (vanilla.assetIndex?.id ?? '').length > 0
@@ -2963,7 +2974,7 @@ export async function installForgeNewVersion(ctx: common.UIAbilityContext, gameR
     } catch {
       index = {};
     }
-    await runDownloads(assetObjectItems(gameRoot, index), loaderSource, onCount, onCurrent, onBytes);
+    await runDownloads(assetObjectItems(gameRoot, index), loaderSource, onCount, onCurrent, onBytes, concurrency);
   }
 
   // 6) processor 链：installer 只当数据容器，按 profile 顺序执行工具，产出 patched client jar。

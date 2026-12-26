@@ -411,6 +411,19 @@ export class SettingsTools {
     });
   }
 
+  // ---- 并发下载数（「下载设置」写，安装 / Fabric 更新读）----
+
+  /** 同时下载的文件数；默认 16，范围 1–64（非法 / 非正由 normalize 回默认）。 */
+  downloadThreads(): number {
+    return this.current().downloadThreads;
+  }
+
+  setDownloadThreads(n: number): void {
+    this.update((s: GlobalSettings) => {
+      s.downloadThreads = n;
+    });
+  }
+
   // ---- 版本类型过滤（release / snapshot / other；下载面板写、读）----
 
   /** 版本类型过滤；未设置 → 正式版（release）。 */

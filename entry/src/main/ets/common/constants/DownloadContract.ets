@@ -54,6 +54,21 @@ export const HASH_ALGORITHM: string = 'sha1';
  */
 export const DOWNLOAD_CONCURRENCY: number = 16;
 
+/** 用户可设的并发下载范围（「下载设置」输入框；默认 16，超出则夹到该区间）。 */
+export const DOWNLOAD_CONCURRENCY_MIN: number = 1;
+export const DOWNLOAD_CONCURRENCY_MAX: number = 64;
+
+/**
+ * 把设置值夹到合法并发数：非正 / 非有限数 → 默认 16；其余取整并夹到 [1, 64]。
+ * 设置层、InstallerState、下载层都走同一函数，避免 UI 显示与按批实际并发不一致。
+ */
+export function resolveDownloadConcurrency(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return DOWNLOAD_CONCURRENCY;
+  }
+  return Math.min(Math.max(Math.floor(value), DOWNLOAD_CONCURRENCY_MIN), DOWNLOAD_CONCURRENCY_MAX);
+}
+
 /** HTTP 成功码区间。 */
 export const HTTP_STATUS_MIN: number = 200;
 export const HTTP_STATUS_MAX: number = 300;

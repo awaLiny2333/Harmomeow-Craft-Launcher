@@ -1,7 +1,7 @@
 import { SCROLL_SPEED_DEFAULT_PERCENT, RENDER_SCALE_DEFAULT, RENDER_SCALE_OPTIONS }
   from '../constants/Constants';
-import { SOURCE_MIRROR, SOURCE_OFFICIAL, TYPE_RELEASE, TYPE_SNAPSHOT,
-  TYPE_OTHER } from '../constants/DownloadContract';
+import { DOWNLOAD_CONCURRENCY, SOURCE_MIRROR, SOURCE_OFFICIAL, TYPE_RELEASE,
+  TYPE_SNAPSHOT, TYPE_OTHER, resolveDownloadConcurrency } from '../constants/DownloadContract';
 
 /** 上次启动的游戏记录（"继续上次"按钮用）。 */
 export interface LastLaunch {
@@ -40,6 +40,7 @@ interface NetworkGroupJson {
   fabricSource?: string;
   forgeSource?: string;
   neoForgeSource?: string;
+  downloadThreads?: number;
   msClientId?: string;
 }
 
@@ -57,7 +58,7 @@ export interface GlobalSettingsJson {
  * 不再按游戏目录各存一份、也不再随游戏目录迁移。分三组：
  * - `launcher`：滚动速度 / 采样率 overlay / 版本类型 / 上次启动；
  * - `runtime`：CPU 线程数 / 最大堆 / 显示缩放 / 渲染环境变量 / JVM 参数；
- * - `network`：版本下载源 / Fabric 下载源 / Forge 下载源 / NeoForge 下载源 / 微软 client_id。
+ * - `network`：版本下载源 / Fabric 下载源 / Forge 下载源 / NeoForge 下载源 / 并发下载数 / 微软 client_id。
  *
  * 触控设置（触屏当鼠标 / 虚拟触屏按键 / 灵敏度 / 缩放 / 四边内距）**不在这里**：
  * 独立成 `<filesDir>/meow-settings/touch-controls.json`，见 `SettingsTools.ets`。
@@ -94,6 +95,8 @@ export class GlobalSettings {
   forgeSource: string = SOURCE_MIRROR;
   /** NeoForge 下载源（与版本源独立；**制品来自 NeoForged，不是 Mojang**）：mirror / official。 */
   neoForgeSource: string = SOURCE_MIRROR;
+  /** 并发下载数（同时下载的文件数）；默认 16，合法范围 1–64（见 resolveDownloadConcurrency）。 */
+  downloadThreads: number = DOWNLOAD_CONCURRENCY;
   /** 微软登录 client_id（用户自填）；空 = 不可用。 */
   msClientId: string = '';
 
@@ -114,6 +117,11 @@ function normalizeVersionType(v: string | undefined): string {
 /** 下载源夹到合法集合（非法 / 缺失 → mirror）。 */
 function normalizeSource(v: string | undefined): string {
   return v === SOURCE_OFFICIAL ? SOURCE_OFFICIAL : SOURCE_MIRROR;
+}
+
+/** 并发下载数夹到合法集合（非法 / 缺失 / 非正 → 默认 16；超出范围夹到 [1, 64]）。 */
+function normalizeDownloadThreads(v: number | undefined): number {
+  return resolveDownloadConcurrency(typeof v === 'number' ? v : 0);
 }
 
 /** 显示缩放夹到合法集合（非法 / 缺失 → 1）。 */
@@ -180,6 +188,7 @@ export function parseGlobalNode(raw: GlobalSettingsJson | undefined): GlobalSett
     s.fabricSource = normalizeSource(n.fabricSource);
     s.forgeSource = normalizeSource(n.forgeSource);
     s.neoForgeSource = normalizeSource(n.neoForgeSource);
+    s.downloadThreads = normalizeDownloadThreads(n.downloadThreads);
     s.msClientId = typeof n.msClientId === 'string' ? n.msClientId : '';
   }
   return s;
@@ -203,6 +212,7 @@ export function normalizeGlobalSettings(s: GlobalSettings): GlobalSettings {
   s.fabricSource = normalizeSource(s.fabricSource);
   s.forgeSource = normalizeSource(s.forgeSource);
   s.neoForgeSource = normalizeSource(s.neoForgeSource);
+  s.downloadThreads = resolveDownloadConcurrency(s.downloadThreads);
   return s;
 }
 
@@ -283,6 +293,8 @@ export function buildGlobalNode(data: GlobalSettings,
   putString(network, 'fabricSource', normalizeSource(data.fabricSource), SOURCE_MIRROR);
   putString(network, 'forgeSource', normalizeSource(data.forgeSource), SOURCE_MIRROR);
   putString(network, 'neoForgeSource', normalizeSource(data.neoForgeSource), SOURCE_MIRROR);
+  putNumber(network, 'downloadThreads', resolveDownloadConcurrency(data.downloadThreads),
+    DOWNLOAD_CONCURRENCY);
   putString(network, 'msClientId', data.msClientId, '');
   base['network'] = isEmptyRecord(network) ? undefined : network;
   return isEmptyRecord(base) ? undefined : base;

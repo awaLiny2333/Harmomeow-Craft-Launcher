@@ -7,7 +7,7 @@ import {
   LAYOUT_PADDING_SMALL, LAYOUT_SPACE, LAYOUT_SPACE_SMALL, OPACITY_SECONDARY
 } from '../common/constants/Constants';
 import {
-  SOURCE_MIRROR, SOURCE_OFFICIAL, TYPE_OTHER, TYPE_RELEASE, TYPE_SNAPSHOT
+  TYPE_OTHER, TYPE_RELEASE, TYPE_SNAPSHOT
 } from '../common/constants/DownloadContract';
 import {
   RENDERER_AUTO, RENDERER_ENV, RENDERER_ENV_GL4ES,
@@ -27,7 +27,7 @@ import {
   canWriteDirectory, fetchFabricLoaders, isValidInstanceName, PHASE_FILES, PHASE_ASSETS, PHASE_PROCESS,
   RemoteVersion, updateFabricVersion, versionDirExists, FabricLoaderVersion
 } from '../common/data/VersionInstaller';
-import { FabricInstanceInfo, FabricModInfo, readFabricInstanceInfo } from '../common/data/FabricInstance';
+import { FabricInstanceInfo, FabricModInfo, readFabricInstanceInfo, setFabricModEnabled } from '../common/data/FabricInstance';
 import { GameVersion, resolveGameRoot, compareVersionIds } from '../common/data/VersionScanner';
 import { versionDirUri } from '../common/constants/Paths';
 import { deleteVersionDir } from '../common/data/VersionTools';
@@ -71,6 +71,18 @@ const NAME_CONFLICT: number = 2;
 const FABRIC_UPDATE_PHASE_IDLE: number = 0;
 const FABRIC_UPDATE_PHASE_META: number = 1;
 const FABRIC_UPDATE_PHASE_DOWNLOAD: number = 2;
+
+/**
+ * 模组列表上限：**最多显示 6 行**（仅上限，不是固定高度）。
+ * 2026-12-27 放宽行高后：每行 = 勾选框 24vp（视觉 18vp）+ 上下 2vp padding = 28vp；行间 Column space 4vp。
+ * 6 行内容高 = 6×28 + 5×4 = 188vp；7 行 = 7×28 + 6×4 = 220vp；第 7 行顶 = 6×28 + 6×4 = 192vp。
+ * 故 ≤6 个模组 → 普通 Column 自适应高度（无空位、无滚动）；>6 个 → 限高 190vp 的 Scroll（容 188vp，
+ * 7 行顶 192vp 必在视口外），第 7 行起在区域内滚动。
+ */
+const MOD_LIST_MAX_HEIGHT: number = 182;
+const MOD_LIST_MAX_ROWS: number = 6;
+/** 勾选框可点/布局占位（vp）：视觉 18vp，外圈 24vp 增加周围留白；整行（含名字）都可点。 */
+const MOD_ROW_CHECK_SIZE: number = 24;
 
 /**
  * 游戏版本列表区块（与 GameDirsView 平级，由 Index 挂载）。
@@ -135,6 +147,8 @@ export struct GameVersionsView {
   @Local fabricUpdateSuccess: string = '';
   /** 模组列表是否展开：默认收起（只显示数量摘要），打开编辑面板时复位。 */
   @Local modsExpanded: boolean = false;
+  /** 模组启用/禁用失败信息（错误码或底层消息；成功/重新读列表时清空）。 */
+  @Local modToggleError: string = '';
   /** 版本列表请求序号：关闭选择器/切版本后丢弃旧响应。 */
   private fabricTargetsSeq: number = 0;
 
@@ -175,6 +189,8 @@ export struct GameVersionsView {
     this.installer.fabricSource = new SettingsTools(this.context()).fabricSource();
     this.installer.forgeSource = new SettingsTools(this.context()).forgeSource();
     this.installer.neoForgeSource = new SettingsTools(this.context()).neoForgeSource();
+    // 并发下载数（持久化）：默认 16，1–64；由「下载设置」写。
+    this.installer.downloadThreads = new SettingsTools(this.context()).downloadThreads();
     // 版本类型过滤（持久化）：默认正式版。
     this.installer.setVersionType(new SettingsTools(this.context()).versionType());
   }
@@ -281,6 +297,7 @@ export struct GameVersionsView {
     this.fabricUpdateError = '';
     this.fabricUpdateSuccess = '';
     this.modsExpanded = false;
+    this.modToggleError = '';
   }
 
   /**
@@ -291,6 +308,7 @@ export struct GameVersionsView {
     if (this.editingId.length === 0 || this.editingRoot.length === 0) {
       return;
     }
+    this.modToggleError = '';
     try {
       this.fabricInfo = readFabricInstanceInfo(this.editingRoot, this.editing, this.editingSettings.isolation);
     } catch (e) {
@@ -298,6 +316,39 @@ export struct GameVersionsView {
         this.editing.id, (e as Error).message ?? '');
       this.fabricInfo = new FabricInstanceInfo(this.editing.loader);
     }
+  }
+
+  /**
+   * 勾选/取消勾选模组：按 `.disabled` 后缀重命名（启用去掉后缀、禁用追加后缀）并重读列表。
+   * 失败时回读真实文件状态（勾选框回到实际值）并显示错误；`.old` 旧备份 / 游戏中 / 更新中不允许切换。
+   */
+  private toggleModEnabled(modName: string, enable: boolean): void {
+    // 按显示名在**当前**列表里定位（不依赖闭包里的旧对象/旧文件名；列表稳定按名排序，不会错行）。
+    const current = this.fabricInfo.mods.find((m: FabricModInfo) => m.name === modName);
+    if (current === undefined || this.fabricUpdating || this.state.gameRunning || current.old) {
+      return;
+    }
+    this.modToggleError = '';
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'mod toggle: enable=%{public}d name=%{public}s file=%{public}s',
+      enable ? 1 : 0, current.name, current.fileName);
+    try {
+      setFabricModEnabled(this.fabricInfo.modsDir, current, enable);
+      this.refreshFabricInfo();
+    } catch (e) {
+      this.refreshFabricInfo();
+      const raw = ((e as Error).message ?? '').trim();
+      this.modToggleError = raw.length > 0 ? raw : 'unknown';
+    }
+  }
+
+  /** 手动从硬盘重读模组列表与启用/禁用状态（外部改名/增删后点刷新；只读；顺带清掉旧的切换错误）。 */
+  private refreshModsFromDisk(): void {
+    if (this.editingId.length === 0 || this.fabricUpdating) {
+      return;
+    }
+    this.refreshFabricInfo();
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'mods refreshed from disk: count=%{public}d enabled=%{public}d',
+      this.fabricInfo.mods.length, this.fabricInfo.modsEnabled);
   }
 
   /** Fabric 行主文案：当前 loader 版本 / 非 Fabric / Legacy（无嵌套 Resource 参数）。 */
@@ -446,7 +497,7 @@ export struct GameVersionsView {
 
   /**
    * 执行 Fabric 更新：只替换 fabric 组件补丁（保留模组/存档/设置/原版清单），
-   * 成功后重读信息与版本列表；失败保留原清单并在面板内展示错误（可重试/取消）。
+   * 成功后重读信息与版本列表；失败保留原清单并在面板内展示错误（可重试/收起）。
    */
   private async runFabricUpdate(): Promise<void> {
     if (!this.canConfirmFabricUpdate()) {
@@ -479,7 +530,8 @@ export struct GameVersionsView {
         },
         (done: number, total: number) => {
           // 字节进度不展示（Fabric 库较小）；保留回调签名。
-        });
+        },
+        this.installer.downloadThreads);
       if (this.editingId === id && this.editingDirUri === dirUri) {
         this.refreshFabricInfo();
         this.fabricUpdateSuccess = target;
@@ -516,12 +568,6 @@ export struct GameVersionsView {
         this.fabricUpdateDone, this.fabricUpdateTotal);
     }
     return $r('app.string.version_edit_fabric_update_progress_download_plain');
-  }
-
-  /** 模组列表高度上限：按最多 6 行（默认字号行高 ~30vp + 行间 LAYOUT_SPACE_SMALL）计，超出在区域内滚动。 */
-  private modListHeight(): number {
-    const rows = Math.min(Math.max(this.fabricInfo.mods.length, 1), 6);
-    return rows * 30 + rows * LAYOUT_SPACE_SMALL + LAYOUT_SPACE_SMALL;
   }
 
   /** 发行日期显示：releaseTime 为 ISO 串（如 2024-06-13T15:00:00+00:00），只取日期部分。 */
@@ -953,19 +999,6 @@ export struct GameVersionsView {
     return $r('app.string.download_error_install');
   }
 
-  /** 下载源 Select 选项（镜像 / 官方）。 */
-  private sourceOptions(): SelectOption[] {
-    return [
-      { value: $r('app.string.source_mirror') },
-      { value: $r('app.string.source_official_mojang') },
-    ];
-  }
-
-  /** 切换下载源：仅持久化并清空旧清单（不立即拉取，等用户点按钮）。 */
-  private setDownloadSource(source: string): void {
-    new SettingsTools(this.context()).setDownloadSource(source);
-    this.installer.setSource(source);
-  }
 
   /** 版本类型 Select 选项（正式版 / 快照 / 其他）。 */
   private typeOptions(): SelectOption[] {
@@ -1065,81 +1098,6 @@ export struct GameVersionsView {
       && this.installer.forgeLoadersGame !== this.installTargetId) {
       this.installer.refreshForgeLoaders(this.installTargetId);
     }
-  }
-
-  /** 切换 Fabric 下载源（独立于版本源）：持久化 + 清列表 + 重拉。 */
-  private setFabricSource(index: number): void {
-    const src = index === 1 ? SOURCE_OFFICIAL : SOURCE_MIRROR;
-    new SettingsTools(this.context()).setFabricSource(src);
-    this.installer.setFabricSource(src);
-    this.installer.refreshFabricLoaders(this.installTargetId);
-  }
-
-  /**
-   * 切换 Forge 下载源（独立于版本源；**Forge 制品来自 MinecraftForge，非 Mojang**）：持久化 + 清列表 + 重拉。
-   * 与 setFabricSource 对称（同一套"改源 = 作废重拉"节奏）。
-   */
-  private setForgeSource(index: number): void {
-    const src = index === 1 ? SOURCE_OFFICIAL : SOURCE_MIRROR;
-    new SettingsTools(this.context()).setForgeSource(src);
-    this.installer.setForgeSource(src);
-    this.installer.refreshForgeLoaders(this.installTargetId);
-  }
-
-  /**
-   * 切换 NeoForge 下载源（独立于版本源；**NeoForge 制品来自 NeoForged，非 Mojang**）：持久化 + 清列表 + 重拉。
-   * 与 setFabricSource / setForgeSource 对称。
-   */
-  private setNeoForgeSource(index: number): void {
-    const src = index === 1 ? SOURCE_OFFICIAL : SOURCE_MIRROR;
-    new SettingsTools(this.context()).setNeoForgeSource(src);
-    this.installer.setNeoForgeSource(src);
-    this.installer.refreshNeoLoaders(this.installTargetId);
-  }
-
-  // 注：源/版本文案按 **loader 维度**组织（资源名以 loader 结尾），便于日后新增 loader。
-  /** 当前 loader 的下载源（Forge = forgeSource；NeoForge = neoForgeSource；其余 = fabricSource；均独立于版本源）。 */
-  private loaderSourceIndex(): number {
-    return this.loaderSource() === SOURCE_OFFICIAL ? 1 : 0;
-  }
-
-  /** 当前 loader 自己的下载源字符串（= 其下拉应展示的值）。 */
-  private loaderSource(): string {
-    if (this.installer.loaderKind === LOADER_KIND_FORGE) {
-      return this.installer.forgeSource;
-    }
-    if (this.installer.loaderKind === LOADER_KIND_NEO_FORGE) {
-      return this.installer.neoForgeSource;
-    }
-    return this.installer.fabricSource;
-  }
-
-  /**
-   * 当前 loader 的「官方」源文案（按 loader 区分：Fabric=官方（FabricMC）/ Forge=官方（MinecraftForge）/
-   * NeoForge=官方（NeoForged））——三家制品分别来自 FabricMC / MinecraftForge / NeoForged，都不是 Mojang。
-   */
-  private loaderOfficialSourceLabel(): Resource {
-    if (this.installer.loaderKind === LOADER_KIND_FORGE) {
-      return $r('app.string.source_official_forge');
-    }
-    if (this.installer.loaderKind === LOADER_KIND_NEO_FORGE) {
-      return $r('app.string.source_official_neoforge');
-    }
-    return $r('app.string.source_official_fabric');
-  }
-
-  /** 该 loader 的下载源下拉项（镜像 / 官方）。 */
-  private loaderSourceOptions(): SelectOption[] {
-    return [
-      { value: $r('app.string.source_mirror') },
-      { value: this.loaderOfficialSourceLabel() },
-    ];
-  }
-
-  private loaderSourceValue(): Resource {
-    return this.loaderSourceIndex() === 1
-      ? this.loaderOfficialSourceLabel()
-      : $r('app.string.source_mirror');
   }
 
   /** 该 loader 的版本号数组（Fabric = loader 版本；NeoForge = loader 版本；Forge = Forge 构建号）。 */
@@ -1248,6 +1206,7 @@ export struct GameVersionsView {
   private openInstallPanel(remote: RemoteVersion): void {
     this.installTargetRef = remote;
     this.installTargetId = remote.id;
+    this.installer.installTargetId = remote.id;
     this.installName = remote.id;
     // 每次打开重置为原版；Fabric 源持久化，loader 列表按需重拉。
     // reset*Loaders 同时作废在途请求，避免上一个版本的在途响应污染本面板。
@@ -1263,6 +1222,7 @@ export struct GameVersionsView {
   private closeInstallPanel(): void {
     this.installTargetRef = null;
     this.installTargetId = '';
+    this.installer.installTargetId = '';
   }
 
   /** 实例名校验结果：NAME_OK / NAME_INVALID / NAME_CONFLICT（`versions/<名>` 已存在）。 */
@@ -1444,6 +1404,54 @@ export struct GameVersionsView {
    * 版本「编辑」面板（渲染在版本列表**上方**、列表之外；同一时刻只展开一个）。
    * 字段：版本类型 / JSON / 发行日期 / 渲染后端 / 版本隔离 / 删除版本。不含改名。
    */
+  /** 模组行（短列表直接渲染为自适应 Column；≥8 行时由外层限高 Scroll 包住，超出在区域内滚动）。 */
+  @Builder
+  modListRows() {
+    // 行间留 LAYOUT_SPACE_SMALL（与项目内文字组间距一致），避免模组名一行行贴在一起。
+    Column({ space: LAYOUT_SPACE_SMALL }) {
+      // 用 ForEach（非 Repeat）：勾选切换会改 enabled → key 带 enabled 强制重建该行，
+      // 保证 Checkbox 的 name/select/onChange 都绑定到当前模组；列表稳定按名排序，行不会跳位。
+      ForEach(this.fabricInfo.mods, (m: FabricModInfo) => {
+        Row({ space: LAYOUT_SPACE }) {
+          // 勾选框：启用 = 去掉 .disabled；禁用 = 追加 .disabled；.old 旧备份不可切换（对齐 HMCL）。
+          // Checkbox 默认布局/触控热区约 40vp，直接放 Row 会把每行撑到 ~57px，且热区溢出会误触相邻行；
+          // 用 24vp Stack 限住布局（视觉 18vp 居中，外圈留白），Checkbox 不参与命中 ⇒ 整行由 Row.onClick 切换。
+          Stack({ alignContent: Alignment.Center }) {
+            Checkbox({ name: m.fileName })
+              .select(m.enabled)
+              .shape(CheckBoxShape.ROUNDED_SQUARE)
+              .selectedColor($r('app.color.brand'))
+              .unselectedColor(Color.Gray)
+              .width(18)
+              .height(18)
+              .enabled(!this.fabricUpdating && !this.state.gameRunning && !m.old)
+              .hitTestBehavior(HitTestMode.None);
+          }
+          .width(MOD_ROW_CHECK_SIZE)
+          .height(MOD_ROW_CHECK_SIZE);
+          Text(m.name)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .opacity(m.enabled ? 1 : OPACITY_SECONDARY);
+        }
+        .width('100%')
+        // 2026-12-27：行上下各 2vp、左右各 4vp 放宽；整行（勾选框 + 名字 + 空白处）点击都切换启停。
+        .padding({ top: 2, bottom: 2, left: LAYOUT_SPACE_SMALL, right: LAYOUT_SPACE_SMALL })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.toggleModEnabled(m.name, !m.enabled);
+        });
+      }, (m: FabricModInfo) => `${m.name}:${m.enabled ? 'e' : 'd'}`);
+    }
+    .width('100%');
+  }
+
+  /** 模组列表是否需要滚动：超过 MOD_LIST_MAX_ROWS 行才启用限高滚动（否则自适应高度，不固定）。 */
+  private modListScrollable(): boolean {
+    return this.fabricInfo.mods.length > MOD_LIST_MAX_ROWS;
+  }
+
   @Builder
   editPanel() {
     Column({ space: LAYOUT_SPACE_SMALL }) {
@@ -1477,7 +1485,9 @@ export struct GameVersionsView {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      Divider().padding({ top: LAYOUT_SPACE_SMALL });
+      // 分隔线规格：上下都加 LAYOUT_SPACE_SMALL（配合 Column 的 space=LAYOUT_SPACE_SMALL）⇒ 线上下留白对称。
+      // 本面板三处分隔线（头部 / 模组区 / 底部操作行）统一同规格；此前头部与模组区只加了 top padding，导致线偏下、上线距大于下线距。
+      Divider().padding({ top: LAYOUT_SPACE_SMALL, bottom: LAYOUT_SPACE_SMALL });
 
       // 版本隔离（标题 + 说明放进一个 Column，与右侧开关并列）
       Row({ space: LAYOUT_SPACE }) {
@@ -1595,12 +1605,10 @@ export struct GameVersionsView {
       // 仅 Fabric 系实例展示；原版 / Forge / NeoForge 等目前不支持的实例整块不显示。
       // 位于底部「打开文件夹 / 删除版本」操作行分隔线的上方。
       if (this.showAddonsSection()) {
-        Divider().padding({ top: LAYOUT_SPACE_SMALL });
+        Divider().padding({ top: LAYOUT_SPACE_SMALL, bottom: LAYOUT_SPACE_SMALL });
 
         Column({ space: LAYOUT_SPACE_SMALL }) {
-          Text($r('app.string.version_edit_mods_title'))
-            .fontWeight(FontWeight.Bold);
-
+          // 不设区域标题：分隔线后直接从 Fabric Loader 行开始（拥有者 2026-12-27 要求删掉「模组管理」一行省纵向空间）。
           // Fabric Loader 行：当前版本 + 更新入口。
           Row({ space: LAYOUT_SPACE }) {
             Column({ space: LAYOUT_SPACE_SMALL }) {
@@ -1692,21 +1700,14 @@ export struct GameVersionsView {
                     })
                     .selectedOptionBgColor($r('app.color.brand_bg'))
                     .selectedOptionFontColor($r('app.color.brand'));
+                  // 更新 = 对勾 symbol（与实例列表编辑完成的 icon_done 同一字符），与 Select 同行放右侧省纵向空间；
+                  // 关闭/取消选择器仍由上方「收起」承担；更新中 / 已是最新 / 游戏运行中禁用。
+                  Button($r('app.string.icon_done'))
+                    .enabled(this.canConfirmFabricUpdate())
+                    .onClick(() => this.confirmFabricUpdate());
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center);
-
-                if (!this.fabricUpdating) {
-                  Row({ space: LAYOUT_SPACE_SMALL }) {
-                    Button($r('app.string.common_cancel'))
-                      .onClick(() => this.toggleFabricUpdate());
-                    Button($r('app.string.version_edit_fabric_update_confirm'))
-                      .enabled(this.canConfirmFabricUpdate())
-                      .onClick(() => this.confirmFabricUpdate());
-                  }
-                  .width('100%')
-                  .justifyContent(FlexAlign.End);
-                }
                 if (this.fabricUpdateError.length > 0) {
                   Text($r('app.string.version_edit_fabric_update_failed', this.fabricUpdateError))
                     .fontColor($r('app.color.danger'))
@@ -1734,10 +1735,18 @@ export struct GameVersionsView {
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start);
+            // 刷新（从硬盘重读模组列表与启用/禁用状态）：图标按钮，放在展开/收起箭头左侧；无模组时也保留，便于发现外部新增。
+            Button($r('app.string.icon_refresh'))
+              .enabled(!this.fabricUpdating)
+              .onClick(() => {
+                this.refreshModsFromDisk();
+              });
             if (this.fabricInfo.mods.length > 0) {
+              // 模组列表展开/收起：仅此按钮用图标（收起=󰃘 向上尖尖 U+F00D8；展开=󰃛 向下尖尖 U+F00DB），
+              // 与刷新按钮统一为 icon 按钮；其它「收起」按钮（下载面板 / Fabric 更新选择器）保持文字。
               Button(this.modsExpanded
-                ? $r('app.string.version_edit_mods_collapse')
-                : $r('app.string.version_edit_mods_expand'))
+                ? $r('app.string.icon_mods_collapse')
+                : $r('app.string.icon_mods_expand'))
                 .onClick(() => {
                   this.modsExpanded = !this.modsExpanded;
                 });
@@ -1746,32 +1755,34 @@ export struct GameVersionsView {
           .width('100%')
           .alignItems(VerticalAlign.Center);
 
+          if (this.modToggleError.length > 0) {
+            Text(this.modToggleError === 'target-exists'
+              ? $r('app.string.version_edit_mods_toggle_target_exists')
+              : (this.modToggleError === 'missing'
+                ? $r('app.string.version_edit_mods_toggle_missing')
+                : $r('app.string.version_edit_mods_toggle_failed', this.modToggleError)))
+              .fontColor($r('app.color.danger'))
+              .width('100%')
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+
           if (this.modsExpanded && this.fabricInfo.mods.length > 0) {
-            Scroll() {
-              // 行间留 LAYOUT_SPACE_SMALL（与项目内文字组间距一致），避免模组名一行行贴在一起。
-              Column({ space: LAYOUT_SPACE_SMALL }) {
-                Repeat<FabricModInfo>(this.fabricInfo.mods)
-                  .each((obj: RepeatItem<FabricModInfo>) => {
-                    Row({ space: LAYOUT_SPACE_SMALL }) {
-                      Text(obj.item.name)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .layoutWeight(1)
-                        .opacity(obj.item.enabled ? 1 : OPACITY_SECONDARY);
-                      if (!obj.item.enabled) {
-                        Text($r('app.string.version_edit_mods_disabled_tag'))
-                          .opacity(OPACITY_SECONDARY);
-                      }
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center);
-                  })
-                  .key((m: FabricModInfo) => `${m.enabled ? 'e' : 'd'}:${m.name}`);
+            // 实测：嵌套在外层 Scroll 里时，Scroll/List 只设 constraintSize({ maxHeight }) 不会限高
+            // （9 个模组仍按完整内容撑开）。故按行数分支：
+            // - 短列表（≤6 行）：普通 Column 自适应高度，不设任何高度 ⇒ 模组少时无底部空位；
+            // - 长列表（≥7 行）：套限高 136vp（6 行）的 Scroll，第 7 行起在区域内滚动。
+            if (this.modListScrollable()) {
+              Scroll() {
+                this.modListRows();
               }
-              .width('100%');
+              .edgeEffect(EdgeEffect.Spring)
+              .scrollBar(BarState.On)
+              .width('100%')
+              .height(MOD_LIST_MAX_HEIGHT);
+            } else {
+              this.modListRows();
             }
-            .width('100%')
-            .height(this.modListHeight());
           }
         }
         .width('100%')
@@ -1910,20 +1921,8 @@ export struct GameVersionsView {
             Column({ space: LAYOUT_SPACE }) {
               Text($r('app.string.download_panel_title'))
                 .fontWeight(FontWeight.Bold);
-              // 下载源 + 手动拉取：先选源，点「获取版本列表」再拉（海外可先切官方）
+              // 手动拉取 + 类型过滤；下载源统一在页面最下方「下载设置」里选。
               Row({ space: LAYOUT_SPACE }) {
-                Select(this.sourceOptions())
-                  .selected(this.installer.source === SOURCE_OFFICIAL ? 1 : 0)
-                  .value(this.installer.source === SOURCE_OFFICIAL
-                    ? $r('app.string.source_official_mojang')
-                    : $r('app.string.source_mirror'))
-                  .onSelect((index: number) => {
-                    this.setDownloadSource(index === 1 ? SOURCE_OFFICIAL : SOURCE_MIRROR);
-                  })
-                  .selectedOptionBgColor($r('app.color.brand_bg'))
-                  .selectedOptionFontColor($r('app.color.brand'))
-                  .enabled(this.installer.installingId.length === 0)
-                  .layoutWeight(1);
                 Button($r('app.string.common_list_fetch'))
                   .enabled(this.installer.installingId.length === 0
                     && !this.installer.manifestLoading)
@@ -2000,29 +1999,8 @@ export struct GameVersionsView {
                     .opacity(OPACITY_SECONDARY)
                     .width('100%');
                 }
-                // Fabric：loader 子面板（该 loader 的下载源 + loader 版本，均收进下拉省空间）
+                // Fabric：loader 子面板（loader 版本下拉；下载源在页面底部「下载设置」）
                 if (this.installer.loaderKind === LOADER_KIND_FABRIC) {
-                  Row({ space: LAYOUT_SPACE }) {
-                    Column({ space: LAYOUT_SPACE_SMALL }) {
-                      Text($r('app.string.loader_source_label'));
-                      Text($r('app.string.loader_source_hint'))
-                        .opacity(OPACITY_SECONDARY);
-                    }
-                    .layoutWeight(1)
-                    .alignItems(HorizontalAlign.Start);
-                    Select(this.loaderSourceOptions())
-                      .width('auto')
-                      .selected(this.loaderSourceIndex())
-                      .value(this.loaderSourceValue())
-                      .onSelect((index: number) => {
-                        this.setFabricSource(index);
-                      })
-                      .selectedOptionBgColor($r('app.color.brand_bg'))
-                      .selectedOptionFontColor($r('app.color.brand'))
-                      .enabled(this.installer.installingId.length === 0);
-                  }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Center);
                   if (this.installer.fabricLoadersLoading) {
                     Text($r('app.string.common_list_loading'))
                       .opacity(OPACITY_SECONDARY)
@@ -2065,32 +2043,8 @@ export struct GameVersionsView {
                     .alignItems(VerticalAlign.Center);
                   }
                 }
-                // NeoForge：loader 子面板（该 loader 的下载源 + loader 版本，均收进下拉省空间）
+                // NeoForge：loader 子面板（loader 版本下拉；下载源在页面底部「下载设置」）
                 if (this.installer.loaderKind === LOADER_KIND_NEO_FORGE) {
-                  // 下载源（镜像 / 官方（NeoForged））：与 Fabric / Forge 子面板同形——NeoForge 制品来自
-                  // NeoForged（maven.neoforged.net，**不是 Mojang**），故设 **NeoForge 自己的源**
-                  // （neoForgeSource），不复用版本源。
-                  Row({ space: LAYOUT_SPACE }) {
-                    Column({ space: LAYOUT_SPACE_SMALL }) {
-                      Text($r('app.string.loader_source_label'));
-                      Text($r('app.string.loader_source_hint'))
-                        .opacity(OPACITY_SECONDARY);
-                    }
-                    .layoutWeight(1)
-                    .alignItems(HorizontalAlign.Start);
-                    Select(this.loaderSourceOptions())
-                      .width('auto')
-                      .selected(this.loaderSourceIndex())
-                      .value(this.loaderSourceValue())
-                      .onSelect((index: number) => {
-                        this.setNeoForgeSource(index);
-                      })
-                      .selectedOptionBgColor($r('app.color.brand_bg'))
-                      .selectedOptionFontColor($r('app.color.brand'))
-                      .enabled(this.installer.installingId.length === 0);
-                  }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Center);
                   if (!this.neoForgeSupported()) {
                     Text($r('app.string.loader_neoforge_unsupported'))
                       .opacity(OPACITY_SECONDARY)
@@ -2138,31 +2092,8 @@ export struct GameVersionsView {
                     }
                   }
                 }
-                // Forge：loader 子面板（该 loader 的下载源 + 构建号，均收进下拉省空间）
+                // Forge：loader 子面板（构建号下拉；下载源在页面底部「下载设置」）
                 if (this.installer.loaderKind === LOADER_KIND_FORGE) {
-                  // 下载源（镜像 / 官方（MinecraftForge））：与 Fabric 子面板同形——Forge 制品来自
-                  // MinecraftForge（非 Mojang），故设 **Forge 自己的源**（forgeSource），不复用版本源。
-                  Row({ space: LAYOUT_SPACE }) {
-                    Column({ space: LAYOUT_SPACE_SMALL }) {
-                      Text($r('app.string.loader_source_label'));
-                      Text($r('app.string.loader_source_hint'))
-                        .opacity(OPACITY_SECONDARY);
-                    }
-                    .layoutWeight(1)
-                    .alignItems(HorizontalAlign.Start);
-                    Select(this.loaderSourceOptions())
-                      .width('auto')
-                      .selected(this.loaderSourceIndex())
-                      .value(this.loaderSourceValue())
-                      .onSelect((index: number) => {
-                        this.setForgeSource(index);
-                      })
-                      .selectedOptionBgColor($r('app.color.brand_bg'))
-                      .selectedOptionFontColor($r('app.color.brand'))
-                      .enabled(this.installer.installingId.length === 0);
-                  }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Center);
                   // 版本门槛（**仅 1.7–1.12.2**，零 JVM 安装）+ 构建号下拉
                   if (!this.forgeSupported()) {
                     Text($r('app.string.loader_forge_unsupported'))

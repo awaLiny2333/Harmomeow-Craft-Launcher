@@ -53,6 +53,50 @@
       "value": "下载"
     },
     {
+      "name": "download_settings_title",
+      "value": "下载设置"
+    },
+    {
+      "name": "download_settings_version_source",
+      "value": "版本下载源"
+    },
+    {
+      "name": "download_settings_fabric_source",
+      "value": "Fabric 下载源"
+    },
+    {
+      "name": "download_settings_forge_source",
+      "value": "Forge 下载源"
+    },
+    {
+      "name": "download_settings_neoforge_source",
+      "value": "NeoForge 下载源"
+    },
+    {
+      "name": "download_settings_version_source_hint",
+      "value": "在获取版本列表、安装原版时用到"
+    },
+    {
+      "name": "download_settings_fabric_source_hint",
+      "value": "在安装、更新 Fabric 时用到"
+    },
+    {
+      "name": "download_settings_forge_source_hint",
+      "value": "在安装 Forge 时用到"
+    },
+    {
+      "name": "download_settings_neoforge_source_hint",
+      "value": "在安装 NeoForge 时用到"
+    },
+    {
+      "name": "download_settings_threads",
+      "value": "并发下载"
+    },
+    {
+      "name": "download_settings_threads_hint",
+      "value": "同时下载的文件数（1–%d，默认 %d）"
+    },
+    {
       "name": "common_retry",
       "value": "重试"
     },
@@ -91,6 +135,18 @@
     {
       "name": "icon_open_folder",
       "value": "󰃅"
+    },
+    {
+      "name": "icon_refresh",
+      "value": "󰃇"
+    },
+    {
+      "name": "icon_mods_expand",
+      "value": "󰃛"
+    },
+    {
+      "name": "icon_mods_collapse",
+      "value": "󰃘"
     },
     {
       "name": "icon_install",
@@ -357,10 +413,6 @@
       "value": "删除失败：文件可能被占用，或该目录无写入权限。"
     },
     {
-      "name": "version_edit_mods_title",
-      "value": "模组管理"
-    },
-    {
       "name": "version_edit_fabric_label",
       "value": "Fabric Loader"
     },
@@ -465,12 +517,16 @@
       "value": "模组"
     },
     {
-      "name": "version_edit_mods_expand",
-      "value": "展开"
+      "name": "version_edit_mods_toggle_failed",
+      "value": "启用 / 禁用失败：%s"
     },
     {
-      "name": "version_edit_mods_collapse",
-      "value": "收起"
+      "name": "version_edit_mods_toggle_target_exists",
+      "value": "启用 / 禁用失败：同名文件已存在"
+    },
+    {
+      "name": "version_edit_mods_toggle_missing",
+      "value": "启用 / 禁用失败：模组文件不存在"
     },
     {
       "name": "version_edit_mods_summary",
@@ -479,10 +535,6 @@
     {
       "name": "version_edit_mods_empty",
       "value": "没有模组"
-    },
-    {
-      "name": "version_edit_mods_disabled_tag",
-      "value": "已禁用"
     },
     {
       "name": "java_env_title",
@@ -874,7 +926,7 @@
     },
     {
       "name": "download_fetch_hint",
-      "value": "选择下载源后，点「获取版本列表」"
+      "value": "在底部「下载设置」选择下载源后，点「获取版本列表」"
     },
     {
       "name": "download_progress",
@@ -967,14 +1019,6 @@
     {
       "name": "source_official_neoforge",
       "value": "官方（NeoForged）"
-    },
-    {
-      "name": "loader_source_label",
-      "value": "下载源"
-    },
-    {
-      "name": "loader_source_hint",
-      "value": "遇到网络问题可以切换尝试"
     },
     {
       "name": "loader_version_label",

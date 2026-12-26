@@ -6,8 +6,8 @@ import { RemoteVersion, fetchManifest, installVersion, removeIncompleteInstance,
   installForgeVersion, FabricLoaderVersion, ForgeListResult,
   ForgeInstallerUnavailableError, PHASE_PROCESS, PHASE_WRITE } from '../data/VersionInstaller';
 import { fetchNeoForgeVersions, NeoForgeListResult, NeoForgeRemoteVersion } from '../data/NeoForgeVersionList';
-import { SOURCE_MIRROR, TYPE_OTHER, TYPE_RELEASE,
-  TYPE_SNAPSHOT } from '../constants/DownloadContract';
+import { DOWNLOAD_CONCURRENCY, SOURCE_MIRROR, TYPE_OTHER, TYPE_RELEASE,
+  TYPE_SNAPSHOT, resolveDownloadConcurrency } from '../constants/DownloadContract';
 
 /** 安装的 mod loader 种类（原版 / Fabric / NeoForge / Forge）。 */
 export const LOADER_KIND_VANILLA: string = 'vanilla';
@@ -47,6 +47,9 @@ export const INSTALL_ERR_FORGE_NO_INSTALLER: number = 5;
 export class InstallerState {
   /** 远程版本清单（全部可下载版本）。 */
   @Trace manifest: RemoteVersion[] = [];
+
+  /** 当前“设置实例名”面板选中的远程版本 id（空串 = 未选）；由 GameVersionsView 打开/关闭时同步，供下载设置按需重拉 loader 列表。 */
+  @Trace installTargetId: string = '';
 
   /** 清单是否已成功加载过（避免每次展开都重拉）。 */
   @Trace manifestLoaded: boolean = false;
@@ -101,6 +104,9 @@ export class InstallerState {
    * （`maven.neoforged.net`），不是 Mojang ⇒ 复用版本源的「官方（Mojang）」语义错误，故自持一份。
    */
   @Trace neoForgeSource: string = SOURCE_MIRROR;
+
+  /** 并发下载数（1–64；默认 16）；「下载设置」写，安装 / Fabric 更新时读。 */
+  @Trace downloadThreads: number = DOWNLOAD_CONCURRENCY;
 
   /** Fabric loader 版本列表与选中项（UI 展示/选择用）。 */
   @Trace fabricLoaders: FabricLoaderVersion[] = [];
@@ -214,7 +220,8 @@ export class InstallerState {
         (done: number, total: number) => {
           this.bytesDone = done;
           this.bytesTotal = total;
-        });
+        },
+        this.downloadThreads);
     } catch (error) {
       // 失败收尾：清掉半装残留（缺 <名>.json 才清，绝不碰完整实例），避免"扫描不到又占名"的僵尸目录。
       removeIncompleteInstance(gameRoot, instanceName);
@@ -265,6 +272,15 @@ export class InstallerState {
     }
     this.neoForgeSource = source;
     this.resetNeoLoaders();
+  }
+
+  /** 设置并发下载数（1–64；非法/非正 → 默认 16）。下批安装 / 更新起生效。 */
+  setDownloadThreads(n: number): void {
+    const next = resolveDownloadConcurrency(n);
+    if (next === this.downloadThreads) {
+      return;
+    }
+    this.downloadThreads = next;
   }
 
   /** 拉取某游戏版本的 Fabric loader 列表（按 loader 源）；成功后默认选最新。 */
@@ -346,7 +362,8 @@ export class InstallerState {
         (done: number, total: number) => {
           this.bytesDone = done;
           this.bytesTotal = total;
-        });
+        },
+        this.downloadThreads);
     } catch (error) {
       // 失败收尾：清掉半装残留（缺 <名>.json 才清，绝不碰完整实例）。
       removeIncompleteInstance(gameRoot, instanceName);
@@ -462,7 +479,8 @@ export class InstallerState {
         (done: number, total: number) => {
           this.bytesDone = done;
           this.bytesTotal = total;
-        });
+        },
+        this.downloadThreads);
     } catch (error) {
       // 失败收尾：清掉半装残留（缺 <名>.json 才清，绝不碰完整实例）。
       removeIncompleteInstance(gameRoot, instanceName);
@@ -579,7 +597,8 @@ export class InstallerState {
         (done: number, total: number) => {
           this.bytesDone = done;
           this.bytesTotal = total;
-        });
+        },
+        this.downloadThreads);
     } catch (error) {
       // 失败收尾：清掉半装残留（缺 <名>.json 才清，绝不碰完整实例）。
       removeIncompleteInstance(gameRoot, instanceName);

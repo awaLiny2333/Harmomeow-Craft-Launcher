@@ -13,6 +13,7 @@ import { AccountView } from '../components/AccountView';
 import { msAuthErrorText, msAuthErrorTitle } from '../components/MsAuthErrorText';
 import { promptJreNotReady } from '../components/LaunchJrePrompt';
 import { AdvancedOptionsView } from '../components/AdvancedOptionsView';
+import { DownloadSettingsView } from '../components/DownloadSettingsView';
 import { GameDirsView } from '../components/GameDirsView';
 import { GameVersionsView } from '../components/GameVersionsView';
 import { JavaEnvView } from '../components/JavaEnvView';
@@ -29,6 +30,7 @@ import { getLauncherState, LauncherState } from '../common/state/LauncherState';
  * 3. AccountView    （账户区：窄屏在主列内；宽屏左移为独立侧栏）
  * 4. AdvancedOptionsView（高级选项：调试/进阶开关，**应用级全局唯一**）
  * 5. JavaEnvView    （Java 环境状态：JRE 与解压就绪情况）
+ * 6. DownloadSettingsView（下载设置：版本/loader 下载源 + 并发下载数，**应用级全局唯一**，放最下面）
  * 目录区与版本区通过共享 LauncherState（AppStorageV2）协同。
  *
  * 响应式：窗口宽度 ≥ LAYOUT_WIDE_MIN_W 时，账户区左移为固定宽侧栏，主区保持原样单独滚动，
@@ -83,6 +85,8 @@ struct Index {
     AdvancedOptionsView();
     Divider();
     JavaEnvView();
+    Divider();
+    DownloadSettingsView();
   }
 
   /** 「继续上次」是否可点（与单版本启动同门槛：有账户 + 未在运行；JRE 是否就绪改在点后检查）。 */

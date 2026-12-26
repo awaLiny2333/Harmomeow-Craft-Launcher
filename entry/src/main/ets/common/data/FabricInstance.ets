@@ -4,7 +4,7 @@ import { GameVersion } from './VersionScanner';
 import { LOADER_FABRIC, LOADER_LEGACY_FABRIC } from './VersionResolver';
 
 /**
- * Fabric 实例信息（编辑面板新区域的只读数据源）。
+ * Fabric 实例信息（编辑面板数据源；模组除读取外，可通过 `setFabricModEnabled` 启停）。
  *
  * 参考 HMCL：
  * - Fabric Loader 是「组件补丁」（`patches[id=fabric]`）：本启动器安装/更新都保留顶层扁平清单 +
@@ -13,6 +13,8 @@ import { LOADER_FABRIC, LOADER_LEGACY_FABRIC } from './VersionResolver';
  * - 模组信息按实例实际运行目录读取：启用隔离 → `versions/<id>/mods`；未启用 → `<gameRoot>/mods`
  *   （与 HMCL `DefaultGameInstance.getModsDirectory()` 同义）。识别规则对齐 HMCL ModManager：
  *   扩展名 `jar/zip/litemod`；`.disabled` / `.old` 后缀视为禁用，显示名去掉该后缀。
+ * - 启停语义对齐 HMCL `ModManager.disableMod/enableMod`：禁用追加 `.disabled`、启用去掉 `.disabled`；
+ *   `.old` 旧备份不参与切换（UI 勾选框禁用）。
  */
 
 /** 可识别的模组文件扩展名（对齐 HMCL `ModManager.MOD_EXTENSIONS`）。 */
@@ -41,15 +43,22 @@ interface RawFabricManifest {
   libraries?: (RawFabricLibrary | null)[];
 }
 
-/** 模组文件条目（仅展示信息；更新模组暂未实现）。 */
+/** 模组文件条目（可勾选启用/禁用；更新模组暂未实现）。 */
 export class FabricModInfo {
   /** 显示名：已去掉 `.disabled` / `.old` 后缀，保留 `.jar` 等扩展。 */
   name: string;
+  /** 磁盘实际文件名（含 `.disabled` / `.old` 后缀；重命名切换用）。 */
+  fileName: string;
+  /** 是否启用（`.disabled` / `.old` 均视为禁用）。 */
   enabled: boolean;
+  /** 是否 `.old` 旧备份（对齐 HMCL：`.old` 不参与启用/禁用切换，仅展示为灰态）。 */
+  old: boolean;
 
-  constructor(name: string, enabled: boolean) {
+  constructor(name: string, fileName: string, enabled: boolean, old: boolean) {
     this.name = name;
+    this.fileName = fileName;
     this.enabled = enabled;
+    this.old = old;
   }
 }
 
@@ -63,7 +72,7 @@ export class FabricInstanceInfo {
   fabricUpdatable: boolean = false;
   /** 是否为 Legacy Fabric（Only 展示版本，不提供应用内更新）。 */
   fabricLegacy: boolean = false;
-  /** 模组条目（启用的在前，按文件名排序）。 */
+  /** 模组条目（按显示名排序；启用/禁用只改勾选与灰态，不重排，避免勾选后行位置跳动）。 */
   mods: FabricModInfo[] = [];
   modsEnabled: number = 0;
   modsDisabled: number = 0;
@@ -129,12 +138,14 @@ function readMods(modsDir: string): FabricModInfo[] {
     }
     let base = fileName;
     let enabled = true;
+    let old = false;
     if (base.endsWith(MOD_DISABLED_SUFFIX)) {
       base = base.substring(0, base.length - MOD_DISABLED_SUFFIX.length);
       enabled = false;
     } else if (base.endsWith(MOD_OLD_SUFFIX)) {
       base = base.substring(0, base.length - MOD_OLD_SUFFIX.length);
       enabled = false;
+      old = true;
     }
     const dot = base.lastIndexOf('.');
     if (dot <= 0 || dot === base.length - 1) {
@@ -144,15 +155,65 @@ function readMods(modsDir: string): FabricModInfo[] {
     if (!MOD_EXTENSIONS.includes(ext)) {
       continue;
     }
-    out.push(new FabricModInfo(base, enabled));
+    out.push(new FabricModInfo(base, fileName, enabled, old));
   }
-  out.sort((a: FabricModInfo, b: FabricModInfo) => {
-    if (a.enabled !== b.enabled) {
-      return a.enabled ? -1 : 1;
-    }
-    return a.name.localeCompare(b.name);
-  });
+  // 始终按名排序（不再按启用状态分组）：勾选/取消后行不跳动，勾选回调按名称定位也不会错行。
+  out.sort((a: FabricModInfo, b: FabricModInfo) => a.name.localeCompare(b.name));
   return out;
+}
+
+/**
+ * 启用 / 禁用模组：按 HMCL `ModManager` 语义重命名——
+ * - 禁用：`<name>` → `<name>.disabled`；
+ * - 启用：`<name>.disabled` → `<name>`（只去 `.disabled`）；
+ * - `.old` 旧备份不参与切换（调用方应禁用其勾选框；这里兜底返回/抛错）。
+ *
+ * 同步执行；失败抛 Error（`target-exists` / `missing` / `old-mod` / 底层错误消息），由 UI 回读列表恢复勾选态。
+ * 改名不覆盖已存在的目标文件，避免误伤同名模组。
+ */
+export function setFabricModEnabled(modsDir: string, mod: FabricModInfo, enable: boolean): void {
+  if (modsDir.length === 0) {
+    throw new Error('missing');
+  }
+  if (mod.old) {
+    throw new Error('old-mod');
+  }
+  const fromPath = `${modsDir}/${mod.fileName}`;
+  let targetFileName = mod.fileName;
+  if (enable) {
+    if (!mod.fileName.endsWith(MOD_DISABLED_SUFFIX)) {
+      return;
+    }
+    targetFileName = mod.fileName.substring(0, mod.fileName.length - MOD_DISABLED_SUFFIX.length);
+  } else {
+    if (mod.fileName.endsWith(MOD_DISABLED_SUFFIX)) {
+      return;
+    }
+    targetFileName = `${mod.fileName}${MOD_DISABLED_SUFFIX}`;
+  }
+  if (targetFileName.length === 0) {
+    throw new Error('missing');
+  }
+  let sourceExists = false;
+  try {
+    sourceExists = fileIo.accessSync(fromPath);
+  } catch {
+    sourceExists = false;
+  }
+  if (!sourceExists) {
+    throw new Error('missing');
+  }
+  const toPath = `${modsDir}/${targetFileName}`;
+  let targetExists = false;
+  try {
+    targetExists = fileIo.accessSync(toPath);
+  } catch {
+    targetExists = false;
+  }
+  if (targetExists) {
+    throw new Error('target-exists');
+  }
+  fileIo.renameSync(fromPath, toPath);
 }
 
 /**
