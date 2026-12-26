@@ -33,8 +33,6 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 | 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es (GLES); on 2-in-1/tablet auto, 1.15.x/1.16.x use system desktop GL (OpenGLv4 compat + `MEOW_GL_QUADS=1`) | ✅ |
 | 1.6.x – 1.12.2 | self-built LWJGL2 + gl4es (GLES) | ✅ |
 
-The full per-backend compatibility matrix (🟡 conditional / ❔ not individually verified / 🔴 unsupported, plus the per-device auto-selection table) is in [版本支持边界.md](../notes/00-current/版本支持边界.md), section 「图形后端兼容性矩阵」.
-
 ## Features
 
 **Game directories**
@@ -72,7 +70,7 @@ The full per-backend compatibility matrix (🟡 conditional / ❔ not individual
 - **Physical F-keys**: the F row may behave oddly; we've done our best 🤪.
 - **Vulkan backend on MC ≥ 26.2**: the stock KirinX90 Vulkan driver under-reports several extensions MC requires; we route it through our own loader shim (`libmeowvulkan.so`), so the native Vulkan backend is basically usable.
 - **Vulkan backend is the default auto choice on MC ≥ 26.3**, with desktop-GL fallback on 2-in-1 / tablet; devices without desktop GL have had no usable GL fallback since 26.2 (GL4ES is unavailable on 26.2; the ≥ 26.3 SDL3 path cannot use GL4ES), so a native-Vulkan initialization failure leaves no fallback for now.
-- **Iris + MC 26.4 native Vulkan**: the shim virtualizes this GPU's missing `vertexPipelineStoresAndAtomics` under a SPIR-V guard. Default BSL shader packs run on Vulkan; a pack or option that actually writes storage or issues atomics from vertex / tessellation / geometry stages is rejected (the whole game exits by design, with no automatic fallback). ComplementaryReimagined is disabled by Iris on Vulkan (`RGBA8_SNORM` render target unsupported); `MEOW_VK_VP_GUARD=0` restores the old GL/Zink fallback.
+- **Iris + MC 26.4 native Vulkan**: the shim virtualizes this GPU's missing `vertexPipelineStoresAndAtomics` under a SPIR-V guard. Default BSL shader packs run on Vulkan; a pack or option that actually writes storage or issues atomics from vertex / tessellation / geometry stages is rejected — Iris precompile/pipeline fails (`-8`), MC reports a render error, saves the world and leaves the window frozen (close it manually; no automatic fallback). ComplementaryReimagined is disabled by Iris on Vulkan (`RGBA8_SNORM` render target unsupported); Bliss loses the device during a timeline wait (pack/driver issue, pending); `MEOW_VK_VP_GUARD=0` restores the old GL/Zink fallback. On MC 26.3, Iris 1.11.6 + a valid shaderpack on Vulkan crashes during RenderSystem init — keep 26.3 on OpenGLv4. MC 26.2 + Vulkan without Iris works.
 - **GL4ES** covers 1.17–26.1 (low-version / compatibility path); it is not supported on 26.2+ (26.2 startup crash; 26.3+ uses SDL3).
 - **Mesa Zink** — The HarmonyOS `libGLv4` is GL-on-Vulkan; occasional 20–70 ms spikes, not solvable at the app layer.
 - **We install and support Fabric, Forge (1.7 – 1.20.1) and NeoForge (1.20.2+).** Instances from other launchers outside these ranges (**other Forge / NeoForge versions, Quilt / …**) are shown as “Unknown”, with no promise that they launch.
