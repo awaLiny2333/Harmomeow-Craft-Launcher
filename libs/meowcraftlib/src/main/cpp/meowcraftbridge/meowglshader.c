@@ -17,18 +17,23 @@
  *    have f in [0, 4]; the f=8 sentinel from gnormal=(0,0,0) returns zero instead
  *    of producing sqrt(-1)=NaN. All matching vec3 functions are rewritten.
  *
- * 3. Legacy GLSL `#version 110/120` sources using `flat` or `noperspective`
- *    on `varying` (BSL v10.1.10 gbuffers_basic on 1.16.5 + Iris 1.4.5):
+ * 3. Legacy GLSL `#version 110/120` sources using `GL_EXT_gpu_shader4` features
+ *    without enabling the extension — either `flat`/`noperspective` on
+ *    `varying` (BSL v10.1.10 gbuffers_basic on 1.16.5 + Iris 1.4.5) or
+ *    unqualified calls to `GL_EXT_gpu_shader4`-exclusive texture built-ins such
+ *    as `texelFetch2D`/`textureSize2D`/`texture2DGrad` (Bliss v2.1.2
+ *    deferred1.fsh, Continuum 2):
  *    inject `#extension GL_EXT_gpu_shader4 : enable` after the `#version` line.
  *    That is the Compatibility-profile extension that adds the GLSL 1.30
- *    interpolation qualifiers to GLSL 1.10/1.20 while keeping `__VERSION__`
- *    and all legacy built-ins unchanged. Only sources with that exact legacy
- *    shape are touched; >=130, ES, `flat out/in`, unexpanded preprocessor
- *    directives, `flat` used as an identifier and `flat`+`centroid`
- *    (forbidden by the extension) are passed through unchanged. When the line
- *    after `#version` is blank or a `//` comment, that line is replaced by the
- *    extension line (preserving the comment and line numbers); otherwise a
- *    line is inserted.
+ *    interpolation qualifiers and texture built-ins to GLSL 1.10/1.20 while
+ *    keeping `__VERSION__` and all legacy built-ins unchanged. Only sources
+ *    with that exact legacy shape are touched; >=130, ES, `flat out/in`,
+ *    unexpanded preprocessor directives, `flat` used as an identifier,
+ *    `flat`+`centroid` (forbidden by the extension), and shaders that define
+ *    their own user function with the built-in's name are passed through
+ *    unchanged. When the line after `#version` is blank or a `//` comment, that
+ *    line is replaced by the extension line (preserving the comment and line
+ *    numbers); otherwise a line is inserted.
  *
  * The header injection is independent of shapes 1/2 and is applied after them
  * when both match; all requested matches are reported in the result.
@@ -42,6 +47,7 @@
 #include "meowglshader.h"
 
 #include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -680,14 +686,113 @@ static int gpu4_line_is_directive(const char *code, size_t len, size_t pos) {
     return p < len && code[p] == '#';
 }
 
-/* Returns 1 when at least one flat/noperspective token is an interpolation
- * qualifier on a `varying` declaration and none is used as an identifier,
- * `flat out/in`, or combined illegally (`flat` with `centroid`, `flat` with
+/* Built-in texture functions introduced exclusively by GL_EXT_gpu_shader4
+ * (absent from GLSL 1.10/1.20 core and distinct from ARB_shader_texture_lod's
+ * texture*Lod). Count must stay <= 64 to fit the uint64_t bitmasks below. */
+static const char *const kGpu4Builtins[] = {
+    "texelFetch1D",
+    "texelFetch2D",
+    "texelFetch3D",
+    "texelFetch1DArray",
+    "texelFetch2DArray",
+    "texelFetchBuffer",
+    "texelFetch2DRect",
+    "texelFetch1DOffset",
+    "texelFetch2DOffset",
+    "texelFetch3DOffset",
+    "texelFetch1DArrayOffset",
+    "texelFetch2DArrayOffset",
+    "texelFetch2DRectOffset",
+    "textureSize1D",
+    "textureSize2D",
+    "textureSize3D",
+    "textureSizeCube",
+    "textureSize1DArray",
+    "textureSize2DArray",
+    "textureSizeBuffer",
+    "textureSize2DRect",
+    "texture1DGrad",
+    "texture1DProjGrad",
+    "texture2DGrad",
+    "texture2DProjGrad",
+    "texture3DGrad",
+    "texture3DProjGrad",
+    "textureCubeGrad",
+    "shadow1DGrad",
+    "shadow1DProjGrad",
+    "shadow2DGrad",
+    "shadow2DProjGrad",
+};
+
+static int gpu4_builtin_index(const char *tok, size_t n) {
+    /* Fast reject on prefix before scanning the 32-entry table. */
+    if (n < 12 || (tok[0] != 't' && tok[0] != 's')) {
+        return -1;
+    }
+    const size_t count = sizeof(kGpu4Builtins) / sizeof(kGpu4Builtins[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (strlen(kGpu4Builtins[i]) == n &&
+            memcmp(tok, kGpu4Builtins[i], n) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static int gpu4_next_is_lparen(const char *code, size_t len, size_t pos) {
+    while (pos < len && is_glsl_space(code[pos])) {
+        pos++;
+    }
+    return pos < len && code[pos] == '(';
+}
+
+/* Classify the token immediately before a `<builtin>(` occurrence:
+ *   -1 = member access (`.builtin(`), ignore
+ *    1 = preceded by a non-control-flow identifier (e.g. `vec4 texelFetch2D(`),
+ *        meaning the shader declares/defines its own function of that name
+ *    0 = free call site (punctuation, start of file, or `return`/`else`/`do`)
+ */
+static int gpu4_prev_token_class(const char *code, size_t pos) {
+    size_t k = pos;
+    while (k > 0 && is_glsl_space(code[k - 1])) {
+        k--;
+    }
+    if (k == 0) {
+        return 0;
+    }
+    if (code[k - 1] == '.') {
+        return -1;
+    }
+    if (!is_glsl_ident(code[k - 1])) {
+        return 0;
+    }
+    size_t p = k;
+    while (p > 0 && is_glsl_ident(code[p - 1])) {
+        p--;
+    }
+    size_t n = k - p;
+    if ((n == 6 && memcmp(code + p, "return", 6) == 0) ||
+        (n == 4 && memcmp(code + p, "else", 4) == 0) ||
+        (n == 2 && memcmp(code + p, "do", 2) == 0)) {
+        return 0;
+    }
+    return 1;
+}
+
+/* Returns 1 when the source needs GL_EXT_gpu_shader4 — either because at least
+ * one `flat`/`noperspective` token is a legal interpolation qualifier on a
+ * `varying` declaration, or because it makes an unqualified call to a
+ * GL_EXT_gpu_shader4-exclusive texture built-in that is not locally declared or
+ * defined by the shader itself. Rejects immediately whenever `flat` or
+ * `noperspective` is used as an identifier, member, `flat out/in`, or in an
+ * illegal qualifier combination (`flat` with `centroid`, `flat` with
  * `noperspective`, or duplicates). `noperspective centroid` is accepted.
  * Preprocessor directive lines (e.g. `#pragma`) are skipped: their words are not
- * GLSL declarations. */
+ * GLSL declarations or calls. */
 static int gpu4_scan_qualifiers(const char *code, size_t len) {
     int needed = 0;
+    uint64_t called_builtins = 0;
+    uint64_t defined_builtins = 0;
     size_t i = 0;
     while (i < len) {
         if (gpu4_line_is_directive(code, len, i)) {
@@ -726,14 +831,24 @@ static int gpu4_scan_qualifiers(const char *code, size_t len) {
                 return 0;
             }
             needed = 1;
+        } else {
+            int bidx = gpu4_builtin_index(code + i, n);
+            if (bidx >= 0 && gpu4_next_is_lparen(code, len, j)) {
+                int cls = gpu4_prev_token_class(code, i);
+                if (cls == 0) {
+                    called_builtins |= (UINT64_C(1) << bidx);
+                } else if (cls == 1) {
+                    defined_builtins |= (UINT64_C(1) << bidx);
+                }
+            }
         }
         i = j;
     }
-    return needed;
+    return needed || ((called_builtins & ~defined_builtins) != 0);
 }
 
-/* Inject `#extension GL_EXT_gpu_shader4 : enable` after #version for the
- * legacy flat/noperspective varying shape. Modes:
+/* Inject `#extension GL_EXT_gpu_shader4 : enable` after #version for legacy
+ * flat/noperspective varying or GL_EXT_gpu_shader4 built-in shapes. Modes:
  *   1 = replaced a `//` comment line (line numbers and comment preserved)
  *   2 = replaced a blank line (line numbers preserved)
  *   3 = inserted a new line after #version

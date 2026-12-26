@@ -23,6 +23,7 @@ static void OH_LOG_Print(int app,int level,int domain,const char *tag,const char
 static int state[65536], polyBack, omit, queries, lastKey, symbolCalls;
 static const char *version, *missing;
 static unsigned nextBufId = 100, boundEbo, boundArray, boundIndirect, boundCopyWrite, eboFailSize, eboUploads;
+static unsigned boundVao, vaoEboMap[64];
 static int mdiOrig, mdeiCalls, lastMdeiDc;
 static unsigned lastMdeiType;
 static uint32_t lastMdeiCmds[8][5];
@@ -47,7 +48,7 @@ static void genBufs(int n,unsigned *ids) {
     bufSizes[*ids]=0;
 }
 static void bindBuf(unsigned target,unsigned id) {
-    if (target==0x8893) { boundEbo=id; state[0x8895]=(int)id; }
+    if (target==0x8893) { boundEbo=id; state[0x8895]=(int)id; if (boundVao<64) vaoEboMap[boundVao]=id; }
     else if (target==0x8892) boundArray=id;
     else if (target==0x8F3F) boundIndirect=id;
     else if (target==0x8F37) boundCopyWrite=id;
@@ -140,6 +141,8 @@ static void delBufs(int n,const unsigned *ids) {
     }
 }
 static void useProg(unsigned p) { state[0x8b8d]=(int)p; }
+static void bindVao(unsigned v) { boundVao=v; boundEbo=v<64 ? vaoEboMap[v] : 0; state[0x8895]=(int)boundEbo; }
+static void popAttribFn(void) {}
 static void enableCap(unsigned c) { if (c<65536 && state[c]!=-1234) state[c]=1; }
 static void disableCap(unsigned c) { if (c<65536 && state[c]!=-1234) state[c]=0; }
 
@@ -203,6 +206,7 @@ static GlProc meow_gl_real_proc(const char *name) {
     if (!strcmp(name,"glGenBuffers")) return (GlProc)genBufs;
     if (!strcmp(name,"glBindBuffer")) return (GlProc)bindBuf;
     if (!strcmp(name,"glBufferData")) return (GlProc)bufDataFn;
+    if (!strcmp(name,"glBufferSubData")) return (GlProc)bufSubDataFn;
     if (!strcmp(name,"glGetBufferParameteriv")) return (GlProc)getBufParam;
     if (!strcmp(name,"glIsBuffer")) return (GlProc)isBuf;
     if (!strcmp(name,"glDeleteBuffers")) return (GlProc)delBufs;
@@ -222,12 +226,14 @@ static void start(const char *sw,int enabled) {
     /* 仅桩进程重置，模拟独立程序构造期。 */
     quads_original=NULL; quads_get=NULL; quads_range=NULL; quads_string=NULL;
     quads_gen_buffers=NULL; quads_bind_buffer=NULL; quads_buffer_data=NULL;
+    quads_buffer_sub_data=NULL;
     quads_get_buffer_param=NULL; quads_is_buffer=NULL; quads_mdei=NULL;
     quads_delete_buffers=NULL;
     quads_multi_logged=0; quads_mdi_logged=0; quads_mdi_fallback_logged=0;
     quads_reset_mdi_gl_state();
     memset(&quads_tls,0,sizeof(quads_tls));
-    mock_ctx=NULL; boundEbo=0; boundArray=0; boundIndirect=0; boundCopyWrite=0;
+    mock_ctx=NULL; boundEbo=0; boundArray=0; boundIndirect=0; boundCopyWrite=0; boundVao=0;
+    memset(vaoEboMap,0,sizeof(vaoEboMap));
     eboFailSize=0; eboUploads=0; mdiOrig=0; mdeiCalls=0; lastMdeiDc=0; lastMdeiType=0;
     config("MEOW_GL_QUADS",sw); config("MEOWCRAFT_RENDERER",renderer); config("MEOWCRAFT_GL_PROFILE",profile);
     orig=converted=queries=logs=0;
@@ -302,13 +308,19 @@ int main(int argc,char **argv) {
     call(7,0,4,1); badState(0x8895,42); badState(0x8895,INT_MIN); call(7,3,8,1);
     call(7,INT_MAX-3,4,1); call(7,15,QUADS_SHORT_MAX_VERTICES,1); call(7,15,QUADS_MAX_VERTICES,1);
     badState(0x9126,1); badState(0xb33,9); badState(0xc40,0x1c01); badState(0xc40,0x1c02);
-    badState(0x8e24,1); badState(0x8b8d,11); badState(0x825a,3); badState(0xb40,0x1b01);
+    /* 默认 O2 开启（MEOW_GL_QUADS_PROG!=0）：prog!=0 也允许转换；关闭时才回退。 */
+    badState(0x8e24,1); badState(0x825a,3); badState(0xb40,0x1b01);
+    { int saved=state[0x8b8d]; state[0x8b8d]=11; call(7,0,4,1);
+      quads_allow_prog_draw=0; call(7,0,4,0); quads_allow_prog_draw=1; state[0x8b8d]=saved; }
     polyBack=0x1b01; call(7,0,4,0); polyBack=0x1b02;
     badState(0xb41,1); badState(0x8f9d,1); badState(0x8e4f,0);
     state[0x8e4f]=0x8e4d; call(7,5,QUADS_MAX_VERTICES,1); badState(0x8e4c,0);
     CHECK(held32[0]!=held32[1] && ((const unsigned*)held32[0])[2]==3 && ((const unsigned*)held32[1])[2]==2);
     version="4.6"; badState(0x8d69,1);
-    for (unsigned i=0;i<sizeof keys/sizeof keys[0];++i) { omit=keys[i]; call(7,0,4,0); }
+    for (unsigned i=0;i<sizeof keys/sizeof keys[0];++i) {
+        if (keys[i]==0x8b8d && quads_allow_prog_draw) continue;
+        omit=keys[i]; call(7,0,4,0);
+    }
     omit=-1; call(7,0,4,0); omit=0;
     state[0x8e4f]=0x8e4e;
 
@@ -316,6 +328,8 @@ int main(int argc,char **argv) {
     QuadsBindBuffer hBind=(QuadsBindBuffer)quads_wrap("glBindBuffer",(GlProc)bindBuf);
     QuadsDeleteFn hDel=(QuadsDeleteFn)quads_wrap("glDeleteBuffers",(GlProc)delBufs);
     QuadsUIntFn hUse=(QuadsUIntFn)quads_wrap("glUseProgram",(GlProc)useProg);
+    QuadsUIntFn hBindVao=(QuadsUIntFn)quads_wrap("glBindVertexArray",(GlProc)bindVao);
+    QuadsVoidFn hPopAttrib=(QuadsVoidFn)quads_wrap("glPopAttrib",(GlProc)popAttribFn);
     QuadsUIntFn hEn=(QuadsUIntFn)quads_wrap("glEnable",(GlProc)enableCap);
     QuadsUIntFn hDis=(QuadsUIntFn)quads_wrap("glDisable",(GlProc)disableCap);
     int ctx1=1, ctx2=2;
@@ -327,11 +341,24 @@ int main(int argc,char **argv) {
     call(7,4,32,1); CHECK(queries==qAfterFirst && eboUploads==1);
     /* 大绘制首次创建 32-bit EBO，且仍不重复查询状态。 */
     call(7,0,QUADS_MAX_VERTICES,1); CHECK(queries==qAfterFirst && eboUploads==2);
-    /* glUseProgram / glEnable(GL_POLYGON_SMOOTH) / EBO 绑定必须置脏并回退。 */
-    hUse(5); call(7,0,16,0); CHECK(queries>qAfterFirst);
-    hUse(0); call(7,0,16,1);
-    hEn(0x0B41); call(7,0,16,0);
-    hDis(0x0B41); call(7,0,16,1);
+    /* O1 回归：连续 glUseProgram 切换 + QUADS draw 必须 0 额外 glGetIntegerv（不排空 glthread）。 */
+    hUse(5); call(7,0,16,1); CHECK(queries==qAfterFirst);
+    quads_allow_prog_draw=0; call(7,0,16,0); CHECK(queries==qAfterFirst);
+    hUse(0); call(7,0,16,1); CHECK(queries==qAfterFirst);
+    quads_allow_prog_draw=1;
+    /* O1 回归：跨 VAO EBO 缓存命中时 0 查询；首次见新 VAO 仅查 1 次 EBO；glPopAttrib 全量重查。 */
+    hBindVao(1); hBind(0x8893,42); expectedMode=7; expectedFirst=0; expectedN=16;
+    { int a=orig; entry(7,0,16); CHECK(orig==a+1 && boundEbo==42 && queries==qAfterFirst); }
+    hBindVao(2); call(7,0,16,1); CHECK(queries==qAfterFirst+1);
+    int qAfterVao2=queries;
+    hBindVao(1); { int a=orig; entry(7,0,16); CHECK(orig==a+1 && boundEbo==42 && queries==qAfterVao2); }
+    hBindVao(2); call(7,0,16,1); CHECK(queries==qAfterVao2);
+    hBindVao(1); hBind(0x8893,0); call(7,0,16,1); CHECK(queries==qAfterVao2);
+    hPopAttrib(); call(7,0,16,1); CHECK(queries>qAfterVao2);
+    /* 细粒度脏位：glEnable(GL_POLYGON_SMOOTH) 仅查 POLYGON 桶（2 次），不查其余 8 项。 */
+    int qBeforePoly=queries;
+    hEn(0x0B41); call(7,0,16,0); CHECK(queries==qBeforePoly+2);
+    hDis(0x0B41); call(7,0,16,1); CHECK(queries==qBeforePoly+4);
     hBind(0x8893,42); expectedMode=7; expectedFirst=0; expectedN=16;
     { int a=orig; entry(7,0,16); CHECK(orig==a+1 && boundEbo==42); }
     hBind(0x8893,0); call(7,0,16,1);
@@ -347,8 +374,9 @@ int main(int argc,char **argv) {
     CHECK(hMulti==quads_multi_draw_arrays);
     hUse(17);
     {
-        /* glDrawArrays 在 prog!=0 时仍须回退。 */
-        call(7,0,8,0);
+        /* O2 开启时 glDrawArrays 在 prog!=0 也转换；关闭 MEOW_GL_QUADS_PROG 时回退。 */
+        call(7,0,8,1);
+        quads_allow_prog_draw=0; call(7,0,8,0); quads_allow_prog_draw=1;
         int fs[3]={12,99,12}, cs[3]={8,0,8};
         int c0=converted, m0=multiOrig, q0=queries;
         expectedFirst=12; expectedN=8;
