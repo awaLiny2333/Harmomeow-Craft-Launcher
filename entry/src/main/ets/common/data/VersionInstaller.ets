@@ -1128,6 +1128,180 @@ export async function installFabricVersion(gameRoot: string, gameRemote: RemoteV
   writeText(versionJsonPath(gameRoot, instanceName), JSON.stringify(composed));
 }
 
+/**
+ * 更新既有补丁式 Fabric 实例的 Fabric Loader（参考 HMCL `UpdateInstallerWizardProvider` + `FabricInstallTask`）。
+ *
+ * 与「重装实例」的区别：**只替换 fabric 组件补丁**——
+ * - 不重下 vanilla 清单/client jar/原版库/资源；只拉新 loader 的 Fabric meta 与其库（缺哪个补哪个）；
+ * - 保留 `patches[game]`、其余补丁、顶层原版字段，以及实例目录内模组/存档/设置；
+ * - 顶层 `mainClass`、`libraries`、`patches[fabric]` 同步到新有效清单（HMCL `addPatch` 同义：移除旧
+ *   `fabric` 补丁、追加新补丁；顶层扁平化字段与补丁自洽）；
+ * - 所有新库下载成功后才以「临时文件 + rename」替换版本 json；失败时原清单保持可用。
+ *
+ * 仅支持补丁式 Fabric 清单（`patches` 含 `fabric` 且带 `libraries`）；官方 inheritsFrom 形态/非 Fabric
+ * 实例由调用方（信息层 `fabricUpdatable`）拦下，这里再做一次防御校验。
+ */
+export async function updateFabricVersion(gameRoot: string, instanceId: string,
+  gameVersion: string, targetLoader: string, loaderSource: string,
+  onCount: (done: number, total: number) => void,
+  onCurrent: (label: string) => void,
+  onBytes: (done: number, total: number) => void): Promise<void> {
+  if (!isValidInstanceName(instanceId)) {
+    throw new Error('invalid instance name');
+  }
+  if (targetLoader.length === 0) {
+    throw new Error('fabric loader version missing');
+  }
+  const jsonPath = versionJsonPath(gameRoot, instanceId);
+  let originalText = '';
+  try {
+    originalText = fileIo.readTextSync(jsonPath);
+  } catch {
+    throw new Error('cannot read version manifest');
+  }
+  let manifest: VersionJson;
+  try {
+    manifest = JSON.parse(originalText) as VersionJson;
+  } catch {
+    throw new Error('invalid version manifest');
+  }
+  const patches = manifest.patches;
+  if (!Array.isArray(patches)) {
+    throw new Error('not a patch-form Fabric instance');
+  }
+  let fabricPatchIndex = -1;
+  let gamePatchVersion = '';
+  for (let i = 0; i < patches.length; i++) {
+    if (patches[i].id === 'fabric') {
+      fabricPatchIndex = i;
+    } else if (patches[i].id === 'game') {
+      gamePatchVersion = patches[i].version ?? '';
+    }
+  }
+  if (fabricPatchIndex < 0) {
+    throw new Error('not a patch-form Fabric instance');
+  }
+  const oldPatch: PatchJson = patches[fabricPatchIndex];
+  if (!Array.isArray(oldPatch.libraries)) {
+    throw new Error('Fabric patch has no libraries');
+  }
+  const oldDeps: LibraryJson[] = oldPatch.libraries;
+  const oldLoaderVersion = oldPatch.version ?? '';
+  let mcVersion = gameVersion.trim();
+  if (mcVersion.length === 0) {
+    mcVersion = gamePatchVersion;
+  }
+  if (mcVersion.length === 0) {
+    throw new Error('missing game version for Fabric update');
+  }
+
+  // 只取目标 loader 的 Fabric meta（新 loader 库坐标/版本），不触碰 vanilla 清单。
+  const metaText = await fetchText(fabricLaunchMetaCandidates(mcVersion, targetLoader, loaderSource));
+  const meta = JSON.parse(metaText) as FabricMeta;
+  const mainClass = fabricMainClass(meta);
+  if (mainClass.length === 0) {
+    throw new Error('fabric mainClass missing');
+  }
+  const newDeps = fabricLibraries(meta);
+
+  // 先下载新 Fabric 库（已存在的同路径跳过；sha1/大小校验交给下载层），全部成功后再写清单。
+  const items: DownloadItem[] = [];
+  for (const lib of newDeps) {
+    const item = libraryItem(gameRoot, lib);
+    if (item !== null) {
+      items.push(item);
+    }
+  }
+  await runDownloads(items, loaderSource, onCount, onCurrent, onBytes);
+
+  // 顶层库 = 原有顶层库去掉旧 fabric 补丁库 + 新 fabric 补丁库。
+  // 匹配优先按完整 JSON（同一来源写入的条目逐字段一致），兜底按 maven 名，兼容外部写回的清单。
+  const topLibraries: LibraryJson[] = Array.isArray(manifest.libraries) ? manifest.libraries : [];
+  const remainingOld: LibraryJson[] = oldDeps.slice();
+  const baseLibraries: LibraryJson[] = [];
+  for (const lib of topLibraries) {
+    let matched = -1;
+    const libSig = JSON.stringify(lib);
+    for (let i = 0; i < remainingOld.length; i++) {
+      if (JSON.stringify(remainingOld[i]) === libSig) {
+        matched = i;
+        break;
+      }
+    }
+    if (matched < 0) {
+      const libName = lib.name ?? '';
+      for (let i = 0; i < remainingOld.length; i++) {
+        if ((remainingOld[i].name ?? '') === libName) {
+          matched = i;
+          break;
+        }
+      }
+    }
+    if (matched >= 0) {
+      remainingOld.splice(matched, 1);
+    } else {
+      baseLibraries.push(lib);
+    }
+  }
+  manifest.libraries = baseLibraries.concat(newDeps);
+  manifest.mainClass = mainClass;
+
+  // HMCL addPatch 同义：删掉所有同 id 的旧 fabric 补丁，再追加更新后的补丁（保留其 priority 等字段）。
+  const nextPatches: PatchJson[] = [];
+  for (const p of patches) {
+    if (p.id !== 'fabric') {
+      nextPatches.push(p);
+    }
+  }
+  oldPatch.version = targetLoader;
+  oldPatch.mainClass = mainClass;
+  oldPatch.libraries = newDeps;
+  nextPatches.push(oldPatch);
+  manifest.patches = nextPatches;
+
+  // 临时文件 + rename：任何下载/写临时文件失败都不动原清单；替换失败尽量回滚原文。
+  const nextText = JSON.stringify(manifest);
+  const tmpPath = `${jsonPath}.tmp`;
+  try {
+    writeText(tmpPath, nextText);
+  } catch {
+    try {
+      fileIo.unlinkSync(tmpPath);
+    } catch {
+      // 临时文件可能未建出
+    }
+    throw new Error('write version manifest failed');
+  }
+  let renamed = false;
+  try {
+    fileIo.renameSync(tmpPath, jsonPath);
+    renamed = true;
+  } catch {
+    // 平台不允许 rename 覆盖时：删原文件再 rename；失败则回滚原清单内容。
+    try {
+      fileIo.unlinkSync(jsonPath);
+      fileIo.renameSync(tmpPath, jsonPath);
+      renamed = true;
+    } catch {
+      try {
+        writeText(jsonPath, originalText);
+      } catch {
+        // 回滚也失败：原内容仍在内存/原 json 可能已被删，交由调用方报错
+      }
+      try {
+        fileIo.unlinkSync(tmpPath);
+      } catch {
+        // 忽略清理失败
+      }
+    }
+  }
+  if (!renamed) {
+    throw new Error('replace version manifest failed');
+  }
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'Fabric loader updated: %{public}s -> %{public}s',
+    oldLoaderVersion, targetLoader);
+}
+
 // ---- NeoForge 安装（**仅 MC 1.20.2+**；installer jar 只作数据容器）----
 // 依据：真 installer 实测 + 方案文档（notes 90-archive/analysis/launch/NeoForge支持-改动方案.md）。
 // 形态：**HMCL 形态**（顶层扁平 + patches[game,neoforge]），与 Fabric 一致（Java 侧只读顶层、
@@ -3006,4 +3180,3 @@ async function runForgeProcessors(ctx: common.UIAbilityContext, set: ForgeProces
     onCount(i + 1, total);
   }
 }
-

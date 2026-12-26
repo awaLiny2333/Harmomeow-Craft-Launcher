@@ -357,6 +357,134 @@
       "value": "删除失败：文件可能被占用，或该目录无写入权限。"
     },
     {
+      "name": "version_edit_mods_title",
+      "value": "模组管理"
+    },
+    {
+      "name": "version_edit_fabric_label",
+      "value": "Fabric Loader"
+    },
+    {
+      "name": "version_edit_fabric_current",
+      "value": "%s"
+    },
+    {
+      "name": "version_edit_fabric_current_unknown",
+      "value": "未知"
+    },
+    {
+      "name": "version_edit_fabric_legacy_current",
+      "value": "Legacy Fabric %s"
+    },
+    {
+      "name": "version_edit_fabric_legacy_unknown",
+      "value": "Legacy Fabric"
+    },
+    {
+      "name": "version_edit_fabric_update_button",
+      "value": "更新"
+    },
+    {
+      "name": "version_edit_fabric_update_close",
+      "value": "收起"
+    },
+    {
+      "name": "version_edit_fabric_update_loading",
+      "value": "正在获取版本…"
+    },
+    {
+      "name": "version_edit_fabric_update_load_failed",
+      "value": "获取版本失败：%s"
+    },
+    {
+      "name": "version_edit_fabric_update_retry",
+      "value": "重试"
+    },
+    {
+      "name": "version_edit_fabric_update_target",
+      "value": "目标版本"
+    },
+    {
+      "name": "version_edit_fabric_update_versions_empty",
+      "value": "没有可用版本"
+    },
+    {
+      "name": "version_edit_fabric_update_latest_hint",
+      "value": "已是最新稳定版，可切换其它版本"
+    },
+    {
+      "name": "version_edit_fabric_update_choose",
+      "value": "%s → %s"
+    },
+    {
+      "name": "version_edit_fabric_update_choose_unknown",
+      "value": "更新到 %s"
+    },
+    {
+      "name": "version_edit_fabric_update_confirm",
+      "value": "更新"
+    },
+    {
+      "name": "version_edit_fabric_update_confirm_title",
+      "value": "更新"
+    },
+    {
+      "name": "version_edit_fabric_update_confirm_message",
+      "value": "确定从 %s 更新到 %s 吗？模组、存档与设置保留。"
+    },
+    {
+      "name": "version_edit_fabric_update_confirm_message_unknown",
+      "value": "确定更新到 %s 吗？模组、存档与设置保留。"
+    },
+    {
+      "name": "version_edit_fabric_update_progress_meta",
+      "value": "正在获取元数据…"
+    },
+    {
+      "name": "version_edit_fabric_update_progress_download",
+      "value": "正在下载库（%d/%d）…"
+    },
+    {
+      "name": "version_edit_fabric_update_progress_download_plain",
+      "value": "正在下载库…"
+    },
+    {
+      "name": "version_edit_fabric_update_success",
+      "value": "已更新"
+    },
+    {
+      "name": "version_edit_fabric_update_failed",
+      "value": "更新失败：%s"
+    },
+    {
+      "name": "version_edit_fabric_update_running",
+      "value": "游戏运行中，关闭后才能更新"
+    },
+    {
+      "name": "version_edit_mods_label",
+      "value": "模组"
+    },
+    {
+      "name": "version_edit_mods_expand",
+      "value": "展开"
+    },
+    {
+      "name": "version_edit_mods_collapse",
+      "value": "收起"
+    },
+    {
+      "name": "version_edit_mods_summary",
+      "value": "%d 个（启用 %d / 禁用 %d）"
+    },
+    {
+      "name": "version_edit_mods_empty",
+      "value": "没有模组"
+    },
+    {
+      "name": "version_edit_mods_disabled_tag",
+      "value": "已禁用"
+    },
+    {
       "name": "java_env_title",
       "value": "Java 环境"
     },

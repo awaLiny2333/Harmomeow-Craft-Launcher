@@ -24,9 +24,10 @@ import {
   InstanceSettings, RendererOverride, readInstanceSettings, writeInstanceSettings
 } from '../common/data/InstanceSettings';
 import {
-  canWriteDirectory, isValidInstanceName, PHASE_FILES, PHASE_ASSETS, PHASE_PROCESS, RemoteVersion,
-  versionDirExists
+  canWriteDirectory, fetchFabricLoaders, isValidInstanceName, PHASE_FILES, PHASE_ASSETS, PHASE_PROCESS,
+  RemoteVersion, updateFabricVersion, versionDirExists, FabricLoaderVersion
 } from '../common/data/VersionInstaller';
+import { FabricInstanceInfo, FabricModInfo, readFabricInstanceInfo } from '../common/data/FabricInstance';
 import { GameVersion, resolveGameRoot, compareVersionIds } from '../common/data/VersionScanner';
 import { versionDirUri } from '../common/constants/Paths';
 import { deleteVersionDir } from '../common/data/VersionTools';
@@ -65,6 +66,11 @@ const FORGE_JVM_MIN_MC: string = '1.13';
 const NAME_OK: number = 0;
 const NAME_INVALID: number = 1;
 const NAME_CONFLICT: number = 2;
+
+/** Fabric 更新进度阶段（UI 文案分支；与 updateFabricVersion 的回调对应）。 */
+const FABRIC_UPDATE_PHASE_IDLE: number = 0;
+const FABRIC_UPDATE_PHASE_META: number = 1;
+const FABRIC_UPDATE_PHASE_DOWNLOAD: number = 2;
 
 /**
  * 游戏版本列表区块（与 GameDirsView 平级，由 Index 挂载）。
@@ -109,6 +115,28 @@ export struct GameVersionsView {
 
   /** 被编辑实例的设置快照（打开面板时从 `editingRoot` 的实例文件载入；面板三项读写都锚这份）。 */
   @Local editingSettings: InstanceSettings = InstanceSettings.defaults();
+
+  // ---- 编辑面板「模组管理」区域（参考 HMCL：组件版本/更换 + 模组列表）----
+  /** 当前实例的 Fabric / 模组快照；打开面板、切换隔离、更新完成后重读（整对象替换）。 */
+  @Local fabricInfo: FabricInstanceInfo = new FabricInstanceInfo();
+  /** 更新 Fabric 选择器是否展开。 */
+  @Local fabricUpdateOpen: boolean = false;
+  /** 可选 Fabric Loader 版本（最新在前，来源同安装器的 `fabricSource`）。 */
+  @Local fabricUpdateTargets: FabricLoaderVersion[] = [];
+  @Local fabricUpdateTarget: string = '';
+  @Local fabricUpdateLoading: boolean = false;
+  @Local fabricUpdateLoadError: string = '';
+  /** 更新进行中（下载/写清单）；期间禁止关闭面板、再次更新、删除等。 */
+  @Local fabricUpdating: boolean = false;
+  @Local fabricUpdatePhase: number = FABRIC_UPDATE_PHASE_IDLE;
+  @Local fabricUpdateDone: number = 0;
+  @Local fabricUpdateTotal: number = 0;
+  @Local fabricUpdateError: string = '';
+  @Local fabricUpdateSuccess: string = '';
+  /** 模组列表是否展开：默认收起（只显示数量摘要），打开编辑面板时复位。 */
+  @Local modsExpanded: boolean = false;
+  /** 版本列表请求序号：关闭选择器/切版本后丢弃旧响应。 */
+  private fabricTargetsSeq: number = 0;
 
   /** 安装器共享状态（与 InstallerState 同一实例，承载远程清单/单任务进度/错误）。 */
   @Local installer: InstallerState = getInstallerState();
@@ -179,9 +207,14 @@ export struct GameVersionsView {
    * 故同时缓存被编辑的 GameVersion 对象。
    */
   private toggleEdit(v: GameVersion): void {
+    // 更新 Fabric 期间锁住面板（更新完成后才允许关闭/切换/删除），避免在途写入与面板状态交叉。
+    if (this.fabricUpdating) {
+      return;
+    }
     if (this.isEditingIn(v, this.state.selected)) {
       this.editingId = '';
       this.editingSettings = InstanceSettings.defaults();
+      this.resetFabricArea();
       return;
     }
     this.editingId = v.id;
@@ -193,6 +226,9 @@ export struct GameVersionsView {
     this.editingDirName = dir !== undefined ? dir.name : '';
     // 面板三项设置锚 `editingRoot`（不是当前 selected 目录的镜像），打开时从该实例文件载入一份快照。
     this.editingSettings = readInstanceSettings(this.editingRoot, v.id);
+    // 新区域：读该实例的 Fabric / 模组信息（纯读；不阻塞面板展开）。
+    this.resetFabricArea();
+    this.refreshFabricInfo();
   }
 
   /** 写失败时从磁盘重读面板设置，把 UI 恢复成真实值（不"撒谎"）。 */
@@ -226,6 +262,266 @@ export struct GameVersionsView {
       off.push(id);
     }
     this.state.glThreadOffIds = off;
+  }
+
+  // ---- 编辑面板「模组管理」区域 ----
+
+  /** 收起编辑面板/切换到别的版本时，清空 Fabric 区域的全部瞬时状态（在途请求由序号作废）。 */
+  private resetFabricArea(): void {
+    this.fabricTargetsSeq++;
+    this.fabricInfo = new FabricInstanceInfo();
+    this.fabricUpdateOpen = false;
+    this.fabricUpdateTargets = [];
+    this.fabricUpdateTarget = '';
+    this.fabricUpdateLoading = false;
+    this.fabricUpdateLoadError = '';
+    this.fabricUpdatePhase = FABRIC_UPDATE_PHASE_IDLE;
+    this.fabricUpdateDone = 0;
+    this.fabricUpdateTotal = 0;
+    this.fabricUpdateError = '';
+    this.fabricUpdateSuccess = '';
+    this.modsExpanded = false;
+  }
+
+  /**
+   * 从磁盘重读当前编辑实例的 Fabric/模组信息（同步纯读）。
+   * 调用时机：打开面板、切换隔离（mods 目录变化）、Fabric 更新成功后。
+   */
+  private refreshFabricInfo(): void {
+    if (this.editingId.length === 0 || this.editingRoot.length === 0) {
+      return;
+    }
+    try {
+      this.fabricInfo = readFabricInstanceInfo(this.editingRoot, this.editing, this.editingSettings.isolation);
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'read Fabric/mod info failed for %{public}s: %{public}s',
+        this.editing.id, (e as Error).message ?? '');
+      this.fabricInfo = new FabricInstanceInfo(this.editing.loader);
+    }
+  }
+
+  /** Fabric 行主文案：当前 loader 版本 / 非 Fabric / Legacy（无嵌套 Resource 参数）。 */
+  private fabricVersionText(): Resource {
+    if (this.fabricInfo.loader === LOADER_FABRIC) {
+      return this.fabricInfo.fabricVersion.length > 0
+        ? $r('app.string.version_edit_fabric_current', this.fabricInfo.fabricVersion)
+        : $r('app.string.version_edit_fabric_current_unknown');
+    }
+    if (this.fabricInfo.loader === LOADER_LEGACY_FABRIC) {
+      return this.fabricInfo.fabricVersion.length > 0
+        ? $r('app.string.version_edit_fabric_legacy_current', this.fabricInfo.fabricVersion)
+        : $r('app.string.version_edit_fabric_legacy_unknown');
+    }
+    return $r('app.string.version_edit_fabric_current_unknown');
+  }
+
+  /** 「模组管理」区域是否展示：目前只对 Fabric 系实例开放；原版 / Forge / NeoForge 等整块不显示。 */
+  private showAddonsSection(): boolean {
+    return this.fabricInfo.loader === LOADER_FABRIC || this.fabricInfo.loader === LOADER_LEGACY_FABRIC;
+  }
+
+  private fabricTargetOptions(): SelectOption[] {
+    const out: SelectOption[] = [];
+    for (const v of this.fabricUpdateTargets) {
+      out.push({ value: v.version });
+    }
+    return out;
+  }
+
+  private fabricTargetIndex(): number {
+    for (let i = 0; i < this.fabricUpdateTargets.length; i++) {
+      if (this.fabricUpdateTargets[i].version === this.fabricUpdateTarget) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  /**
+   * 默认目标：优先最新**稳定** loader（Fabric meta 的 stable 标记），否则列表第一项。
+   * 若当前已是该版本，UI 会提示「已是最新稳定版」并允许用户从下拉选择其它版本切换。
+   */
+  private defaultFabricTarget(versions: FabricLoaderVersion[]): string {
+    if (versions.length === 0) {
+      return '';
+    }
+    for (const v of versions) {
+      if (v.stable) {
+        return v.version;
+      }
+    }
+    return versions[0].version;
+  }
+
+  /** 展开/收起「更新 Fabric」选择器；展开时按当前 Fabric 下载源拉取可用 loader 版本。 */
+  private toggleFabricUpdate(): void {
+    if (this.fabricUpdating || !this.fabricInfo.fabricUpdatable) {
+      return;
+    }
+    if (this.fabricUpdateOpen) {
+      this.fabricTargetsSeq++;
+      this.fabricUpdateOpen = false;
+      this.fabricUpdateLoading = false;
+      this.fabricUpdateLoadError = '';
+      this.fabricUpdateError = '';
+      this.fabricUpdateTarget = '';
+      this.fabricUpdateTargets = [];
+      return;
+    }
+    this.fabricUpdateOpen = true;
+    this.fabricUpdateLoadError = '';
+    this.fabricUpdateError = '';
+    this.fabricUpdateSuccess = '';
+    this.loadFabricTargets();
+  }
+
+  /** 拉取 Fabric 版本列表（源同安装器 fabricSource）；关闭选择器/切版本后的迟到响应丢弃。 */
+  private async loadFabricTargets(): Promise<void> {
+    const seq = ++this.fabricTargetsSeq;
+    const id = this.editing.id;
+    const dirUri = this.editingDirUri;
+    const mcVersion = this.editing.mcVersion;
+    const source = new SettingsTools(this.context()).fabricSource();
+    this.fabricUpdateLoading = true;
+    this.fabricUpdateLoadError = '';
+    this.fabricUpdateError = '';
+    this.fabricUpdateTargets = [];
+    this.fabricUpdateTarget = '';
+    try {
+      const versions = await fetchFabricLoaders(mcVersion, source);
+      if (seq !== this.fabricTargetsSeq || !this.fabricUpdateOpen
+        || this.editingId !== id || this.editingDirUri !== dirUri) {
+        return;
+      }
+      this.fabricUpdateTargets = versions;
+      this.fabricUpdateTarget = this.defaultFabricTarget(versions);
+    } catch (e) {
+      if (seq !== this.fabricTargetsSeq || !this.fabricUpdateOpen) {
+        return;
+      }
+      this.fabricUpdateLoadError = (e as Error).message ?? '';
+    } finally {
+      if (seq === this.fabricTargetsSeq) {
+        this.fabricUpdateLoading = false;
+      }
+    }
+  }
+
+  /** 是否可确认更新：非更新中、非游戏运行、已选目标且与当前版本不同。 */
+  private canConfirmFabricUpdate(): boolean {
+    return !this.fabricUpdating && !this.state.gameRunning
+      && this.fabricUpdateTarget.length > 0
+      && this.fabricUpdateTarget !== this.fabricInfo.fabricVersion;
+  }
+
+  /** 更新前确认（对齐 HMCL `install.change_version.confirm`：明确 old → new，仅换组件）。 */
+  private confirmFabricUpdate(): void {
+    if (!this.canConfirmFabricUpdate()) {
+      return;
+    }
+    const current = this.fabricInfo.fabricVersion;
+    const target = this.fabricUpdateTarget;
+    this.getUIContext().showAlertDialog({
+      title: $r('app.string.version_edit_fabric_update_confirm_title'),
+      message: current.length > 0
+        ? $r('app.string.version_edit_fabric_update_confirm_message', current, target)
+        : $r('app.string.version_edit_fabric_update_confirm_message_unknown', target),
+      primaryButton: {
+        value: $r('app.string.common_cancel'),
+        action: () => {
+        },
+        fontColor: $r('sys.color.white'),
+        backgroundColor: $r('app.color.brand')
+      },
+      secondaryButton: {
+        value: $r('app.string.version_edit_fabric_update_confirm'),
+        action: () => {
+          this.runFabricUpdate();
+        },
+        fontColor: $r('sys.color.white'),
+        backgroundColor: $r('app.color.brand')
+      },
+    });
+  }
+
+  /**
+   * 执行 Fabric 更新：只替换 fabric 组件补丁（保留模组/存档/设置/原版清单），
+   * 成功后重读信息与版本列表；失败保留原清单并在面板内展示错误（可重试/取消）。
+   */
+  private async runFabricUpdate(): Promise<void> {
+    if (!this.canConfirmFabricUpdate()) {
+      return;
+    }
+    const root = this.editingRoot;
+    const id = this.editing.id;
+    const dirUri = this.editingDirUri;
+    const mcVersion = this.editing.mcVersion;
+    const target = this.fabricUpdateTarget;
+    const source = new SettingsTools(this.context()).fabricSource();
+    this.fabricUpdating = true;
+    this.fabricUpdateError = '';
+    this.fabricUpdateSuccess = '';
+    this.fabricUpdatePhase = FABRIC_UPDATE_PHASE_META;
+    this.fabricUpdateDone = 0;
+    this.fabricUpdateTotal = 0;
+    try {
+      await updateFabricVersion(root, id, mcVersion, target, source,
+        (done: number, total: number) => {
+          this.fabricUpdatePhase = FABRIC_UPDATE_PHASE_DOWNLOAD;
+          this.fabricUpdateDone = done;
+          this.fabricUpdateTotal = total;
+        },
+        (label: string) => {
+          // 当前文件名暂不单列（库数量少）；保留回调与安装器下载层同形。
+          if (label.length > 0) {
+            this.fabricUpdatePhase = FABRIC_UPDATE_PHASE_DOWNLOAD;
+          }
+        },
+        (done: number, total: number) => {
+          // 字节进度不展示（Fabric 库较小）；保留回调签名。
+        });
+      if (this.editingId === id && this.editingDirUri === dirUri) {
+        this.refreshFabricInfo();
+        this.fabricUpdateSuccess = target;
+        this.fabricTargetsSeq++;
+        this.fabricUpdateOpen = false;
+        this.fabricUpdateTargets = [];
+        this.fabricUpdateTarget = '';
+      }
+      if (dirUri === this.state.selected) {
+        this.state.refreshVersions();
+        const updated = this.state.versions.find((v: GameVersion) => v.id === id);
+        if (updated !== undefined && this.editingId === id && this.editingDirUri === dirUri) {
+          this.editing = updated;
+        }
+      }
+    } catch (e) {
+      if (this.editingId === id && this.editingDirUri === dirUri) {
+        const msg = (e as Error).message ?? '';
+        this.fabricUpdateError = msg.length > 0 ? msg : 'unknown error';
+      }
+    } finally {
+      this.fabricUpdating = false;
+      this.fabricUpdatePhase = FABRIC_UPDATE_PHASE_IDLE;
+    }
+  }
+
+  /** 更新进度行文案（阶段 + 下载计数；不依赖非观察态）。 */
+  private fabricUpdateProgressText(): Resource {
+    if (this.fabricUpdatePhase === FABRIC_UPDATE_PHASE_META) {
+      return $r('app.string.version_edit_fabric_update_progress_meta');
+    }
+    if (this.fabricUpdateTotal > 0) {
+      return $r('app.string.version_edit_fabric_update_progress_download',
+        this.fabricUpdateDone, this.fabricUpdateTotal);
+    }
+    return $r('app.string.version_edit_fabric_update_progress_download_plain');
+  }
+
+  /** 模组列表高度上限：按最多 6 行（默认字号行高 ~30vp + 行间 LAYOUT_SPACE_SMALL）计，超出在区域内滚动。 */
+  private modListHeight(): number {
+    const rows = Math.min(Math.max(this.fabricInfo.mods.length, 1), 6);
+    return rows * 30 + rows * LAYOUT_SPACE_SMALL + LAYOUT_SPACE_SMALL;
   }
 
   /** 发行日期显示：releaseTime 为 ISO 串（如 2024-06-13T15:00:00+00:00），只取日期部分。 */
@@ -290,6 +586,9 @@ export struct GameVersionsView {
    * 仅当面板目录仍是当前选中目录时顺带刷 state 镜像。写失败则从磁盘重读恢复 UI（不撒谎）。
    */
   private setIsolation(versionId: string, on: boolean): void {
+    if (this.fabricUpdating) {
+      return;
+    }
     const root = this.editingRoot;
     if (root.length === 0) {
       return;
@@ -304,12 +603,17 @@ export struct GameVersionsView {
     }
     this.editingSettings = next;
     this.syncStateMirrors();
+    // 隔离开关直接改变运行目录 ⇒ mods 目录随之变化（版本目录/游戏根），重读模组信息。
+    this.refreshFabricInfo();
     hilog.info(LOG_DOMAIN, LOG_TAG, 'isolation %{public}s = %{public}s',
       versionId, on ? 'on' : 'off');
   }
 
   /** 删除版本入口：二次确认（已启用隔离时额外告警存档/选项会一并删除）后再执行。 */
   private confirmDelete(v: GameVersion): void {
+    if (this.fabricUpdating) {
+      return;
+    }
     // v 恒为面板实例 → 隔离态与面板同源（editingSettings），不再查 selected 目录的镜像。
     const isolated = this.editingSettings.isolation;
     this.getUIContext().showAlertDialog({
@@ -1162,8 +1466,12 @@ export struct GameVersionsView {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
         Button($r('app.string.icon_done'))
+          .enabled(!this.fabricUpdating)
           .onClick(() => {
-            this.editingId = '';
+            if (!this.fabricUpdating) {
+              this.editingId = '';
+              this.resetFabricArea();
+            }
           });
       }
       .width('100%')
@@ -1283,6 +1591,193 @@ export struct GameVersionsView {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
+      // 模组管理（参考 HMCL：组件版本/更换 + 模组列表）。
+      // 仅 Fabric 系实例展示；原版 / Forge / NeoForge 等目前不支持的实例整块不显示。
+      // 位于底部「打开文件夹 / 删除版本」操作行分隔线的上方。
+      if (this.showAddonsSection()) {
+        Divider().padding({ top: LAYOUT_SPACE_SMALL });
+
+        Column({ space: LAYOUT_SPACE_SMALL }) {
+          Text($r('app.string.version_edit_mods_title'))
+            .fontWeight(FontWeight.Bold);
+
+          // Fabric Loader 行：当前版本 + 更新入口。
+          Row({ space: LAYOUT_SPACE }) {
+            Column({ space: LAYOUT_SPACE_SMALL }) {
+              Text($r('app.string.version_edit_fabric_label'));
+              // 当前版本 · 运行中提示 · 更新完成提示：同一行（分隔符同上方渲染/Java 行，用 common_sep_dot）。
+              Text() {
+                Span(this.fabricVersionText());
+                if (this.fabricInfo.fabricUpdatable && this.state.gameRunning) {
+                  Span($r('app.string.common_sep_dot'));
+                  Span($r('app.string.version_edit_fabric_update_running'));
+                }
+                if (this.fabricUpdateSuccess.length > 0 && !this.fabricUpdateOpen) {
+                  Span($r('app.string.common_sep_dot'));
+                  Span($r('app.string.version_edit_fabric_update_success'));
+                }
+              }
+              .opacity(OPACITY_SECONDARY)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start);
+            if (this.fabricInfo.fabricUpdatable) {
+              Button(this.fabricUpdateOpen
+                ? $r('app.string.version_edit_fabric_update_close')
+                : $r('app.string.version_edit_fabric_update_button'))
+                .enabled(!this.fabricUpdating && !this.state.gameRunning)
+                .onClick(() => this.toggleFabricUpdate());
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+
+          // 更新 Fabric 选择器：取 Fabric meta 版本列表 → 选目标 → 确认 old→new → 下载并替换组件补丁。
+          if (this.fabricInfo.fabricUpdatable && this.fabricUpdateOpen) {
+            Column({ space: LAYOUT_SPACE_SMALL }) {
+              if (this.fabricUpdateLoading) {
+                Text($r('app.string.version_edit_fabric_update_loading'))
+                  .opacity(OPACITY_SECONDARY);
+              } else if (this.fabricUpdateLoadError.length > 0) {
+                Row({ space: LAYOUT_SPACE_SMALL }) {
+                  Text($r('app.string.version_edit_fabric_update_load_failed', this.fabricUpdateLoadError))
+                    .fontColor($r('app.color.danger'))
+                    .layoutWeight(1)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                  Button($r('app.string.version_edit_fabric_update_retry'))
+                    .enabled(!this.fabricUpdateLoading)
+                    .onClick(() => {
+                      this.loadFabricTargets();
+                    });
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center);
+              } else if (this.fabricUpdateTargets.length === 0) {
+                Text($r('app.string.version_edit_fabric_update_versions_empty'))
+                  .opacity(OPACITY_SECONDARY);
+              } else {
+                // 目标版本区：仿照上方游戏选项行（左侧「标签 + 说明」纵向一组，右侧下拉）。
+                Row({ space: LAYOUT_SPACE }) {
+                  Column({ space: LAYOUT_SPACE_SMALL }) {
+                    Text($r('app.string.version_edit_fabric_update_target'));
+                    if (this.fabricUpdating) {
+                      Text(this.fabricUpdateProgressText())
+                        .opacity(OPACITY_SECONDARY);
+                    } else if (this.fabricUpdateTarget === this.fabricInfo.fabricVersion) {
+                      Text($r('app.string.version_edit_fabric_update_latest_hint'))
+                        .opacity(OPACITY_SECONDARY);
+                    } else if (this.fabricUpdateTarget.length > 0) {
+                      Text(this.fabricInfo.fabricVersion.length > 0
+                        ? $r('app.string.version_edit_fabric_update_choose',
+                          this.fabricInfo.fabricVersion, this.fabricUpdateTarget)
+                        : $r('app.string.version_edit_fabric_update_choose_unknown', this.fabricUpdateTarget))
+                        .opacity(OPACITY_SECONDARY);
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start);
+                  Select(this.fabricTargetOptions())
+                    .width('auto')
+                    .selected(this.fabricTargetIndex())
+                    .value(this.fabricUpdateTarget)
+                    .enabled(!this.fabricUpdating)
+                    .onSelect((index: number) => {
+                      if (!this.fabricUpdating && index >= 0 && index < this.fabricUpdateTargets.length) {
+                        this.fabricUpdateTarget = this.fabricUpdateTargets[index].version;
+                        this.fabricUpdateError = '';
+                      }
+                    })
+                    .selectedOptionBgColor($r('app.color.brand_bg'))
+                    .selectedOptionFontColor($r('app.color.brand'));
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center);
+
+                if (!this.fabricUpdating) {
+                  Row({ space: LAYOUT_SPACE_SMALL }) {
+                    Button($r('app.string.common_cancel'))
+                      .onClick(() => this.toggleFabricUpdate());
+                    Button($r('app.string.version_edit_fabric_update_confirm'))
+                      .enabled(this.canConfirmFabricUpdate())
+                      .onClick(() => this.confirmFabricUpdate());
+                  }
+                  .width('100%')
+                  .justifyContent(FlexAlign.End);
+                }
+                if (this.fabricUpdateError.length > 0) {
+                  Text($r('app.string.version_edit_fabric_update_failed', this.fabricUpdateError))
+                    .fontColor($r('app.color.danger'))
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                }
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start);
+          }
+
+          // 模组信息（只读展示）：左侧「模组 + 数量摘要」，右侧展开/收起；列表默认收起。
+          Row({ space: LAYOUT_SPACE }) {
+            Column({ space: LAYOUT_SPACE_SMALL }) {
+              Text($r('app.string.version_edit_mods_label'));
+              if (this.fabricInfo.mods.length > 0) {
+                Text($r('app.string.version_edit_mods_summary',
+                  this.fabricInfo.mods.length, this.fabricInfo.modsEnabled, this.fabricInfo.modsDisabled))
+                  .opacity(OPACITY_SECONDARY);
+              } else {
+                Text($r('app.string.version_edit_mods_empty'))
+                  .opacity(OPACITY_SECONDARY);
+              }
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start);
+            if (this.fabricInfo.mods.length > 0) {
+              Button(this.modsExpanded
+                ? $r('app.string.version_edit_mods_collapse')
+                : $r('app.string.version_edit_mods_expand'))
+                .onClick(() => {
+                  this.modsExpanded = !this.modsExpanded;
+                });
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+
+          if (this.modsExpanded && this.fabricInfo.mods.length > 0) {
+            Scroll() {
+              // 行间留 LAYOUT_SPACE_SMALL（与项目内文字组间距一致），避免模组名一行行贴在一起。
+              Column({ space: LAYOUT_SPACE_SMALL }) {
+                Repeat<FabricModInfo>(this.fabricInfo.mods)
+                  .each((obj: RepeatItem<FabricModInfo>) => {
+                    Row({ space: LAYOUT_SPACE_SMALL }) {
+                      Text(obj.item.name)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+                        .opacity(obj.item.enabled ? 1 : OPACITY_SECONDARY);
+                      if (!obj.item.enabled) {
+                        Text($r('app.string.version_edit_mods_disabled_tag'))
+                          .opacity(OPACITY_SECONDARY);
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center);
+                  })
+                  .key((m: FabricModInfo) => `${m.enabled ? 'e' : 'd'}:${m.name}`);
+              }
+              .width('100%');
+            }
+            .width('100%')
+            .height(this.modListHeight());
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start);
+      }
+
       Divider().padding({ top: LAYOUT_SPACE_SMALL, bottom: LAYOUT_SPACE_SMALL });
 
       // 操作行：左「打开文件夹」（在系统文件管理器中打开该实例目录） / 右「删除版本」（危险）
@@ -1294,7 +1789,7 @@ export struct GameVersionsView {
           });
         Button($r('app.string.version_edit_delete'))
           .backgroundColor($r('app.color.danger'))
-          .enabled(!this.state.gameRunning)
+          .enabled(!this.state.gameRunning && !this.fabricUpdating)
           .onClick(() => this.confirmDelete(this.editing));
       }
       .width('100%')
