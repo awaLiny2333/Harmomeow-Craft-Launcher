@@ -1340,12 +1340,18 @@ static void quads_hook_delete_program(unsigned program) {
     if (program == 0 || quads_tls.cur_prog == program) {
         quads_mark_dirty_bits(QUADS_DIRTY_PROG);
     }
+#ifdef MEOW_PERF_HOOKS
+    perf_invalidate_prog_samplers(program);
+#endif
     quads_real_delete_program(program);
 }
 static void quads_hook_delete_object_arb(unsigned obj) {
     if (obj == 0 || quads_tls.cur_prog == obj) {
         quads_mark_dirty_bits(QUADS_DIRTY_PROG);
     }
+#ifdef MEOW_PERF_HOOKS
+    perf_invalidate_prog_samplers(obj);
+#endif
     quads_real_delete_object_arb(obj);
 }
 static void quads_hook_bind_pipeline(unsigned pipeline) {
