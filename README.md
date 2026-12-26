@@ -72,7 +72,7 @@ The full per-backend compatibility matrix (🟡 conditional / ❔ not individual
 - **Physical F-keys**: the F row may behave oddly; we've done our best 🤪.
 - **Vulkan backend on MC ≥ 26.2**: the stock KirinX90 Vulkan driver under-reports several extensions MC requires; we route it through our own loader shim (`libmeowvulkan.so`), so the native Vulkan backend is basically usable.
 - **Vulkan backend is the default auto choice on MC ≥ 26.3**, with desktop-GL fallback on 2-in-1 / tablet; devices without desktop GL have had no usable GL fallback since 26.2 (GL4ES is unavailable on 26.2; the ≥ 26.3 SDL3 path cannot use GL4ES), so a native-Vulkan initialization failure leaves no fallback for now.
-- **Iris + MC 26.4 native Vulkan**: blocked by this GPU's missing `vertexPipelineStoresAndAtomics`; the 2-in-1 falls back to GL, while phones have no usable GL fallback.
+- **Iris + MC 26.4 native Vulkan**: the shim virtualizes this GPU's missing `vertexPipelineStoresAndAtomics` under a SPIR-V guard. Default BSL shader packs run on Vulkan; a pack or option that actually writes storage or issues atomics from vertex / tessellation / geometry stages is rejected (the whole game exits by design, with no automatic fallback). ComplementaryReimagined is disabled by Iris on Vulkan (`RGBA8_SNORM` render target unsupported); `MEOW_VK_VP_GUARD=0` restores the old GL/Zink fallback.
 - **GL4ES** covers 1.17–26.1 (low-version / compatibility path); it is not supported on 26.2+ (26.2 startup crash; 26.3+ uses SDL3).
 - **Mesa Zink** — The HarmonyOS `libGLv4` is GL-on-Vulkan; occasional 20–70 ms spikes, not solvable at the app layer.
 - **We install and support Fabric, Forge (1.7 – 1.20.1) and NeoForge (1.20.2+).** Instances from other launchers outside these ranges (**other Forge / NeoForge versions, Quilt / …**) are shown as “Unknown”, with no promise that they launch.
@@ -137,6 +137,8 @@ The full per-backend compatibility matrix (🟡 conditional / ❔ not individual
 | [`tools/jre8/`](tools/jre8/) | **second** bundled JRE (legacy, Java 8) for Forge ≤ 1.16 |
 | [`tools/jre25/`](tools/jre25/) | — (historical recipe: the JRE 25 era; the bundled JRE is now 26 — do not use for the current bundle) |
 | [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
+
+> Non-build test helpers (not shipped): [`tools/devecocli/`](tools/devecocli/) (device UI test CLI + `gameview.py`), [`tools/vulkan/vp-guard-test/`](tools/vulkan/vp-guard-test/) (host regression for the Vulkan VP guard).
 
 - Index: [`tools/README.md`](tools/README.md)
 - Convention: **`javac` must be run by a human in a JDK-equipped shell** (DevEco Code in the hiShell cannot use a JVM on HarmonyOS 7.0.0.105 yet); native (CMake / cross-compilation) and python packaging are scriptable.

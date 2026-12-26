@@ -1,5 +1,9 @@
 # tools/ — 自编资产构建工具（总索引）
 
+> **非构建例外**：[`devecocli/`](devecocli/README.md) 是设备测试辅助（不产出随包件）：
+> `gameview.py` 按 `devecocli` 的窗口/display 抓取游戏内容、叠加显示坐标网格、检测候选按钮（非 OCR）；
+> [`vulkan/vp-guard-test/`](vulkan/vp-guard-test/README.md) 是 Vulkan VP 守卫的 host 回归（无设备/loader/Vulkan 头依赖）。
+
 本目录把 Meowcraft **所有自编/魔改随包件**的构建与打包固化下来，每个子目录自成一体、**路径全参数化**
 （不假设调用者布局），可脱离本工程复用。可复现目标与验收口径见
 [`notes/50-engineering/可复现性标准.md`](../../notes/50-engineering/可复现性标准.md)：**同环境逐字节可复现**
