@@ -46,6 +46,21 @@
 //   MEOW_VK_FIX_SURFACE_TRANSFORM      force IDENTITY (F73/F74, default); WSI rotates 90 here.
 //                                      "requested"/"0" = keep caller value.
 //   MEOW_VK_STRIP_UNSUPPORTED_FEATURES zero unsupported bits (F36, default); else createDevice rc=-8.
+//   MEOW_VK_VP_GUARD (default ON with hooks) guarded virtualization of
+//                                      vertexPipelineStoresAndAtomics (2026-12-26): when the
+//                                      device reports it 0, the shim reports 1 so MC/Iris
+//                                      accept Vulkan, strips it from the real vkCreateDevice,
+//                                      and rejects SPIR-V that actually uses storage write /
+//                                      atomics in vertex/tess/geom (return -8).  Iris's
+//                                      world/gbuffer/shadow pipelines then crash-exit on a
+//                                      real use; that is accepted (vanilla never uses it).
+//                                      MEOW_VK_VP_GUARD=0/empty disables all of it (old
+//                                      behaviour: MC falls back GL/Zink when Iris requires it).
+//                                      A device that really reports the feature is untouched.
+//                                      pNext roots of type VkPhysicalDeviceFeatures2 (if any)
+//                                      are cleared in place, like the existing F35 strip; MC
+//                                      26.4.1 puts core features only in pEnabledFeatures (we
+//                                      clear a copied pointer there and never mutate the caller).
 //
 // --- TIER B: DIAGNOSTIC -- default OFF, kept so a defect can be re-investigated -----------------
 //   MEOW_VK_VERBOSE                    per-call / detail logs (high volume, perturbs timing); also
@@ -61,6 +76,11 @@
 //                                      is never returned: allocs reach pools*maxSets, then
 //                                      OUT_OF_POOL_MEMORY -> native push fallback -> DEVICE_LOST.
 //                                      F99's coverage gate (I5) is kept; reuse is not a default.
+//   MEOW_VK_VP_GUARD_MODE=strict|semantic|strict_reads  diagnostic mode for the VP guard
+//                                      (default strict: writes/atomics + VUID-06341 NonWritable;
+//                                      semantic = writes/atomics only; strict_reads = also reject
+//                                      read-only storage in restricted stages; detect is not a
+//                                      production mode and maps to strict).
 //   MEOW_VK_TOTALS_SEC=<seconds>       F98: print the F72b push totals line every N seconds even in
 //                                      steady state (opt-in heartbeat). F104: the totals line is now
 //                                      DEFAULT SILENT (MEOW_VK_VERBOSE or this env is needed to see it).
@@ -86,6 +106,7 @@
 
 #include "meowlog.h"
 #include "meowbt.h"
+#include "meowvpbridge.h"
 
 // Official Vulkan types/enums, straight from the OHOS SDK header
 // (<sdk>/default/openharmony/native/sysroot/usr/include/vulkan/vulkan.h). VK_NO_PROTOTYPES is
@@ -145,6 +166,11 @@ static int g_hooks;
 static VkInstance g_inst_seen;
 // Same idea for the device: device-level commands (vkCmd*) must be resolved through the device.
 static VkDevice g_dev_seen;
+
+// F106 (2026-12-26): resolve a real device-level function through a device
+// handle (or the remembered one) for the VP-guard hooks; see below.
+static PFN_vkVoidFunctionLocal real_proc(const char* name);
+static PFN_vkVoidFunctionLocal meow_vk_real_device_fn(VkDevice dev, const char* name);
 
 // F87 (.65): per-wrapper cache for resolved device-function pointers. Each hot wrapper owns its own
 // static slot (declared just below), so a call costs one pointer compare plus - only when the device
@@ -1056,17 +1082,70 @@ static void log_CmdPushDescriptorSet(void* cmd, uint32_t bindPoint, void* layout
 }
 
 typedef int (*PFN_createSM)(void*, const void*, const void*, void**);
+typedef void (*PFN_destroySM)(void*, void*, const void*);
+
+// F106 (2026-12-26): guarded vertexPipelineStoresAndAtomics virtualization.
+// Primary reject point: parse the SPIR-V before the vendor compiler sees it.
+// A parse-clean, single restricted-stage entry that needs the capability is
+// rejected here with VK_ERROR_FEATURE_NOT_PRESENT (-8); malformed / multi-entry
+// modules are deferred to vkCreateGraphicsPipelines, where the stage check is
+// fail-closed for restricted stages and a no-op for fragment/compute.  Iris
+// compiles world/gbuffer/shadow pipelines on its precompile executor, so this
+// entry point is NOT single-threaded once Iris is loaded (bridge table is
+// locked; MeowVpModule is immutable).
 static int log_CreateShaderModule(void* dev, const void* ci, const void* alloc, void** sm) {
     // The vendor shader compiler runs inside this call; it is the known culprit of the GL-path
     // "chain A" crash, so log around it too (F54: per-module pair -> verbose; 180 calls in LOG-A).
     if (meow_vk_verbose())
         MEOWLOGI("meowvulkan: vkCreateShaderModule CALLED -- forwarding (vendor compiler runs inside)");
-    PFN_vkVoidFunctionLocal real = g_gdpa ? g_gdpa(g_dev_seen, "vkCreateShaderModule") : NULL;
+    PFN_createSM real = (PFN_createSM)meow_vk_real_device_fn((VkDevice)dev, "vkCreateShaderModule");
     if (real == NULL) return -3;
-    int rc = ((PFN_createSM)real)(dev, ci, alloc, sm);
+    if (!g_hooks || ci == NULL || !meow_vp_bridge_active())
+        return real(dev, ci, alloc, sm);
+
+    const VkShaderModuleCreateInfo* sci = (const VkShaderModuleCreateInfo*)ci;
+    MeowVpPrepared* prep = NULL;
+    char why[1024];
+    why[0] = '\0';
+    int pr = meow_vp_bridge_module_prepare((const void*)sci->pCode, (size_t)sci->codeSize,
+                                           &prep, why, sizeof(why));
+    if (pr == 1) {
+        MEOWLOGE("meowvulkan: VP-GUARD REJECT shader module: %{public}s", why);
+        return VK_ERROR_FEATURE_NOT_PRESENT;   /* -8; see fail-path/REPORT.md */
+    }
+    if (pr != 0) {
+        MEOWLOGE("meowvulkan: VP-GUARD internal failure (%{public}s); rejecting shader module fail-closed", why);
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+
+    int rc = real(dev, ci, alloc, sm);
+    if (rc != 0) {
+        meow_vp_bridge_module_discard(prep);
+        if (meow_vk_verbose())
+            MEOWLOGI("meowvulkan: vkCreateShaderModule returned rc=%{public}d", rc);
+        return rc;
+    }
+    if (sm != NULL && *sm != NULL) {
+        if (meow_vp_bridge_module_commit(prep, (uintptr_t)(*sm)) != 0) {
+            MEOWLOGW("meowvulkan: VP-GUARD could not track shader module; restricted pipelines using it will be rejected");
+        }
+    } else {
+        meow_vp_bridge_module_discard(prep);
+    }
     if (meow_vk_verbose())
         MEOWLOGI("meowvulkan: vkCreateShaderModule returned rc=%{public}d", rc);
     return rc;
+}
+
+static void log_DestroyShaderModule(void* dev, void* sm, const void* alloc) {
+    if (g_hooks && sm != NULL)
+        meow_vp_bridge_module_destroy((uintptr_t)sm);
+    PFN_destroySM real = (PFN_destroySM)meow_vk_real_device_fn((VkDevice)dev, "vkDestroyShaderModule");
+    if (real == NULL) {
+        MEOWLOGE("meowvulkan: cannot resolve the real vkDestroyShaderModule");
+        return;
+    }
+    real(dev, sm, alloc);
 }
 
 // Tier B diagnostic (default OFF): allocation-boundary wrappers (vkMapMemory / vkAllocateMemory /
@@ -2036,7 +2115,11 @@ static int meow_f69_createinfo_is_timeline(const void* ci) {
 #define MEOW_F72_NPOOLS   64   // F72c (.53): hard cap; pools start at 0 and grow on demand
 #define MEOW_F72_MAXSETS  256
 #define MEOW_F72_PER_TYPE 16
-#define MEOW_F72_LAYOUTS  256
+// F106b (2026-12-26, Iris Vulkan multi-thread precompile): Iris creates one pipeline layout per
+// precompiled pipeline, far beyond 256 while the world is alive.  Evicting live entries was both
+// a data race (no lock) and unsafe (freed set-layout arrays / destroyed mirrors still in use).
+// The table is now locked and never evicts; capacity is large enough for a full Iris world.
+#define MEOW_F72_LAYOUTS  8192
 // F93 (.71, requirement B): force a proven completion boundary once this many pools have been grown
 // in a row with no successful reclaim in between. Far below MEOW_F72_NPOOLS, so the count can never
 // creep to the cap even if fence-signal reclaim is stuck.
@@ -2140,7 +2223,11 @@ static PFN_vkVoidFunctionLocal meow_f72_real(const char* name) {
 // ---------------------------------------------------------------- (layout, set) -> setLayout
 typedef struct { uint64_t layout; uint32_t count; VkDescriptorSetLayout* sets; } MeowF72LayoutSlot;
 static MeowF72LayoutSlot g_f72_layouts[MEOW_F72_LAYOUTS];
-static unsigned long g_f72_layout_evicts;
+// F106b: Iris pipeline-compiler threads call vkCreatePipelineLayout / vkCreateDescriptorSetLayout
+// concurrently with each other and with the render thread's push-emulation lookups.  All access to
+// both tables (and to their cached indices) is serialized by this one lock.  The tables no longer
+// evict/memmove/free live entries; entries are removed only when the Vulkan object is destroyed.
+static pthread_mutex_t g_f72_tbl_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void meow_f72_capture_layout(const void* ci, void* layout) {
     if (!meow_f72_on() || ci == NULL || layout == NULL) return;
@@ -2148,33 +2235,38 @@ static void meow_f72_capture_layout(const void* ci, void* layout) {
     uint32_t n = pci->setLayoutCount;
     if (n > 0 && pci->pSetLayouts == NULL) return;
     uint64_t key = (uint64_t)(uintptr_t)layout;
-    for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
-        if (g_f72_layouts[i].layout == key) return;   // already captured
-    }
-    int slot = -1;
-    for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
-        if (g_f72_layouts[i].layout == 0) { slot = i; break; }
-    }
-    if (slot < 0) {
-        // Bounded table: drop the oldest (slot 0) and append at the end. Rare; rate-limited.
-        free(g_f72_layouts[0].sets);
-        memmove(&g_f72_layouts[0], &g_f72_layouts[1], (MEOW_F72_LAYOUTS - 1) * sizeof(MeowF72LayoutSlot));
-        memset(&g_f72_layouts[MEOW_F72_LAYOUTS - 1], 0, sizeof(MeowF72LayoutSlot));
-        slot = MEOW_F72_LAYOUTS - 1;
-        unsigned long e = ++g_f72_layout_evicts;
-        if (e <= 4ul || (e % 2000ul) == 0ul)
-            MEOWLOGW("meowvulkan: F72 pipeline-layout table full (%{public}d); evicted oldest (evict#%{public}lu)",
-                     MEOW_F72_LAYOUTS, e);
-    }
     VkDescriptorSetLayout* copy = NULL;
     if (n > 0) {
         copy = (VkDescriptorSetLayout*)calloc(n, sizeof(VkDescriptorSetLayout));
         if (copy == NULL) { meow_f72_warn("oom-layout-copy", n, 0); return; }
         for (uint32_t i = 0; i < n; i++) copy[i] = pci->pSetLayouts[i];
     }
+    pthread_mutex_lock(&g_f72_tbl_lock);
+    int slot = -1;
+    for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
+        if (g_f72_layouts[i].layout == key) { slot = i; break; }      // already captured
+        if (g_f72_layouts[i].layout == 0 && slot < 0) slot = i;
+    }
+    if (slot >= 0 && g_f72_layouts[slot].layout == key) {
+        pthread_mutex_unlock(&g_f72_tbl_lock);
+        free(copy);
+        return;
+    }
+    if (slot < 0) {
+        // F106b: never evict a live entry (the pipeline and its descriptor sets still reference it).
+        static unsigned long s_full;
+        pthread_mutex_unlock(&g_f72_tbl_lock);
+        free(copy);
+        unsigned long e = ++s_full;
+        if (e <= 4ul || (e % 1000ul) == 0ul)
+            MEOWLOGW("meowvulkan: F72 pipeline-layout table full (%{public}d); capture skipped (no eviction)",
+                     MEOW_F72_LAYOUTS);
+        return;
+    }
     g_f72_layouts[slot].layout = key;
     g_f72_layouts[slot].count = n;
     g_f72_layouts[slot].sets = copy;
+    pthread_mutex_unlock(&g_f72_tbl_lock);
     // F103 (build 2026-09-23.82 quiet-vk-probes): capture is per DISTINCT pipeline layout, which MC
     // creates per pipeline (measured 200 lines/run) -- a research probe, so default QUIET. The capture
     // itself is unchanged; MEOW_VK_VERBOSE=1 restores the line.
@@ -2183,34 +2275,49 @@ static void meow_f72_capture_layout(const void* ci, void* layout) {
                  (unsigned long long)key, n, slot);
 }
 
+// F106b: drop a destroyed pipeline layout so its handle can never alias a later capture.
+static void meow_f72_remove_layout(uint64_t key) {
+    if (!meow_f72_on() || key == 0) return;
+    pthread_mutex_lock(&g_f72_tbl_lock);
+    for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
+        if (g_f72_layouts[i].layout == key) {
+            free(g_f72_layouts[i].sets);
+            g_f72_layouts[i].sets = NULL;
+            g_f72_layouts[i].layout = 0;
+            g_f72_layouts[i].count = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_f72_tbl_lock);
+}
+
 static VkDescriptorSetLayout meow_f72_lookup_dsl(void* layout, uint32_t set) {
     uint64_t key = (uint64_t)(uintptr_t)layout;
-    // F87 (.65): last-hit cache for the per-push lookup. The cache is only trusted after re-checking
-    // that the remembered slot still holds this exact key, so an eviction/memmove can never make it
-    // return another layout's sets. Misses fall back to the unchanged full scan -> same result.
+    // F87 (.65): last-hit cache for the per-push lookup. F106b: the cache and both tables live under
+    // g_f72_tbl_lock because Iris's compiler threads create layouts concurrently with render pushes.
     static int s_last = -1;
     static uint64_t s_last_key = 0;
-    // F91 (M1 race, review A39 F2): snapshot the remembered index/key into locals and use ONLY them.
-    // The remembered entry is still re-checked against its OWN key (`g_f72_layouts[i].layout == key`),
-    // so under the single render thread the result is byte-for-byte the old one, and a concurrent
-    // rewrite of s_last can no longer make this branch return another layout's set.
+    VkDescriptorSetLayout out = VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_f72_tbl_lock);
     int li = s_last;
     uint64_t lk = s_last_key;
     if (li >= 0 && lk == key && g_f72_layouts[li].layout == key) {
         if (set < g_f72_layouts[li].count && g_f72_layouts[li].sets != NULL)
-            return g_f72_layouts[li].sets[set];
-        return VK_NULL_HANDLE;
+            out = g_f72_layouts[li].sets[set];
+        pthread_mutex_unlock(&g_f72_tbl_lock);
+        return out;
     }
     for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
         if (g_f72_layouts[i].layout == key) {
             s_last = i;
             s_last_key = key;
             if (set < g_f72_layouts[i].count && g_f72_layouts[i].sets != NULL)
-                return g_f72_layouts[i].sets[set];
-            return VK_NULL_HANDLE;
+                out = g_f72_layouts[i].sets[set];
+            break;
         }
     }
-    return VK_NULL_HANDLE;
+    pthread_mutex_unlock(&g_f72_tbl_lock);
+    return out;
 }
 
 // ------------------------------------------------- vkCreateDescriptorSetLayout capture + mirror
@@ -2222,7 +2329,9 @@ static VkDescriptorSetLayout meow_f72_lookup_dsl(void* layout, uint32_t set) {
 // the mirror and bind with the ORIGINAL pipeline layout (the push bit does not participate in
 // set-layout compatibility). Mirror creation failure => that layout is not simulatable => push
 // forwards. Mirrors are destroyed on vkDestroyDescriptorSetLayout / vkDestroyDevice.
-#define MEOW_F72_DSL_MAX 256
+// F106b: Iris creates its descriptor set layouts from several compiler threads; the table is
+// locked and never evicts live mirrors (a mirror may still back allocated descriptor sets).
+#define MEOW_F72_DSL_MAX 4096
 // F99 (.77): the largest binding number a layout may use and still be verifiable for safe set reuse.
 #define MEOW_F72_MAX_BINDINGS 64
 typedef struct {
@@ -2240,15 +2349,14 @@ typedef struct {
     uint16_t bdesc[MEOW_F72_MAX_BINDINGS];
 } MeowF72DslSlot;
 static MeowF72DslSlot g_f72_dsl[MEOW_F72_DSL_MAX];
-static unsigned long g_f72_dsl_evicts, g_f72_dsl_logged;
+static unsigned long g_f72_dsl_logged;
 
-static MeowF72DslSlot* meow_f72_dsl_find(uint64_t key) {
-    // F87 (.65): last-hit cache, validated against the table before use. forget/evict memsets or
-    // memmoves slots, but the remembered index must still carry `key` or the unchanged full scan runs.
+// F106b: caller must hold g_f72_tbl_lock.
+static MeowF72DslSlot* meow_f72_dsl_find_locked(uint64_t key) {
+    // F87 (.65): last-hit cache, validated against the table before use.  forget memsets slots, so
+    // the remembered index must still carry `key` or the unchanged full scan runs.
     static int s_last = -1;
     static uint64_t s_last_key = 0;
-    // F91 (M1 race, review A39 F2): snapshot into locals, then re-check the entry's OWN key before
-    // using it. Single-thread result is unchanged; a concurrent s_last rewrite cannot misdirect it.
     int li = s_last;
     uint64_t lk = s_last_key;
     if (li >= 0 && lk == key && g_f72_dsl[li].orig == key)
@@ -2263,6 +2371,19 @@ static MeowF72DslSlot* meow_f72_dsl_find(uint64_t key) {
     return NULL;
 }
 
+// F106b: snapshot for callers that need the binding coverage fields outside the table lock.
+static int meow_f72_dsl_snapshot(uint64_t key, MeowF72DslSlot* out) {
+    int found = 0;
+    pthread_mutex_lock(&g_f72_tbl_lock);
+    MeowF72DslSlot* s = meow_f72_dsl_find_locked(key);
+    if (s != NULL) {
+        *out = *s;
+        found = 1;
+    }
+    pthread_mutex_unlock(&g_f72_tbl_lock);
+    return found;
+}
+
 static void meow_f72_dsl_log(const MeowF72DslSlot* s, int slot) {
     unsigned long n = ++g_f72_dsl_logged;
     if (meow_vk_verbose() || n <= 8ul || (n % 2000ul) == 0ul)
@@ -2274,27 +2395,25 @@ static void meow_f72_dsl_log(const MeowF72DslSlot* s, int slot) {
 static void meow_f72_capture_dsl(const void* ci, void* orig) {
     if (!meow_f72_on() || ci == NULL || orig == NULL) return;
     uint64_t key = (uint64_t)(uintptr_t)orig;
-    if (meow_f72_dsl_find(key) != NULL) return;
     const VkDescriptorSetLayoutCreateInfo* pci = (const VkDescriptorSetLayoutCreateInfo*)ci;
+    pthread_mutex_lock(&g_f72_tbl_lock);
+    if (meow_f72_dsl_find_locked(key) != NULL) {
+        pthread_mutex_unlock(&g_f72_tbl_lock);
+        return;
+    }
     int slot = -1;
     for (int i = 0; i < MEOW_F72_DSL_MAX; i++) {
         if (g_f72_dsl[i].orig == 0) { slot = i; break; }
     }
     if (slot < 0) {
-        // Evict oldest; destroy its mirror when we own it.
-        MeowF72DslSlot* old = &g_f72_dsl[0];
-        if (old->ownsMirror && old->mirror != 0) {
-            void (*dl)(void*, void*, const void*) =
-                (void (*)(void*, void*, const void*))meow_f72_real("vkDestroyDescriptorSetLayout");
-            if (dl != NULL) dl(g_dev_seen, old->mirror, NULL);
-        }
-        memmove(&g_f72_dsl[0], &g_f72_dsl[1], (MEOW_F72_DSL_MAX - 1) * sizeof(MeowF72DslSlot));
-        memset(&g_f72_dsl[MEOW_F72_DSL_MAX - 1], 0, sizeof(MeowF72DslSlot));
-        slot = MEOW_F72_DSL_MAX - 1;
-        unsigned long e = ++g_f72_dsl_evicts;
-        if (e <= 4ul || (e % 2000ul) == 0ul)
-            MEOWLOGW("meowvulkan: F72b mirror table full (%{public}d); evicted oldest (evict#%{public}lu)",
-                     MEOW_F72_DSL_MAX, e);
+        // F106b: never evict a live mirror (allocated sets still reference it); skip capture instead.
+        static unsigned long s_full;
+        pthread_mutex_unlock(&g_f72_tbl_lock);
+        unsigned long e = ++s_full;
+        if (e <= 4ul || (e % 1000ul) == 0ul)
+            MEOWLOGW("meowvulkan: F72b mirror table full (%{public}d); capture skipped (no eviction)",
+                     MEOW_F72_DSL_MAX);
+        return;
     }
     MeowF72DslSlot* s = &g_f72_dsl[slot];
     s->orig = key;
@@ -2343,24 +2462,35 @@ static void meow_f72_capture_dsl(const void* ci, void* orig) {
         }
     }
     meow_f72_dsl_log(s, slot);
+    pthread_mutex_unlock(&g_f72_tbl_lock);
 }
 
 static VkDescriptorSetLayout meow_f72_mirror_of(VkDescriptorSetLayout dsl) {
     if (dsl == VK_NULL_HANDLE) return VK_NULL_HANDLE;
-    MeowF72DslSlot* s = meow_f72_dsl_find((uint64_t)(uintptr_t)dsl);
-    if (s == NULL) return VK_NULL_HANDLE;
-    return s->mirror;
+    VkDescriptorSetLayout mirror = VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_f72_tbl_lock);
+    MeowF72DslSlot* s = meow_f72_dsl_find_locked((uint64_t)(uintptr_t)dsl);
+    if (s != NULL) mirror = s->mirror;
+    pthread_mutex_unlock(&g_f72_tbl_lock);
+    return mirror;
 }
 
 static void meow_f72_forget_dsl(uint64_t key) {
-    MeowF72DslSlot* s = meow_f72_dsl_find(key);
-    if (s == NULL) return;
-    if (s->ownsMirror && s->mirror != 0) {
+    VkDescriptorSetLayout mirror = VK_NULL_HANDLE;
+    int ownsMirror = 0;
+    pthread_mutex_lock(&g_f72_tbl_lock);
+    MeowF72DslSlot* s = meow_f72_dsl_find_locked(key);
+    if (s != NULL) {
+        mirror = s->mirror;
+        ownsMirror = s->ownsMirror;
+        memset(s, 0, sizeof(*s));
+    }
+    pthread_mutex_unlock(&g_f72_tbl_lock);
+    if (ownsMirror && mirror != 0) {
         void (*dl)(void*, void*, const void*) =
             (void (*)(void*, void*, const void*))meow_f72_real("vkDestroyDescriptorSetLayout");
-        if (dl != NULL) dl(g_dev_seen, s->mirror, NULL);
+        if (dl != NULL) dl(g_dev_seen, mirror, NULL);
     }
-    memset(s, 0, sizeof(*s));
 }
 
 // F99 (.77, invariant I5): may a set carrying this layout be REUSED for the given push? A reused set
@@ -2947,8 +3077,9 @@ static int meow_f72_emulate_push_inner(void* cmd, uint32_t bindPoint, void* layo
     // F90/.65 acquire, F92 (.70) ring, F99 (.77) default ON + coverage gate. I5: a set may only be
     // reused when THIS push provably overwrites the whole layout (meow_f72_push_covers); otherwise
     // reuse is refused and the code below is exactly the ring-off (fresh allocation) path.
-    MeowF72DslSlot* covslot = meow_f72_dsl_find((uint64_t)(uintptr_t)dsl);
-    int covered = meow_f72_push_covers(covslot, n, writes);
+    MeowF72DslSlot covslot;
+    int covered = meow_f72_dsl_snapshot((uint64_t)(uintptr_t)dsl, &covslot) &&
+                  meow_f72_push_covers(&covslot, n, writes);
     int reuse_ok = meow_f72_ring_on() && covered;
     if (meow_f72_ring_on() && !covered) ++g_f72_ring_gate_reject;
     // Reuse (reuse_ok): first try the pool's free table for a set with the SAME mirror layout
@@ -3117,6 +3248,7 @@ static void meow_f72_shutdown(void) {
     g_f72_owned_refs = 0;
     g_f72_npools = 0;
     g_f72_active = -1;
+    pthread_mutex_lock(&g_f72_tbl_lock);
     for (int i = 0; i < MEOW_F72_LAYOUTS; i++) {
         free(g_f72_layouts[i].sets);
         g_f72_layouts[i].sets = NULL;
@@ -3132,6 +3264,7 @@ static void meow_f72_shutdown(void) {
         }
         memset(&g_f72_dsl[i], 0, sizeof(g_f72_dsl[i]));
     }
+    pthread_mutex_unlock(&g_f72_tbl_lock);
 }
 
 static int meow_translate_queue_submit2(void* queue, uint32_t submitCount, const void* submits,
@@ -3969,6 +4102,20 @@ static int log_vkCreatePipelineLayout(void* dev, const void* ci, const void* all
     if (rc == 0 && out != NULL && *out != NULL) meow_f72_capture_layout(ci, *out);
     return rc;
 }
+// F106b: destroy side of the pipeline-layout capture.  Removes the entry BEFORE forwarding the
+// destroy so a later vkCreatePipelineLayout reusing the handle cannot inherit the old set layouts.
+typedef void (*MeowF72PFN_destroyPipelineLayout)(void*, void*, const void*);
+static void log_vkDestroyPipelineLayout(void* dev, void* layout, const void* alloc) {
+    wd_note("vkDestroyPipelineLayout");
+    MeowF72PFN_destroyPipelineLayout real =
+        (MeowF72PFN_destroyPipelineLayout)meow_resolve_device_fn("vkDestroyPipelineLayout");
+    if (real == NULL) {
+        MEOWLOGE("meowvulkan: cannot resolve the real vkDestroyPipelineLayout");
+        return;
+    }
+    if (meow_f72_on()) meow_f72_remove_layout((uint64_t)(uintptr_t)layout);
+    real(dev, layout, alloc);
+}
 // F72b (build .50): vkCreateDescriptorSetLayout is hand-written so each layout's flags/bindings can
 // be captured and a push-bit-stripped MIRROR created (see the F72b block above). The destroy side is
 // wrapped too, so the mirror goes away with the original. Both are pure passthrough when F72 is off.
@@ -4084,6 +4231,7 @@ static void log_DestroyDevice(void* dev, const void* alloc) {
     PFN_destroyDeviceF69 real =
         (PFN_destroyDeviceF69)(g_gdpa ? g_gdpa(g_dev_seen, "vkDestroyDevice") : NULL);
     if (real == NULL) { MEOWLOGE("meowvulkan: cannot resolve the real vkDestroyDevice"); return; }
+    if (g_hooks) meow_vp_bridge_module_clear();
     if (meow_f69_on()) meow_f69_forget_all();
     meow_f72_shutdown();   // F72: destroy the emulation pools (and any tracking fences we own)
     real(dev, alloc);
@@ -4153,8 +4301,42 @@ static int log_CreateGraphicsPipelines(void* dev, void* cache, uint32_t count, c
         MEOWLOGI("meowvulkan: F71 divisor summary: pipelines=%{public}u withDivisorState=%{public}u maxDivisor=%{public}u",
                  pipesTotal, pipesWithDiv, maxDivSeen);
     }
-    PFN_createGraphicsPipelines real = (PFN_createGraphicsPipelines)meow_resolve_device_fn("vkCreateGraphicsPipelines");
+    PFN_createGraphicsPipelines real =
+        (PFN_createGraphicsPipelines)meow_vk_real_device_fn((VkDevice)dev, "vkCreateGraphicsPipelines");
     if (real == NULL) return -3;
+    if (!g_hooks || !meow_vp_bridge_active() || count == 0 || cis == NULL || pipes == NULL)
+        return real(dev, cache, count, cis, alloc, pipes);
+
+    // F106 (2026-12-26): authoritative per-stage check.  The shader-module
+    // early reject is only an optimization; every restricted stage of every
+    // pipeline is checked here against the parsed module record (fail-closed
+    // when the module is untracked).  Fragment/compute stages are a no-op.
+    // On a violation we create no pipelines at all and return -8: MC/Iris see
+    // the same failure class as a rejected shader module; world precompile
+    // pipelines surface it on first bind (accepted design: Iris + a pack using
+    // this capability is unsupported on this device, vanilla is unaffected).
+    const VkGraphicsPipelineCreateInfo* vgci = (const VkGraphicsPipelineCreateInfo*)cis;
+    VkPipeline* vout = (VkPipeline*)pipes;
+    for (uint32_t i = 0; i < count; i++) {
+        const VkPipelineShaderStageCreateInfo* st = vgci[i].pStages;
+        uint32_t sc = vgci[i].stageCount;
+        if (st == NULL || sc == 0) continue;
+        for (uint32_t k = 0; k < sc; k++) {
+            uint32_t stage = (uint32_t)st[k].stage;
+            if ((stage & MEOW_VP_BRIDGE_STAGE_RESTRICTED_MASK) == 0) continue;
+            char why[1024];
+            why[0] = '\0';
+            int r = meow_vp_bridge_pipeline_stage((uintptr_t)st[k].module, stage, st[k].pName,
+                                                  why, sizeof(why));
+            if (r != 0) {
+                MEOWLOGE("meowvulkan: VP-GUARD REJECT pipeline[%{public}u] stage=%{public}s entry=%{public}s module=%{public}p: %{public}s",
+                         i, meow_vp_stage_name(stage), (st[k].pName != NULL) ? st[k].pName : "(null)",
+                         (const void *)(uintptr_t)st[k].module, why);
+                for (uint32_t z = 0; z < count; z++) vout[z] = VK_NULL_HANDLE;
+                return VK_ERROR_FEATURE_NOT_PRESENT;
+            }
+        }
+    }
     return real(dev, cache, count, cis, alloc, pipes);
 }
 
@@ -4878,6 +5060,21 @@ static PFN_vkVoidFunctionLocal real_proc(const char* name) {
             if (!p) p = g_gipa(0, s);
         }
     }
+    return p;
+}
+
+// F106 (2026-12-26): resolver for the VP-guard hooks.  Most callers reach our
+// wrappers through vkGetDeviceProcAddr (which fills g_gdpa/g_dev_seen), but
+// GIPA paths and background precompile threads can carry a different device
+// handle; resolve through the caller's handle first, then the remembered one.
+static PFN_vkVoidFunctionLocal meow_vk_real_device_fn(VkDevice dev, const char* name) {
+    VkDevice d = (dev != NULL) ? dev : g_dev_seen;
+    if (g_gdpa == NULL && g_gipa != NULL) {
+        g_gdpa = (PFN_vkVoidFunctionLocal (*)(VkDevice, const char*))real_proc("vkGetDeviceProcAddr");
+    }
+    if (g_gdpa == NULL || name == NULL) return NULL;
+    PFN_vkVoidFunctionLocal p = (d != NULL) ? g_gdpa(d, name) : NULL;
+    if (p == NULL && g_dev_seen != NULL && g_dev_seen != d) p = g_gdpa(g_dev_seen, name);
     return p;
 }
 
@@ -6323,10 +6520,15 @@ static void init_once(void) {
     g_hooks = (sw == NULL || (sw[0] != '\0' && strcmp(sw, "0") != 0)) ? 1 : 0;
     MEOWLOGI("meowvulkan: real loader=%{public}p hooks=%{public}d (MEOW_VK_SHIM=%{public}s; unset = hooks on, 0/empty = pure passthrough)",
              g_real, g_hooks, sw ? sw : "(unset)");
+    // F106: VP guarded-virtualization state (env parsed once; active only when a
+    // device query later reports vertexPipelineStoresAndAtomics=0).
+    meow_vp_bridge_init(g_hooks);
+    MEOWLOGI("meowvulkan: VP guard requested=%{public}d mode=%{public}s (MEOW_VK_VP_GUARD unset/1 = on; 0/empty = off; active only if device lacks the feature)",
+             meow_vp_bridge_requested(), meow_vp_bridge_mode_name());
     // Deployment self-certification: this campaign lost a run to "the fix was in the tree but not on
     // the device", so every shim build now names itself. Bump the tag whenever the shim changes.
     // F74 env switch tiers (A/B) are documented in the header comment at the top of this file.
-    MEOWLOGI("meowvulkan: shim build 2026-09-23.83 quiet-f72b-totals");
+    MEOWLOGI("meowvulkan: shim build 2026-12-26.vp-guard");
     // Crash backtraces for the Vulkan path are handled by meowbt, which the bridge now installs from
     // meowSetSurfaceId (see egl_gl.c) -- reachable on this path, unlike the GL-only install sites.
     // Enable with the documented envs: MEOW_BT=1 (and optionally MEOW_BT_FILE=<path>).
@@ -6542,11 +6744,55 @@ static void meow_vk_strip_feature_bits(void* pNext) {
 }
 
 // ------------------------------------------------------------ hook 2: bits
+// F106: one-time log of the VP guard decision + lie decision.  The device is
+// asked twice in some paths (core + Features2); only the first answer logs.
+static int g_vp_query_logged;
+static int meow_vp_handle_feature_query(int raw, const char* via) {
+    int lie = meow_vp_bridge_feature_query(raw);
+    if (!g_vp_query_logged) {
+        g_vp_query_logged = 1;
+        if (lie) {
+            MEOWLOGI("meowvulkan: VP-GUARD ACTIVE (via %{public}s): device reports vertexPipelineStoresAndAtomics=0; "
+                     "reporting 1, stripping at createDevice, mode=%{public}s",
+                     via, meow_vp_bridge_mode_name());
+        } else if (raw != 0) {
+            MEOWLOGI("meowvulkan: VP-GUARD inactive (via %{public}s): device reports vertexPipelineStoresAndAtomics=1 "
+                     "(native support; no virtualization)", via);
+        } else {
+            MEOWLOGI("meowvulkan: VP-GUARD inactive (via %{public}s): device lacks vertexPipelineStoresAndAtomics "
+                     "but guard is disabled (MEOW_VK_VP_GUARD/hooks); old GL/Zink fallback applies", via);
+        }
+    }
+    return lie;
+}
+
+// F106: core vkGetPhysicalDeviceFeatures path.  MC 26.4.1's renderpearl query
+// goes through Features2, but some callers/versions use the core entry; both
+// must report the same lie or the createDevice strip would disagree.
+static void hook_GetPhysicalDeviceFeatures(VkPhysicalDevice pdev, VkPhysicalDeviceFeatures* f) {
+    void (*real)(VkPhysicalDevice, VkPhysicalDeviceFeatures*) =
+        (void (*)(VkPhysicalDevice, VkPhysicalDeviceFeatures*))real_proc("vkGetPhysicalDeviceFeatures");
+    if (real == NULL || f == NULL) { if (real) real(pdev, f); return; }
+    real(pdev, f);
+    int lie = meow_vp_handle_feature_query((int)f->vertexPipelineStoresAndAtomics,
+                                           "vkGetPhysicalDeviceFeatures");
+    if (lie) f->vertexPipelineStoresAndAtomics = VK_TRUE;
+}
+
 static void hook_GetPhysicalDeviceFeatures2(VkPhysicalDevice pdev, void* pFeatures) {
     void (*real)(VkPhysicalDevice, void*) = (void (*)(VkPhysicalDevice, void*))real_proc("vkGetPhysicalDeviceFeatures2");
-    if (real) real(pdev, pFeatures);
+    if (real == NULL || pFeatures == NULL) { if (real) real(pdev, pFeatures); return; }
+    real(pdev, pFeatures);
+    int lie = meow_vp_handle_feature_query(
+        (int)((VkPhysicalDeviceFeatures2*)pFeatures)->features.vertexPipelineStoresAndAtomics,
+        "vkGetPhysicalDeviceFeatures2");
+    if (lie) ((VkPhysicalDeviceFeatures2*)pFeatures)->features.vertexPipelineStoresAndAtomics = VK_TRUE;
     for (VkBaseOutStructure* p = (VkBaseOutStructure*)pFeatures; p != NULL; p = p->pNext) {
         switch (p->sType) {
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: {
+                if (lie) ((VkPhysicalDeviceFeatures2*)p)->features.vertexPipelineStoresAndAtomics = VK_TRUE;
+                break;
+            }
             case ST_VK13_FEATURES:
                 ((Vk13Features*)p)->dynamicRendering = 1;
                 MEOWLOGI("meowvulkan: set Vulkan13Features.dynamicRendering=1");
@@ -6572,6 +6818,28 @@ static void hook_GetPhysicalDeviceFeatures2(VkPhysicalDevice pdev, void* pFeatur
     }
 }
 
+// F106: the VP feature is a core VkPhysicalDeviceFeatures bit.  MC 26.4.1 puts
+// core features ONLY in pEnabledFeatures (ci.pNext = features2.pNext(), i.e.
+// just the extension-feature chain); other callers may also place a root
+// VkPhysicalDeviceFeatures2 node in pNext.  Clear both when virtualizing; the
+// pNext walk in meow_vk_strip_feature_bits() intentionally does NOT touch VP
+// so a device that really supports it keeps it.
+static void meow_vk_strip_vp_feature_bits(void* pNext) {
+    int stripped = 0;
+    for (VkBaseOutStructure* p = (VkBaseOutStructure*)pNext; p != NULL; p = p->pNext) {
+        if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+            VkPhysicalDeviceFeatures2* f = (VkPhysicalDeviceFeatures2*)p;
+            if (f->features.vertexPipelineStoresAndAtomics) {
+                MEOWLOGI("meowvulkan: VP-GUARD strip: VkPhysicalDeviceFeatures2.features.vertexPipelineStoresAndAtomics 1 -> 0");
+                f->features.vertexPipelineStoresAndAtomics = VK_FALSE;
+                stripped++;
+            }
+        }
+    }
+    if (stripped)
+        MEOWLOGI("meowvulkan: VP-GUARD strip: pNext walk zeroed %{public}d VP bit(s)", stripped);
+}
+
 // ------------------------------------------------- hook 3: createDevice copy
 static VkResult hook_CreateDevice(VkPhysicalDevice pdev, const VkDeviceCI* ci, const void* alloc, VkDevice* out) {
     VkResult (*real)(VkPhysicalDevice, const VkDeviceCI*, const void*, VkDevice*) =
@@ -6585,10 +6853,17 @@ static VkResult hook_CreateDevice(VkPhysicalDevice pdev, const VkDeviceCI* ci, c
      * pointed at it -- a use-after-return window that produces exactly the wandering low-address faults
      * we have been chasing. One vkCreateDevice per process: no cost, one fewer way to die. */
     static const char* kept[256];
+    /* Static like `kept`: this ICD has been measured to keep createDevice
+     * inputs alive longer than the spec allows, so pEnabledFeatures must not
+     * point at a stack temporary. One vkCreateDevice per process. */
+    static VkPhysicalDeviceFeatures vpEnabledCopy;
     uint32_t n = 0;
     int extChanged = 0;
     const char* const* names = (const char* const*)ci->ppEnabledExtensionNames;
-    if (names != NULL && ci->enabledExtensionCount > 0) {
+    // F106/review P2-1: only strip the gated extension names when the shim hooks
+    // are on; MEOW_VK_SHIM=0 is meant to be pure passthrough (gated names reach
+    // the real loader and fail with -7 as they would without this shim).
+    if (g_hooks && names != NULL && ci->enabledExtensionCount > 0) {
         for (uint32_t i = 0; i < ci->enabledExtensionCount && n < 256; i++) {
             if (names[i] && is_gated(names[i])) {
                 MEOWLOGI("meowvulkan: createDevice dropping (ICD rejects it): %{public}s", names[i]);
@@ -6600,18 +6875,31 @@ static VkResult hook_CreateDevice(VkPhysicalDevice pdev, const VkDeviceCI* ci, c
     }
 
     // F35/F36 (.24): also strip feature BITS the ICD does not implement (F36: default ON with hooks; =0 disables).
+    // F106: when VP virtualization is active, clear the virtualized bit even if F36 is off.
     int stripFeatures = meow_vk_strip_unsupported_features();
-    if (!extChanged && !stripFeatures) return real(pdev, ci, alloc, out);   // nothing to strip
+    int vpStrip = (g_hooks && meow_vp_bridge_active() && meow_vp_bridge_raw() == 0) ? 1 : 0;
+    if (!extChanged && !stripFeatures && !vpStrip) return real(pdev, ci, alloc, out);   // nothing to strip
 
     VkDeviceCI copy = *ci;
     if (extChanged) {
         copy.enabledExtensionCount = n;
         copy.ppEnabledExtensionNames = kept;
     }
+    if (vpStrip && ci->pEnabledFeatures != NULL) {
+        // Copy, never mutate the caller's struct: MC's features2.features() is
+        // the same storage, and its own bookkeeping must stay untouched.
+        vpEnabledCopy = *ci->pEnabledFeatures;
+        if (vpEnabledCopy.vertexPipelineStoresAndAtomics) {
+            MEOWLOGI("meowvulkan: VP-GUARD strip: pEnabledFeatures.vertexPipelineStoresAndAtomics 1 -> 0");
+            vpEnabledCopy.vertexPipelineStoresAndAtomics = VK_FALSE;
+        }
+        copy.pEnabledFeatures = &vpEnabledCopy;
+    }
     if (stripFeatures) {
         MEOWLOGI("meowvulkan: createDevice stripping unsupported feature bits (F36: default with hooks; MEOW_VK_STRIP_UNSUPPORTED_FEATURES=0 disables)");
         meow_vk_strip_feature_bits((void*)copy.pNext);
     }
+    if (vpStrip) meow_vk_strip_vp_feature_bits((void*)copy.pNext);
     return real(pdev, &copy, alloc, out);
 }
 
@@ -6703,6 +6991,13 @@ PFN_vkVoidFunctionLocal vkGetInstanceProcAddr(VkInstance inst, const char* name)
         if (!strcmp(name, "vkEnumerateDeviceExtensionProperties")) return (PFN_vkVoidFunctionLocal)hook_EnumerateDeviceExtensionProperties;
         if (!strcmp(name, "vkGetPhysicalDeviceFeatures2") ||
             !strcmp(name, "vkGetPhysicalDeviceFeatures2KHR")) return (PFN_vkVoidFunctionLocal)hook_GetPhysicalDeviceFeatures2;
+        // F106: core feature query + the shader/pipeline guard entry points, also
+        // served from the instance path (device-path lookup is the normal MC/Iris
+        // route; a caller that resolves these via GIPA must not bypass the guard).
+        if (!strcmp(name, "vkGetPhysicalDeviceFeatures")) return (PFN_vkVoidFunctionLocal)hook_GetPhysicalDeviceFeatures;
+        if (!strcmp(map_name(name), "vkCreateShaderModule")) return (PFN_vkVoidFunctionLocal)log_CreateShaderModule;
+        if (!strcmp(map_name(name), "vkDestroyShaderModule")) return (PFN_vkVoidFunctionLocal)log_DestroyShaderModule;
+        if (!strcmp(map_name(name), "vkCreateGraphicsPipelines")) return (PFN_vkVoidFunctionLocal)log_CreateGraphicsPipelines;
         // Platform-specific lead: this GPU's 4-type memory table (one type is LAZILY_ALLOCATED).
         if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties")) return (PFN_vkVoidFunctionLocal)hook_GetPhysicalDeviceMemoryProperties;
         if (!strcmp(name, "vkGetPhysicalDeviceMemoryProperties2") ||
@@ -6791,6 +7086,9 @@ PFN_vkVoidFunctionLocal vkGetDeviceProcAddr(VkDevice dev, const char* name) {
     if (g_hooks && !strcmp(mapped, "vkCreateShaderModule")) {
         return (PFN_vkVoidFunctionLocal)log_CreateShaderModule;
     }
+    if (g_hooks && !strcmp(mapped, "vkDestroyShaderModule")) {
+        return (PFN_vkVoidFunctionLocal)log_DestroyShaderModule;
+    }
     if (g_hooks && !strcmp(mapped, "vkMapMemory")) {
         return (PFN_vkVoidFunctionLocal)log_MapMemory;
     }
@@ -6839,6 +7137,7 @@ PFN_vkVoidFunctionLocal vkGetDeviceProcAddr(VkDevice dev, const char* name) {
     }
     // Init-tail probes (entry-only): the last "… CALLED" line printed before death names the call.
     if (g_hooks && !strcmp(mapped, "vkCreatePipelineLayout")) return (PFN_vkVoidFunctionLocal)log_vkCreatePipelineLayout;
+    if (g_hooks && !strcmp(mapped, "vkDestroyPipelineLayout")) return (PFN_vkVoidFunctionLocal)log_vkDestroyPipelineLayout;
     if (g_hooks && !strcmp(mapped, "vkCreateDescriptorSetLayout")) return (PFN_vkVoidFunctionLocal)log_vkCreateDescriptorSetLayout;
     // F105: 26.4 OIT's descriptor sets need INPUT_ATTACHMENT, which MC's pool forgot to budget.
     if (g_hooks && !strcmp(mapped, "vkCreateDescriptorPool")) return (PFN_vkVoidFunctionLocal)hook_CreateDescriptorPool;

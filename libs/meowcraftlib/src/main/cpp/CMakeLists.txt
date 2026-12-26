@@ -46,10 +46,14 @@ target_link_libraries(meowglguard PUBLIC
     libhilog_ndk.z.so)
 
 # Vulkan loader shim：作为 LWJGL 的 Vulkan 库（-Dorg.lwjgl.vulkan.libname=libmeowvulkan.so）。
-# 转发到真 loader（/system/lib64/libvulkan.so），只在 MEOW_VK_SHIM 打开时做四个修正
-# （补扩展名 / 补 feature 位 / createDevice 剔名 / KHR→core 名字映射）。见 meowvulkan.c 头注释。
+# 转发到真 loader（/system/lib64/libvulkan.so），只在 MEOW_VK_SHIM 打开时做修正
+# （补扩展名 / 补 feature 位 / createDevice 剔名 / KHR→core 名字映射），并带
+# vertexPipelineStoresAndAtomics 的 guarded virtualization（F106：meowvpguard/bridge，
+# 设备缺该 feature 时守卫放行未使用它的 shader，真实使用则 -8 拒绝）。见 meowvulkan.c 头注释。
 add_library(meowvulkan SHARED
-    meowcraftbridge/meowvulkan.c)
+    meowcraftbridge/meowvulkan.c
+    meowcraftbridge/meowvpguard.c
+    meowcraftbridge/meowvpbridge.c)
 
 # meowvulkan.c includes the official OHOS SDK Vulkan headers (<vulkan/vulkan.h>) with
 # VK_NO_PROTOTYPES. It still never links libvulkan.so (the real loader is dlopen()'d at runtime).
