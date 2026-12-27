@@ -83,11 +83,12 @@ JNIEXPORT jint JNICALL Java_org_lwjgl_opengl_LinuxEvent_getPending(JNIEnv *env, 
 		n += (int)atomic_load_explicit(&st->eventCounter, memory_order_acquire);
 		if (st->cursorX != st->cLastX || st->cursorY != st->cLastY)
 			n += 1;                                  /* pending MotionNotify */
-		if (st->width != g_last_w || st->height != g_last_h)
-			n += 1;   /* pending ConfigureNotify. The very first reading only latches g_last_*
-			           * (emits nothing) and a CHAR/CHAR_MODS pair is counted twice but emitted
-			           * once, so getPending can transiently over-count by 1. Harmless: the
-			           * consumer re-polls getPending() every iteration (processEvents loop). */
+		if (st->width > 0 && st->height > 0 &&
+		    (st->width != g_last_w || st->height != g_last_h))
+			n += 1;   /* pending ConfigureNotify (including the initial real-size one). A
+			           * CHAR/CHAR_MODS pair is counted twice but emitted once, so
+			           * getPending can transiently over-count by 1. Harmless: the consumer
+			           * re-polls getPending() every iteration (processEvents loop). */
 	}
 	if (!g_focus_sent)
 		n += 1;                                      /* one-shot FocusIn */
@@ -142,16 +143,23 @@ JNIEXPORT void JNICALL Java_org_lwjgl_opengl_LinuxEvent_nNextEvent(JNIEnv *env, 
 	 *     resize: LinuxDisplay.processEvents' ConfigureNotify case re-reads nGetX/nGetY/
 	 *     nGetWidth/nGetHeight (ours) and sets `resized`, so Display.wasResized() /
 	 *     getWidth()/getHeight() follow the real OHNativeWindow size. The bridge already
-	 *     mirrors the surface size into the shared block. */
-	if (st != NULL && (st->width != g_last_w || st->height != g_last_h)) {
-		int first_size = (g_last_w == 0 && g_last_h == 0);
+	 *     mirrors the surface size into the shared block.
+	 *
+	 *     EMIT ON THE VERY FIRST REAL SIZE TOO (do not latch-and-skip): MC starts its window
+	 *     from the display mode it selected — `options.txt` `overrideWidth/Height` when set
+	 *     (e.g. 640x332), otherwise its own default — which can differ from our real window
+	 *     surface. Without an initial ConfigureNotify, Display stays at that stale size and
+	 *     MC renders a small viewport in the bottom-left until the user resizes the window.
+	 *     The event makes MC's Display.wasResized() path run `resize(w,h)` on its first tick
+	 *     and adopt the real client area from the start (the same thing the SDL3 driver does
+	 *     for 26.3+ with a forced initial SDL_EVENT_WINDOW_RESIZED). */
+	if (st != NULL && st->width > 0 && st->height > 0 &&
+	    (st->width != g_last_w || st->height != g_last_h)) {
 		g_last_w = st->width;
 		g_last_h = st->height;
-		if (!first_size) {
-			ev->type = MEOW_X_ConfigureNotify;
-			ev->time = meow_now_ms();
-			return;
-		}
+		ev->type = MEOW_X_ConfigureNotify;
+		ev->time = meow_now_ms();
+		return;
 	}
 	/* 2) pending pointer motion */
 	if (meow_fill_motion(st, ev))

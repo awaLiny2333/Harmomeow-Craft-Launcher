@@ -251,6 +251,30 @@ export class SettingsTools {
     });
   }
 
+  // ---- 初始游戏窗口宽/高（px，含系统标题栏；留空/0 = 默认 1280×720）----
+
+  /** 初始游戏窗口宽度（px）；未设置/非法/非正 → 默认 1280；超界夹到 [640, 3200]。 */
+  gameWindowWidth(): number {
+    return this.current().gameWindowWidth;
+  }
+
+  setGameWindowWidth(n: number): void {
+    this.update((s: GlobalSettings) => {
+      s.gameWindowWidth = n;
+    });
+  }
+
+  /** 初始游戏窗口高度（px）；未设置/非法/非正 → 默认 720；超界夹到 [360, 2400]。 */
+  gameWindowHeight(): number {
+    return this.current().gameWindowHeight;
+  }
+
+  setGameWindowHeight(n: number): void {
+    this.update((s: GlobalSettings) => {
+      s.gameWindowHeight = n;
+    });
+  }
+
   // 注：逐版本设置（版本隔离 / 渲染后端 / 线程化渲染）**在应用沙箱之外**——
   // 现存各实例目录内的 `.hmmcraft/instance-settings.json`（见 data/InstanceSettings.ets）。
 

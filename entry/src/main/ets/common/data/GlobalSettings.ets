@@ -1,5 +1,7 @@
 import { SCROLL_SPEED_DEFAULT_PERCENT, RENDER_SCALE_DEFAULT, RENDER_SCALE_OPTIONS }
   from '../constants/Constants';
+import { WINDOW_DEFAULT_W, WINDOW_DEFAULT_H, WINDOW_MIN_W, WINDOW_MAX_W,
+  WINDOW_MIN_H, WINDOW_MAX_H } from '../constants/LaunchDefaults';
 import { DOWNLOAD_CONCURRENCY, SOURCE_MIRROR, SOURCE_OFFICIAL, TYPE_RELEASE,
   TYPE_SNAPSHOT, TYPE_OTHER, resolveDownloadConcurrency } from '../constants/DownloadContract';
 
@@ -30,6 +32,8 @@ interface LauncherGroupJson {
 interface RuntimeGroupJson {
   cpuCount?: number;
   maxHeapMb?: number;
+  gameWindowWidth?: number;
+  gameWindowHeight?: number;
   renderScale?: number;
   renderEnv?: string;
   jvmArgs?: string;
@@ -57,7 +61,7 @@ export interface GlobalSettingsJson {
  * 存 `<filesDir>/meow-settings/app-settings.json` 的 `global` 段：**应用级、全局唯一**，
  * 不再按游戏目录各存一份、也不再随游戏目录迁移。分三组：
  * - `launcher`：滚动速度 / 采样率 overlay / 版本类型 / 上次启动；
- * - `runtime`：CPU 线程数 / 最大堆 / 显示缩放 / 渲染环境变量 / JVM 参数；
+ * - `runtime`：CPU 线程数 / 最大堆 / 初始游戏窗口宽高 / 显示缩放 / 渲染环境变量 / JVM 参数；
  * - `network`：版本下载源 / Fabric 下载源 / Forge 下载源 / NeoForge 下载源 / 并发下载数 / 微软 client_id。
  *
  * 触控设置（触屏当鼠标 / 虚拟触屏按键 / 灵敏度 / 缩放 / 四边内距）**不在这里**：
@@ -80,6 +84,10 @@ export class GlobalSettings {
   cpuCount: number = 0;
   /** 最大堆 MB 覆盖；0 = 自动。 */
   maxHeapMb: number = 0;
+  /** 初始游戏窗口宽度（px，含系统标题栏；默认 WINDOW_DEFAULT_W）。 */
+  gameWindowWidth: number = WINDOW_DEFAULT_W;
+  /** 初始游戏窗口高度（px，含系统标题栏；默认 WINDOW_DEFAULT_H）。 */
+  gameWindowHeight: number = WINDOW_DEFAULT_H;
   /** 显示缩放 N（渲染分辨率 = 窗口 / N）。 */
   renderScale: number = RENDER_SCALE_DEFAULT;
   /** 额外渲染环境变量（`K=V`，换行/`;` 分隔）；空 = 不改。 */
@@ -134,6 +142,25 @@ function normalizeCount(v: number | undefined): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
 }
 
+/** 初始游戏窗口宽/高夹取：非正 / 非法 / 缺失 → 默认；否则取整并夹到 [min, max]。 */
+function normalizeWindowSpan(v: number | undefined, min: number, max: number,
+  def: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) {
+    return def;
+  }
+  return Math.min(max, Math.max(min, Math.floor(v)));
+}
+
+/** 初始游戏窗口宽度归一化（默认 1280，范围 [WINDOW_MIN_W, WINDOW_MAX_W]）。 */
+export function normalizeGameWindowWidth(v: number | undefined): number {
+  return normalizeWindowSpan(v, WINDOW_MIN_W, WINDOW_MAX_W, WINDOW_DEFAULT_W);
+}
+
+/** 初始游戏窗口高度归一化（默认 720，范围 [WINDOW_MIN_H, WINDOW_MAX_H]）。 */
+export function normalizeGameWindowHeight(v: number | undefined): number {
+  return normalizeWindowSpan(v, WINDOW_MIN_H, WINDOW_MAX_H, WINDOW_DEFAULT_H);
+}
+
 /** 滚轮速度夹到正数（非法 / 缺失 / 非正 → 100）。 */
 function normalizeScrollSpeed(v: number | undefined): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : SCROLL_SPEED_DEFAULT_PERCENT;
@@ -178,6 +205,8 @@ export function parseGlobalNode(raw: GlobalSettingsJson | undefined): GlobalSett
   if (r !== undefined && r !== null) {
     s.cpuCount = normalizeCount(r.cpuCount);
     s.maxHeapMb = normalizeCount(r.maxHeapMb);
+    s.gameWindowWidth = normalizeGameWindowWidth(r.gameWindowWidth);
+    s.gameWindowHeight = normalizeGameWindowHeight(r.gameWindowHeight);
     s.renderScale = normalizeRenderScale(r.renderScale);
     s.renderEnv = typeof r.renderEnv === 'string' ? r.renderEnv : '';
     s.jvmArgs = typeof r.jvmArgs === 'string' ? r.jvmArgs : '';
@@ -207,6 +236,8 @@ export function normalizeGlobalSettings(s: GlobalSettings): GlobalSettings {
   s.lastLaunch = ll === null ? null : lastLaunchFrom(ll.dir, ll.version, ll.jsonPath);
   s.cpuCount = normalizeCount(s.cpuCount);
   s.maxHeapMb = normalizeCount(s.maxHeapMb);
+  s.gameWindowWidth = normalizeGameWindowWidth(s.gameWindowWidth);
+  s.gameWindowHeight = normalizeGameWindowHeight(s.gameWindowHeight);
   s.renderScale = normalizeRenderScale(s.renderScale);
   s.downloadSource = normalizeSource(s.downloadSource);
   s.fabricSource = normalizeSource(s.fabricSource);
@@ -283,6 +314,10 @@ export function buildGlobalNode(data: GlobalSettings,
   const runtime = asRecord(base['runtime']);
   putNumber(runtime, 'cpuCount', normalizeCount(data.cpuCount), 0);
   putNumber(runtime, 'maxHeapMb', normalizeCount(data.maxHeapMb), 0);
+  putNumber(runtime, 'gameWindowWidth', normalizeGameWindowWidth(data.gameWindowWidth),
+    WINDOW_DEFAULT_W);
+  putNumber(runtime, 'gameWindowHeight', normalizeGameWindowHeight(data.gameWindowHeight),
+    WINDOW_DEFAULT_H);
   putNumber(runtime, 'renderScale', normalizeRenderScale(data.renderScale), RENDER_SCALE_DEFAULT);
   putString(runtime, 'renderEnv', data.renderEnv, '');
   putString(runtime, 'jvmArgs', data.jvmArgs, '');

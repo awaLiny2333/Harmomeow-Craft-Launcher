@@ -2,12 +2,13 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Account, AccountsTools, ACCOUNT_TYPE_MICROSOFT } from './AccountsTools';
 import { asMsAuthError, MsAuthError } from './MicrosoftAuth';
+import { SettingsTools } from './SettingsTools';
 import { GameVersion } from './VersionScanner';
 import { checkLaunchJre } from './GameLauncher';
 import { GameLaunchParams } from '../state/GameLaunchParams';
 import { windowHolder } from '../state/WindowHolder';
 import { getAccountState } from '../state/AccountState';
-import { WINDOW_DEFAULT_H, WINDOW_DEFAULT_W, WINDOW_DEFAULT_X, WINDOW_DEFAULT_Y } from '../constants/LaunchDefaults';
+import { WINDOW_DEFAULT_X, WINDOW_DEFAULT_Y } from '../constants/LaunchDefaults';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'VersionLaunch';
@@ -109,8 +110,14 @@ export async function launchInMainProcess(ctx: common.UIAbilityContext,
     jsonPath: v.jsonPath,
     versionId: v.id,
   };
+  // 高级选项「初始游戏窗口宽/高」（应用级全局设置；px，含系统标题栏）。
+  // 每次开窗实时读取；SettingsTools 已归一化（非法/超界 → 默认或夹取）。
+  const ws = new SettingsTools(ctx);
+  const winW = ws.gameWindowWidth();
+  const winH = ws.gameWindowHeight();
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'initial game window size=%{public}dx%{public}d', winW, winH);
   const opened = await windowHolder.openGameWindow(WINDOW_DEFAULT_X, WINDOW_DEFAULT_Y,
-    WINDOW_DEFAULT_W, WINDOW_DEFAULT_H, params);
+    winW, winH, params);
   if (!opened) {
     out.code = LAUNCH_ERR_OPEN_FAILED;
   }

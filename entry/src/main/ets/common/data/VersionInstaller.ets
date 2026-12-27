@@ -10,7 +10,7 @@ import { DEFAULT_LIBRARY_URL, DOWNLOAD_CONCURRENCY, ENV_OS_ARCH, ENV_OS_BITS, EN
   forgeInstallerCandidates, forgeMetadataCandidates, manifestCandidates,
   neoforgeInstallerCandidates, resolveDownloadConcurrency } from '../constants/DownloadContract';
 import { ASSET_HASH_PREFIX_LENGTH, assetObjectPath, assetsIndexesDir, FORGE_INSTALLER_DIR, librariesDir,
-  NEO_INSTALLER_DIR, NEO_JVM_RESULT, NEO_JVM_TOOL_LOG, versionDir, versionJarPath,
+  LOADER_UPDATE_STAGING_PREFIX, NEO_INSTALLER_DIR, NEO_JVM_RESULT, NEO_JVM_TOOL_LOG, versionDir, versionJarPath,
   versionJsonPath } from '../constants/Paths';
 import { NEO_INSTALL_ABILITY, NEO_INSTALL_PROCESS_SUFFIX } from '../constants/LaunchContract';
 // 工具 JVM 的平台伪装前缀与编码参数（**与游戏启动路径同源**的唯一事实源）：定义处是 `LaunchDefaults.ets`
@@ -28,7 +28,8 @@ import { buildForgeProcessorPlans, ForgeExpandContext, ForgeNewInstallProfileJso
   ForgeProcessorPlan, ForgeProcessorSet, forgeOutputsAllMatch, forgeRemoveStaleOutputs,
   forgeVerifyOutputsOrThrow } from './ForgeNewInstaller';
 import { removeTreeBestEffort } from './VersionTools';
-import { compareVersionIds } from './VersionScanner';
+import { commitManifestText } from './ManifestFile';
+import { compareLoaderVersions } from './LoaderSupport';
 import { downloadFile, fetchText } from './Downloader';
 
 const LOG_DOMAIN = 0x0001;
@@ -122,7 +123,7 @@ interface RemoteVersionJson {
   releaseTime?: string;
 }
 
-interface VersionJson {
+export interface VersionJson {
   id?: string;
   downloads?: DownloadsJson;
   assetIndex?: AssetIndexInfoJson;
@@ -172,7 +173,7 @@ interface AssetIndexInfoJson {
   totalSize?: number;
 }
 
-interface LibraryJson {
+export interface LibraryJson {
   name?: string;
   url?: string;
   downloads?: LibraryDownloadsJson;
@@ -220,7 +221,7 @@ interface RuleArgJson {
   value?: string | string[];
 }
 
-interface ArgumentsJson {
+export interface ArgumentsJson {
   game?: ArgumentEntry[];
   jvm?: ArgumentEntry[];
 }
@@ -231,7 +232,7 @@ interface JavaVersionJson {
 }
 
 /** 补丁层（HMCL 补丁式：`patches[]` 的一项）。 */
-interface PatchJson {
+export interface PatchJson {
   id?: string;
   version?: string;
   priority?: number;
@@ -841,6 +842,36 @@ export function removeIncompleteInstance(gameRoot: string, name: string): void {
 }
 
 /**
+ * 删除 loader 更新的暂存实例目录（仅限 `LOADER_UPDATE_STAGING_PREFIX` 前缀；防止误删普通实例）。
+ * 与 `removeIncompleteInstance` 不同：即使已有完整 json 也删——成功回植补丁后清理暂存。
+ */
+export function removeStagingInstance(gameRoot: string, name: string): void {
+  if (!name.startsWith(LOADER_UPDATE_STAGING_PREFIX) || !isValidInstanceName(name)) {
+    return;
+  }
+  removeTreeBestEffort(versionDir(gameRoot, name));
+}
+
+/**
+ * 清理崩溃/中断留下的加载器更新暂存实例（`versions/loader-update-*`）。
+ * 在每次加载器更新开始前调用；只动保留前缀，普通实例不受影响。
+ */
+export function cleanupStagingInstances(gameRoot: string): void {
+  let entries: string[] = [];
+  try {
+    entries = fileIo.listFileSync(`${gameRoot}/versions`);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (name.startsWith(LOADER_UPDATE_STAGING_PREFIX)) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'cleanup stale loader-update staging instance: %{public}s', name);
+      removeTreeBestEffort(versionDir(gameRoot, name));
+    }
+  }
+}
+
+/**
  * 安装一个原版版本到 gameRoot 下的**实例目录 `versions/<instanceName>/`**。
  *
  * `instanceName` = 实例名（目录名，玩家安装时设置；对齐 HMCL）。
@@ -957,7 +988,7 @@ function fabricLibraries(meta: FabricMeta): LibraryJson[] {
   return out;
 }
 
-function concatLibs(a?: LibraryJson[], b?: LibraryJson[]): LibraryJson[] | undefined {
+export function concatLibs(a?: LibraryJson[], b?: LibraryJson[]): LibraryJson[] | undefined {
   if (a === undefined && b === undefined) {
     return undefined;
   }
@@ -1268,44 +1299,7 @@ export async function updateFabricVersion(gameRoot: string, instanceId: string,
   manifest.patches = nextPatches;
 
   // 临时文件 + rename：任何下载/写临时文件失败都不动原清单；替换失败尽量回滚原文。
-  const nextText = JSON.stringify(manifest);
-  const tmpPath = `${jsonPath}.tmp`;
-  try {
-    writeText(tmpPath, nextText);
-  } catch {
-    try {
-      fileIo.unlinkSync(tmpPath);
-    } catch {
-      // 临时文件可能未建出
-    }
-    throw new Error('write version manifest failed');
-  }
-  let renamed = false;
-  try {
-    fileIo.renameSync(tmpPath, jsonPath);
-    renamed = true;
-  } catch {
-    // 平台不允许 rename 覆盖时：删原文件再 rename；失败则回滚原清单内容。
-    try {
-      fileIo.unlinkSync(jsonPath);
-      fileIo.renameSync(tmpPath, jsonPath);
-      renamed = true;
-    } catch {
-      try {
-        writeText(jsonPath, originalText);
-      } catch {
-        // 回滚也失败：原内容仍在内存/原 json 可能已被删，交由调用方报错
-      }
-      try {
-        fileIo.unlinkSync(tmpPath);
-      } catch {
-        // 忽略清理失败
-      }
-    }
-  }
-  if (!renamed) {
-    throw new Error('replace version manifest failed');
-  }
+  commitManifestText(jsonPath, originalText, JSON.stringify(manifest));
   hilog.info(LOG_DOMAIN, LOG_TAG, 'Fabric loader updated: %{public}s -> %{public}s',
     oldLoaderVersion, targetLoader);
 }
@@ -1316,7 +1310,7 @@ export async function updateFabricVersion(gameRoot: string, instanceId: string,
 // ArkTS 侧对 patches 形态从空清单重放 patch，故 patches 必须自洽）。
 
 /** 合并两段 arguments（前者在前、后者追加）——对齐 HMCL `Arguments.merge`。 */
-function concatArgs(a?: ArgumentsJson, b?: ArgumentsJson): ArgumentsJson | undefined {
+export function concatArgs(a?: ArgumentsJson, b?: ArgumentsJson): ArgumentsJson | undefined {
   if (a === undefined) {
     return b;
   }
@@ -2209,9 +2203,9 @@ function hasForgeInstaller(entry: ForgeBmclEntryJson): boolean {
   return false;
 }
 
-/** 同源结果内排序：新版在前（复用版本 id 的语义化比较，Forge 构建号是点分数字段）。 */
+/** 同源结果内排序：新版在前（统一加载器版本比较：数字段按数值，预发布后缀低于同号正式版）。 */
 function sortForgeNewestFirst(list: string[]): void {
-  list.sort((a: string, b: string): number => compareVersionIds(b, a));
+  list.sort((a: string, b: string): number => compareLoaderVersions(b, a));
 }
 
 /**
@@ -2408,7 +2402,7 @@ function libraryMergeKey(lib: LibraryJson): string {
  * 我们的 `patches[]` 带 priority（game 0 / forge 30000）⇒ **优先级高的整份在前**，低优先级里与高优先级
  * 同坐标的项跳过（其余保持并集语义与顺序）。natives/classifier 件另键，不参与同坐标合并。
  */
-function mergeLibsByCoordinate(highPriority?: LibraryJson[],
+export function mergeLibsByCoordinate(highPriority?: LibraryJson[],
   lowPriority?: LibraryJson[]): LibraryJson[] | undefined {
   if (highPriority === undefined && lowPriority === undefined) {
     return undefined;

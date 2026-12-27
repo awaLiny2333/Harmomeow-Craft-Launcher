@@ -5,6 +5,7 @@ import {
   neoforgeBmclListUrl, neoforgeInstallerUrl, neoforgeOfficialListCandidates
 } from '../constants/DownloadContract';
 import { fetchText } from './Downloader';
+import { compareLoaderVersions } from './LoaderSupport';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'NeoForgeVersionList';
@@ -94,34 +95,6 @@ export function mcVersionOfLoaderVersion(loaderVersion: string): string {
     return '';
   }
   return plus.length > 0 ? `${mc}-${plus}` : mc;
-}
-
-/** loader 版本比较（数值段优先；数字段 > 非数字段）——用于列表「新版在前」排序。 */
-export function compareLoaderVersions(a: string, b: string): number {
-  const pa = a.split('.');
-  const pb = b.split('.');
-  const n = Math.max(pa.length, pb.length);
-  for (let i = 0; i < n; i++) {
-    const ta = i < pa.length ? pa[i] : '';
-    const tb = i < pb.length ? pb[i] : '';
-    const na = parseInt(ta, 10);
-    const nb = parseInt(tb, 10);
-    const aNum = !Number.isNaN(na);
-    const bNum = !Number.isNaN(nb);
-    if (aNum && bNum) {
-      if (na !== nb) {
-        return na - nb;
-      }
-      continue;
-    }
-    if (aNum !== bNum) {
-      return aNum ? 1 : -1;
-    }
-    if (ta !== tb) {
-      return ta < tb ? -1 : 1;
-    }
-  }
-  return 0;
 }
 
 /** 一条可安装的 NeoForge 候选。 */

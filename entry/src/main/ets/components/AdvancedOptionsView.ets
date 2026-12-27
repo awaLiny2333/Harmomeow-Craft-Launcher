@@ -9,6 +9,7 @@ import { LAYOUT_SPACE, LAYOUT_SPACE_SMALL, OPACITY_SECONDARY,
   SCROLL_SPEED_DEFAULT_PERCENT, TOUCH_SENSITIVITY_DEFAULT_PERCENT, TOUCH_AS_MOUSE_DEFAULT,
   TOUCH_CONTROLS_DEFAULT, TOUCH_CONTROLS_INSET_DEFAULT, TOUCH_CONTROLS_SCALE_DEFAULT_PERCENT,
   RENDER_SCALE_OPTIONS } from '../common/constants/Constants';
+import { WINDOW_DEFAULT_W, WINDOW_DEFAULT_H } from '../common/constants/LaunchDefaults';
 
 // native 导出（getCpuCount：sysconf 探测本机核数）
 import native from 'libmeowassets.so';
@@ -32,6 +33,10 @@ export struct AdvancedOptionsView {
   @Local cpuCountText: string = '';
   /** 最大堆 MB 覆盖（空 = 自动）。 */
   @Local maxHeapText: string = '';
+  /** 初始游戏窗口宽度 px（空 = 默认 1280）。 */
+  @Local gameWindowWidthText: string = '';
+  /** 初始游戏窗口高度 px（空 = 默认 720）。 */
+  @Local gameWindowHeightText: string = '';
   /** 滚轮速度百分比（空 = 100 正常）。 */
   @Local scrollSpeedText: string = '';
   /** 触屏转视角灵敏度百分比（空 = 默认 128 正常）。 */
@@ -88,6 +93,10 @@ export struct AdvancedOptionsView {
     this.cpuCountText = c > 0 ? `${c}` : '';
     const m = s.maxHeapMb();
     this.maxHeapText = m > 0 ? `${m}` : '';
+    const gw = s.gameWindowWidth();
+    this.gameWindowWidthText = gw === WINDOW_DEFAULT_W ? '' : `${gw}`;
+    const gh = s.gameWindowHeight();
+    this.gameWindowHeightText = gh === WINDOW_DEFAULT_H ? '' : `${gh}`;
     const sp = s.scrollSpeedPercent();
     this.scrollSpeedText = sp === SCROLL_SPEED_DEFAULT_PERCENT ? '' : `${sp}`;
     const ts = s.touchSensitivityPercent();
@@ -575,6 +584,56 @@ export struct AdvancedOptionsView {
           })
           .selectedOptionBgColor($r('app.color.brand_bg'))
           .selectedOptionFontColor($r('app.color.brand'));
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      // 初始游戏窗口宽度 px（空 = 默认 1280；含系统标题栏；下次开游戏生效）
+      Row({ space: LAYOUT_SPACE }) {
+        Column({ space: LAYOUT_SPACE_SMALL }) {
+          Text($r('app.string.advanced_game_window_width'));
+          Text($r('app.string.advanced_game_window_width_hint'))
+            .opacity(OPACITY_SECONDARY);
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start);
+
+        TextInput({ text: this.gameWindowWidthText, placeholder: `${WINDOW_DEFAULT_W}` })
+          .type(InputType.Number)
+          .width(120)
+          .onChange((v: string) => {
+            this.gameWindowWidthText = v;
+          })
+          .onSubmit(() => {
+            this.settings?.setGameWindowWidth(this.parseCount(this.gameWindowWidthText));
+            const w = this.settings !== undefined ? this.settings.gameWindowWidth() : WINDOW_DEFAULT_W;
+            this.gameWindowWidthText = w === WINDOW_DEFAULT_W ? '' : `${w}`;
+          });
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      // 初始游戏窗口高度 px（空 = 默认 720；含系统标题栏；下次开游戏生效）
+      Row({ space: LAYOUT_SPACE }) {
+        Column({ space: LAYOUT_SPACE_SMALL }) {
+          Text($r('app.string.advanced_game_window_height'));
+          Text($r('app.string.advanced_game_window_height_hint'))
+            .opacity(OPACITY_SECONDARY);
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start);
+
+        TextInput({ text: this.gameWindowHeightText, placeholder: `${WINDOW_DEFAULT_H}` })
+          .type(InputType.Number)
+          .width(120)
+          .onChange((v: string) => {
+            this.gameWindowHeightText = v;
+          })
+          .onSubmit(() => {
+            this.settings?.setGameWindowHeight(this.parseCount(this.gameWindowHeightText));
+            const h = this.settings !== undefined ? this.settings.gameWindowHeight() : WINDOW_DEFAULT_H;
+            this.gameWindowHeightText = h === WINDOW_DEFAULT_H ? '' : `${h}`;
+          });
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);

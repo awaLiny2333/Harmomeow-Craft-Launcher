@@ -69,6 +69,25 @@ class WindowHolder {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'target display %{public}d unavailable; fallback 0', displayId);
       displayId = 0;
     }
+    // 初始窗口矩形：尺寸来自高级选项（px，含标题栏）；按目标屏可用范围夹取，避免超出屏幕。
+    let winLeft = left;
+    let winTop = top;
+    let winWidth = width;
+    let winHeight = height;
+    try {
+      const d = display.getDisplayByIdSync(displayId);
+      if (d.width > 0 && d.height > 0) {
+        winWidth = Math.min(winWidth, d.width);
+        winHeight = Math.min(winHeight, d.height);
+        winLeft = Math.min(winLeft, Math.max(0, d.width - winWidth));
+        winTop = Math.min(winTop, Math.max(0, d.height - winHeight));
+        hilog.info(LOG_DOMAIN, LOG_TAG,
+          'game window rect requested=(%{public}d,%{public}d %{public}dx%{public}d) -> applied=(%{public}d,%{public}d %{public}dx%{public}d) display=%{public}dx%{public}d',
+          left, top, width, height, winLeft, winTop, winWidth, winHeight, d.width, d.height);
+      }
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'display clamp failed: %{public}s', (e as Error).message);
+    }
     const want: Want = {
       bundleName: ctx.abilityInfo.bundleName,
       moduleName: ENTRY_MODULE,
@@ -82,10 +101,10 @@ class WindowHolder {
     try {
       await ctx.startAbility(want, {
         displayId: displayId,
-        windowLeft: left,
-        windowTop: top,
-        windowWidth: width,
-        windowHeight: height,
+        windowLeft: winLeft,
+        windowTop: winTop,
+        windowWidth: winWidth,
+        windowHeight: winHeight,
         supportWindowModes: [
           bundleManager.SupportWindowMode.FLOATING,
           bundleManager.SupportWindowMode.FULL_SCREEN,

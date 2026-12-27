@@ -288,7 +288,71 @@ export class GameInputController {
       if (this.touchFilterWinId === wid) {
         return;
       }
-      this.applyTouchFilter(wid);
+      // 先由窗口几何播种触屏原点，再注册 native filter：否则首个触摸事件到达 native 时
+      // 原点仍是 (0,0)，首击会按未偏移的内容坐标落点（实测首击会点到错误按钮），
+      // 直到 ArkUI onTouch 的 handleTouchMap 异步回填原点后第二击才正常。
+      this.seedTouchOriginFromWindow().then(() => {
+        if (this.disposed || this.touchFilterWinId === wid) {
+          return;
+        }
+        this.applyTouchFilter(wid);
+      });
+    });
+  }
+
+  /**
+   * 从窗口属性预标定触屏原点：内容区左上角在 display 上的物理 px =
+   * `windowRect.left/top + drawableRect.left/top`（drawableRect 相对窗口左上角）。
+   * 目的：让 native touch filter 在**首次触摸之前**就有正确原点（见 ensureTouchFilter）。
+   * 失败/未就绪不致命：首次触摸时 handleTouchMap 仍会按 TouchObject 重新标定。
+   */
+  private seedTouchOriginFromWindow(): Promise<void> {
+    return window.getLastWindow(this.ctx).then((w: window.Window) => {
+      if (this.disposed) {
+        return;
+      }
+      const props: window.WindowProperties = w.getWindowProperties();
+      const wr: window.Rect = props.windowRect;
+      const dr: window.Rect = props.drawableRect;
+      if (wr === undefined || dr === undefined) {
+        return;
+      }
+      const ox: number = wr.left + dr.left;
+      const oy: number = wr.top + dr.top;
+      if (!Number.isFinite(ox) || !Number.isFinite(oy) || ox < 0 || oy < 0) {
+        hilog.info(LOG_DOMAIN, LOG_TAG,
+          'touch origin seed skipped: invalid geometry win=(%{public}d,%{public}d) drawable=(%{public}d,%{public}d)',
+          wr.left, wr.top, dr.left, dr.top);
+        return;
+      }
+      if (this.touchOriginValid && Math.abs(ox - this.touchOriginX) < 0.5 &&
+        Math.abs(oy - this.touchOriginY) < 0.5) {
+        return;
+      }
+      this.touchOriginX = ox;
+      this.touchOriginY = oy;
+      this.touchOriginValid = true;
+      hilog.info(LOG_DOMAIN, LOG_TAG,
+        'touch origin seed: win=(%{public}d,%{public}d) drawable=(%{public}d,%{public}d) -> origin=(%{public}d,%{public}d)',
+        wr.left, wr.top, dr.left, dr.top, ox, oy);
+    }).catch((e: Error) => {
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'touch origin seed fail: %{public}s', e.message ?? '');
+    });
+  }
+
+  /** 窗口重新获焦（可能被移动/换屏）后刷新触屏原点并同步 native 参数（不重置手势）。 */
+  private refreshTouchOrigin(): void {
+    this.ensureWindowId().then((wid: number) => {
+      if (this.disposed || wid <= 0) {
+        return;
+      }
+      this.seedTouchOriginFromWindow().then(() => {
+        if (this.disposed || this.touchFilterWinId !== wid) {
+          return;
+        }
+        // 同一窗口：startTouchFilter 是幂等参数刷新（native 不重置手势状态）。
+        this.startTouchFilter(wid);
+      });
     });
   }
 
@@ -339,7 +403,10 @@ export class GameInputController {
       return;
     }
     const rc = this.startTouchFilter(wid);
-    hilog.info(LOG_DOMAIN, LOG_TAG, 'touch filter start: win=%{public}d rc=%{public}d', wid, rc);
+    hilog.info(LOG_DOMAIN, LOG_TAG,
+      'touch filter start: win=%{public}d rc=%{public}d origin=(%{public}d,%{public}d)',
+      wid, rc, Math.round(this.touchOriginValid ? this.touchOriginX : 0),
+      Math.round(this.touchOriginValid ? this.touchOriginY : 0));
   }
 
   /** 启动 grab 轮询 + 采样率 overlay（页面挂载时调用）。 */
@@ -744,8 +811,9 @@ export class GameInputController {
     b.inputKeyTick?.();
   }
 
-  /** 焦点回到 XComponent：若 MC 仍想 grab，按需重锁光标。 */
+  /** 焦点回到 XComponent：若 MC 仍想 grab，按需重锁光标；并刷新触屏原点（窗口可能已移动）。 */
   onFocusGained(): void {
+    this.refreshTouchOrigin();
     this.setGrab(this.grabNative);
   }
 

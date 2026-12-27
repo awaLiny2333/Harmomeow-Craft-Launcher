@@ -26,6 +26,8 @@ import { getLauncherState } from '../common/state/LauncherState';
 export const JRE_ACTION_LAUNCH: number = 0;
 /** 动作语境：**安装**一个 NeoForge 实例（安装期起工具 JVM，见 `NeoInstallAbility`）。 */
 export const JRE_ACTION_INSTALL: number = 1;
+/** 动作语境：**更新**已有实例的加载器（Forge ≥1.13 / NeoForge 暂存安装同样需要工具 JVM）。 */
+export const JRE_ACTION_UPDATE: number = 2;
 
 /**
  * 弹「JRE 未就绪」对话框。
@@ -34,7 +36,7 @@ export const JRE_ACTION_INSTALL: number = 1;
  * @param runtimeId   要用/要装的那套 JRE id（= `JavaRuntime.id`，解压入口按它选 rawfile）。
  * @param javaMajor   该套的 Java 主版本（文案里点名"哪一套"；26 / 8 …）。
  * @param needsUpgrade 有数据但令牌不符（按钮显示「升级」）还是完全未解压（「解压」）。
- * @param action      动作语境（`JRE_ACTION_LAUNCH` / `JRE_ACTION_INSTALL`）：决定正文与"再点一次"的动词。
+ * @param action      动作语境（`JRE_ACTION_LAUNCH` / `JRE_ACTION_INSTALL` / `JRE_ACTION_UPDATE`）：决定正文与"再点一次"的动词。
  */
 export function promptJreNotReady(ui: UIContext, runtimeId: string, javaMajor: number,
   needsUpgrade: boolean, action: number = JRE_ACTION_LAUNCH): void {
@@ -42,7 +44,9 @@ export function promptJreNotReady(ui: UIContext, runtimeId: string, javaMajor: n
     title: $r('app.string.launch_jre_title'),
     message: action === JRE_ACTION_INSTALL
       ? $r('app.string.launch_jre_install_message', javaMajor)
-      : $r('app.string.launch_jre_message', javaMajor),
+      : (action === JRE_ACTION_UPDATE
+        ? $r('app.string.launch_jre_update_message', javaMajor)
+        : $r('app.string.launch_jre_message', javaMajor)),
     primaryButton: {
       value: $r('app.string.common_cancel'),
       action: () => {
@@ -61,7 +65,7 @@ export function promptJreNotReady(ui: UIContext, runtimeId: string, javaMajor: n
   });
 }
 
-/** 解压/升级该套 JRE（同步，约 1~2s）→ 让「Java 环境」区同步看到新状态 → 告知用户再点一次「启动 / 确认安装」。 */
+/** 解压/升级该套 JRE（同步，约 1~2s）→ 让「Java 环境」区同步看到新状态 → 告知用户再点一次「启动 / 确认安装 / 更新」。 */
 function prepareJre(ui: UIContext, runtimeId: string, action: number): void {
   const ctx = ui.getHostContext() as common.Context;
   const ok = installRuntime(ctx, runtimeId);
@@ -70,7 +74,9 @@ function prepareJre(ui: UIContext, runtimeId: string, action: number): void {
   getLauncherState().refreshJreEnvs(ctx.filesDir);
   const prepared = action === JRE_ACTION_INSTALL
     ? $r('app.string.launch_jre_install_prepared')
-    : $r('app.string.launch_jre_prepared');
+    : (action === JRE_ACTION_UPDATE
+      ? $r('app.string.launch_jre_update_prepared')
+      : $r('app.string.launch_jre_prepared'));
   ui.showAlertDialog({
     message: ok ? prepared : $r('app.string.launch_jre_prepare_failed'),
   });

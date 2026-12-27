@@ -8,6 +8,11 @@ export const WINDOW_DEFAULT_W: number = 1280;
 export const WINDOW_DEFAULT_H: number = 720;
 export const WINDOW_DEFAULT_X: number = 120;
 export const WINDOW_DEFAULT_Y: number = 80;
+// 高级选项「初始游戏窗口宽/高」允许范围（px，含系统标题栏；超界夹取，留空/0 = 默认）。
+export const WINDOW_MIN_W: number = 640;
+export const WINDOW_MAX_W: number = 3200;
+export const WINDOW_MIN_H: number = 360;
+export const WINDOW_MAX_H: number = 2400;
 
 // ---- JVM 默认 / 平台伪装 ----
 export const SPOOF_OS_NAME: string = 'Linux';

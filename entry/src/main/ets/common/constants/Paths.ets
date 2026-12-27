@@ -83,6 +83,13 @@ export const NATIVES_DIR: string = 'natives';
 /** 版本层目录名（.minecraft 下，每个子目录 = 一个版本实例）。 */
 export const MC_VERSIONS_DIR: string = 'versions';
 
+/**
+ * 加载器更新的**暂存实例名前缀**（Forge/NeoForge 更新复用安装链时装到临时实例；成功后回植补丁并清理）。
+ * 以该前缀开头的 versions/ 子目录不对用户展示（VersionScanner 跳过），且只允许清理函数删除该前缀目录；
+ * 进程崩溃留下的暂存目录在下次更新开始时清理。
+ */
+export const LOADER_UPDATE_STAGING_PREFIX: string = 'loader-update-';
+
 /** 共享库目录名（Maven 布局，.minecraft 下，跨版本共享）。 */
 export const MC_LIBRARIES_DIR: string = 'libraries';
 

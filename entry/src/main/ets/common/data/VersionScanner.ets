@@ -1,5 +1,6 @@
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { resolveVersion, VERSION_FORM_VANILLA } from './VersionResolver';
+import { LOADER_UPDATE_STAGING_PREFIX } from '../constants/Paths';
 
 /**
  * 将 Picker 返回的目录 URI（file://docs/...）转换为可传给 fileIo 的物理路径。
@@ -163,6 +164,10 @@ export function scanVersions(dirUri: string): GameVersion[] {
 
   const result: GameVersion[] = [];
   for (const name of entries) {
+    // 加载器更新的暂存实例（loader-update-*）不对用户展示；清理见 VersionInstaller.cleanupStagingInstances。
+    if (name.startsWith(LOADER_UPDATE_STAGING_PREFIX)) {
+      continue;
+    }
     try {
       const stat = fileIo.statSync(`${versionsPath}${name}`);
       if (stat.isDirectory()) {

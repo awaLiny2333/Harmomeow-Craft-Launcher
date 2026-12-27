@@ -43,10 +43,10 @@ sh tools/lwjgl2/build_lwjgl2_meow.sh \
 
 # ④ 随包（manifest tag common）+ 清模块 build + 构建 + 部署
 sh tools/lwjgl/install_natives.sh --native liblwjgl.so=<out-dir>/liblwjgl.so
-rm -rf <repo>/entry/build <repo>/libs/meowjre/build
-devecocli build --modules entry meowjre
-devecocli run --skip-build --module entry meowjre --device 127.0.0.1:40229
-```
+rm -rf <repo>/entry/build <repo>/libs/meowjre/build <repo>/libs/meowjrelegacy/build
+# 同一份 liblwjgl.so 打进两个 HSP；同版本重装按「先 HSP 后 HAP」
+devecocli build --modules entry meowjre meowjrelegacy
+devecocli run --skip-build --module entry meowjre meowjrelegacy --device 127.0.0.1:40229
 
 **本机配方（Meowcraft 开发机；wrapper 层 —— 工程外路径只写在这里，不写进 base 脚本）**：
 
@@ -186,6 +186,8 @@ Sys native 在 `DefaultSysImplementation`（`LinuxSysImplementation extends J2SE
     shim 侧 `MeowContext.bridge_ctx` 携带桥句柄、**make-current 失败抛 `LWJGLException` 而不是假装成功**、
     每线程记录"当前是哪个上下文"（`t_current_ctx`）。证据链与实机判据见
     `notes/90-archive/analysis/launch/Forge-splash-崩溃根因与共享上下文修复.md`。
+
+18. **启动尺寸：首帧真实客户区必须发 `ConfigureNotify`（2026-12-27 修复）。** 原先 `meow_input.c` 对第一次读到的 surface 尺寸只 latch `g_last_w/g_last_h` 不发事件。MC 启动时用 `options.txt` 的 `overrideWidth/Height`（如 640×332）或自己的默认尺寸调用 `Display.setDisplayMode`，LWJGL2 便一直认为窗口是那个尺寸——在 1280×664 窗口里画面只画在左下角，手动 resize 一次才铺满。现 `nNextEvent` 在首次读到有效真实尺寸时也发 `ConfigureNotify`（`getPending` 同步计数），MC 首 tick 的 `Display.wasResized() → resize(w,h)` 即采用真实客户区；全屏仍由 DisplayMode 屏幕尺寸驱动（第 14 条）。不改 `options.txt`、不弹提醒。实机：1.12.2-OptiFine / 1.7.10 在 `overrideWidth:640/overrideHeight:332` 下启动即全窗口并进世界；现代 GLFW（1.20.1、Fabric 26.2）原本正常。当前件 sha256 `be9e894be9b57d32ffd470604d689bb4b237c796750d06760f367be37a3dca62`（323352 B）；该次改动后未重跑 3 次可复现校验。
 
 ## 7. 已知风险 / 未完成
 
