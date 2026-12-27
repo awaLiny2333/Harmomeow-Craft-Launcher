@@ -85,9 +85,10 @@
  *     `f > 4.0 -> vec3(0)` guard in vec3 Spheremap decode functions used by
  *     Chocapic13-family packs (MEOW_FIX_NAN_DECODE), and an
  *     `#extension GL_EXT_gpu_shader4 : enable` header for legacy
- *     `#version 110/120` sources that declare `flat`/`noperspective varying`
- *     (MEOW_FIX_EXT_GPU_SHADER4; only on a Compatibility context, e.g. BSL
- *     gbuffers_basic on 1.16.5 + Iris 1.4.5). The rewrite logic lives in
+ *     `#version 110/120` sources that declare `flat`/`noperspective varying` or
+ *     call `GL_EXT_gpu_shader4`-only texture built-ins (MEOW_FIX_EXT_GPU_SHADER4;
+ *     only on a Compatibility context, e.g. BSL gbuffers_basic and Bliss
+ *     deferred1 on 1.16.5 + Iris 1.4.5). The rewrite logic lives in
  *     meowglshader.c and is host-tested; all three knobs default on and can be
  *     set to 0 in the extra render env. GL4ES/Vulkan never load this guard.
  *   - Deliberately NOT wrapped by the texture-sync scope (hot per-frame paths,
@@ -119,6 +120,7 @@
 
 #include "hilog/log.h"
 #include "meowglshader.h"
+#include "meowglslopt.h"
 #include "meowglsnorm.h"
 
 #undef LOG_TAG
@@ -227,6 +229,8 @@ static void *meow_gl_current_context(void) {
 }
 #define MEOW_QUADS_CURRENT_CTX meow_gl_current_context
 
+#include "meowglperf.h"
+#define MEOW_PERF_HOOKS 1
 #include "meowglquads.h"
 
 static FnTexSubImage2D g_realTexSubImage2D = NULL;
@@ -698,6 +702,7 @@ static void meow_gl_TexSubImage2D(unsigned int target, int level, int xoff, int 
     if (g_realTexSubImage2D == NULL) {
         return;
     }
+    perf_note_tex_upload(target);
     meow_gl_sync_before_upload();
     g_realTexSubImage2D(target, level, xoff, yoff, w, h, format, type, pixels);
     meow_gl_sync_after_upload();
@@ -709,6 +714,7 @@ static void meow_gl_TexImage2D(unsigned int target, int level, int internalforma
     if (g_realTexImage2D == NULL) {
         return;
     }
+    perf_note_tex_upload(target);
     unsigned int ifmt = (unsigned int)internalformat;
     if (target == MEOW_GL_TEXTURE_2D && level == 0 && pixels == NULL) {
         ifmt = meow_snorm_apply(ifmt, MEOW_SNORM_ALLOC_TEX_IMAGE, format, type);
@@ -723,6 +729,7 @@ static void meow_gl_TexStorage2D(unsigned int target, int levels, unsigned int i
     if (g_realTexStorage2D == NULL) {
         return;
     }
+    perf_note_tex_upload(target);
     if (target == MEOW_GL_TEXTURE_2D) {
         internalformat = meow_snorm_apply(internalformat, MEOW_SNORM_ALLOC_TEX_STORAGE, 0, 0);
     }
@@ -874,6 +881,8 @@ static int g_fixNanDecode = 1;
 static int g_loggedNanDecode = 0;
 static int g_fixGpu4Ext = 1;
 static int g_loggedGpu4Ext = 0;
+/* 实验性近似优化：默认关闭。非一致早退可能改变隐式纹理 LOD/导数的未定义语义。 */
+static int g_optZeroWeight = 0;
 typedef void (*FnShaderSource)(unsigned int shader, int count, const char *const *string, const int *length);
 static FnShaderSource g_realShaderSource = NULL;
 
@@ -894,6 +903,20 @@ static int meow_fix_flag_from_env(const char *name, const char *value) {
                  "guard: invalid %{public}s=%{public}s (use 0/1); keeping default 1",
                  name, value);
     return 1;
+}
+
+/* 实验性开关默认关闭：仅显式 1 开启；未设置/0/非法值均保持关闭。 */
+static int meow_opt_flag_from_env(const char *name, const char *value) {
+    if (value == NULL || strcmp(value, "0") == 0) {
+        return 0;
+    }
+    if (strcmp(value, "1") == 0) {
+        return 1;
+    }
+    OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                 "guard: invalid %{public}s=%{public}s (use 0/1); keeping default 0",
+                 name, value);
+    return 0;
 }
 
 __attribute__((constructor)) static void meow_gl_guard_init(void) {
@@ -927,6 +950,7 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     }
 #endif
     quads_init();
+    perf_init();
     g_realTexSubImage2D = (FnTexSubImage2D)dlsym(h, "glTexSubImage2D");
     g_realTexImage2D = (FnTexImage2D)dlsym(h, "glTexImage2D");
     g_realTexImage1D = (FnTexImage1D)dlsym(h, "glTexImage1D");
@@ -974,12 +998,20 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
          * to render pitch black. Set MEOW_FIX_NAN_DECODE=0 to disable. */
         g_fixNanDecode = meow_fix_flag_from_env("MEOW_FIX_NAN_DECODE", nd);
         const char *g4 = getenv("MEOW_FIX_EXT_GPU_SHADER4");
-        /* Enabled by default: Iris 1.4.5 leaves BSL's legacy `#version 120` +
-         * `flat varying` untouched, which Mesa's strict GLSL 1.20 parser rejects.
-         * On a Compatibility context the GL_EXT_gpu_shader4 extension provides
-         * exactly those interpolation qualifiers without changing __VERSION__.
-         * Set MEOW_FIX_EXT_GPU_SHADER4=0 to disable. */
+        /* Enabled by default: Iris 1.4.5 leaves legacy `#version 110/120`
+         * shaders using `flat`/`noperspective varying` (BSL) or
+         * `GL_EXT_gpu_shader4`-only texture built-ins such as `texelFetch2D`
+         * (Bliss, Continuum) untouched, which Mesa's strict GLSL 1.10/1.20
+         * parser rejects. On a Compatibility context the GL_EXT_gpu_shader4
+         * extension provides those qualifiers and built-ins without changing
+         * __VERSION__. Set MEOW_FIX_EXT_GPU_SHADER4=0 to disable. */
         g_fixGpu4Ext = meow_fix_flag_from_env("MEOW_FIX_EXT_GPU_SHADER4", g4);
+        const char *zw = getenv("MEOW_OPT_ZERO_WEIGHT");
+        /* 通用零权重 mix 早退：不认光影/函数名，自动查找最终 mix 的本地标量因子。
+         * 仅显式 MEOW_OPT_ZERO_WEIGHT=1 开启；属于近似档：逐像素非一致 return 会使
+         * 被跳过区的隐式 texture2D LOD/导数落到规范未定义区，且当前纯分析不跨函数证明
+         * 被跳过区无全局写入。默认关闭，保持严格渲染语义。 */
+        g_optZeroWeight = meow_opt_flag_from_env("MEOW_OPT_ZERO_WEIGHT", zw);
         const char *snorm = getenv("MEOW_FIX_SNORM_RT");
         g_snormMode = meow_snorm_parse_mode(snorm);
         if (snorm != NULL && snorm[0] != '\0' &&
@@ -1012,9 +1044,9 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
                  (void *)g_realCompressedTexImage2D, (void *)g_realCompressedTexSubImage2D,
                  (void *)g_glFinish, (void *)g_glFlush);
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                 "guard: shader workarounds scalar=%{public}d nan=%{public}d gpu4ext=%{public}d "
+                 "guard: shader workarounds scalar=%{public}d nan=%{public}d gpu4ext=%{public}d zeroWeight=%{public}d "
                  "glShaderSource=%{public}p",
-                 g_fixScalarFragOut, g_fixNanDecode, g_fixGpu4Ext,
+                 g_fixScalarFragOut, g_fixNanDecode, g_fixGpu4Ext, g_optZeroWeight,
                  (void *)__atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE));
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                  "guard: SNORM RT fix=%{public}s (real-FBO probe when auto; "
@@ -1045,8 +1077,9 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
  * The actual rewrites live in meowglshader.c (pure C, host-tested):
  *   1. Iris 1.4.5 centerDepth.fsh scalar `out float outputColor` -> `out vec4`
  *   2. vec3 Spheremap decode: insert `if (f > 4.0) return vec3(0.0);`
- *   3. legacy #version 110/120 flat/noperspective varying: inject
- *      `#extension GL_EXT_gpu_shader4 : enable` (Compat contexts only)
+ *   3. legacy #version 110/120 flat/noperspective varying or gpu_shader4
+ *      texture built-ins: inject `#extension GL_EXT_gpu_shader4 : enable`
+ *      (Compat contexts only)
  * Only count==1 sources are handled; everything else, and any source that does
  * not safely match, is forwarded unchanged. All three switches default on and can be
  * disabled with MEOW_FIX_* = 0; GL4ES/Vulkan never load this guard.
@@ -1074,13 +1107,22 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
     const int fix_scalar = g_fixScalarFragOut;
     const int fix_nan = g_fixNanDecode;
     const int fix_gpu4 = g_fixGpu4Ext && meow_gpu4_context_is_compat();
-    if ((fix_scalar || fix_nan || fix_gpu4) && count == 1 &&
+    const int opt_zero = g_optZeroWeight;
+    if ((fix_scalar || fix_nan || fix_gpu4 || opt_zero) && count == 1 &&
         string != NULL && string[0] != NULL) {
         size_t len = (length != NULL && length[0] >= 0)
             ? (size_t)length[0] : strlen(string[0]);
         MeowShaderRewrite rewrite;
-        if (meow_shader_rewrite(string[0], len, fix_scalar, fix_nan, fix_gpu4,
-                                &rewrite)) {
+        memset(&rewrite, 0, sizeof(rewrite));
+        int have_rewrite = meow_shader_rewrite(string[0], len, fix_scalar, fix_nan, fix_gpu4,
+                                               &rewrite);
+        MeowGlslOpt opt;
+        memset(&opt, 0, sizeof(opt));
+        const char *opt_src = have_rewrite ? rewrite.data : string[0];
+        size_t opt_len = have_rewrite ? rewrite.len : len;
+        int have_opt = opt_zero && meow_glsl_opt_zero_weight(opt_src, opt_len, &opt);
+        if (have_rewrite || have_opt) {
+            if (have_rewrite) {
             if (rewrite.scalar_promoted &&
                 !__atomic_exchange_n(&g_loggedScalarFragOut, 1, __ATOMIC_RELAXED)) {
                 OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
@@ -1097,14 +1139,22 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
                 !__atomic_exchange_n(&g_loggedGpu4Ext, 1, __ATOMIC_RELAXED)) {
                 OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                              "guard: injected GL_EXT_gpu_shader4 for legacy #version 110/120 "
-                             "flat/noperspective varying (mode=%{public}d; "
+                             "flat/noperspective varying or gpu_shader4 built-ins (mode=%{public}d; "
                              "MEOW_FIX_EXT_GPU_SHADER4=0 disables)",
                              rewrite.gpu4_mode);
             }
-            const char *arr[1] = { rewrite.data };
-            int outLen = (int)rewrite.len;
+            }
+            if (have_opt) {
+                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                             "guard: generic zero-weight mix early-outs=%{public}u "
+                             "(experimental approximate: non-uniform return may change implicit LOD derivatives)",
+                             opt.guards);
+            }
+            const char *arr[1] = { have_opt ? opt.data : opt_src };
+            int outLen = (int)(have_opt ? opt.len : opt_len);
             real(shader, 1, arr, &outLen);
-            meow_shader_rewrite_free(&rewrite);
+            if (have_opt) meow_glsl_opt_free(&opt);
+            if (have_rewrite) meow_shader_rewrite_free(&rewrite);
             return;
         }
     }
@@ -1117,7 +1167,7 @@ static GlProc meow_gl_guard_resolve(const char *name) {
     }
     GlProc p = meow_gl_real_proc(name);
     if (p != NULL && strcmp(name, "glShaderSource") == 0 &&
-        (g_fixScalarFragOut || g_fixNanDecode || g_fixGpu4Ext)) {
+        (g_fixScalarFragOut || g_fixNanDecode || g_fixGpu4Ext || g_optZeroWeight)) {
         FnShaderSource real = __atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE);
         if (real == NULL) {
             __atomic_store_n(&g_realShaderSource, (FnShaderSource)p, __ATOMIC_RELEASE);
@@ -1130,20 +1180,30 @@ static GlProc meow_gl_guard_resolve(const char *name) {
     /* Wrap draw/quads state entries first so the "unwrapped" diagnostic below only
      * reports entries that really pass through without any guard coverage. */
     GlProc q = quads_wrap(name, p);
+    if (q == p) {
+        q = perf_wrap(name, p);
+    }
     /* Client-memory texture uploads: only wrap when glthread sync is actually active.
      * A12 SNORM allocation remapping has its own switch and must also wrap with
      * SYNC_NONE / glthread off; MEOW_FIX_SNORM_RT=0 installs no A12 trampolines. */
     const int sync_wrap = g_glthread && g_syncMode != SYNC_NONE;
     const int snorm_wrap = g_snormMode != MEOW_SNORM_FORCE_OFF;
-    if (sync_wrap || snorm_wrap) {
+    if (sync_wrap || snorm_wrap || g_perf_skip_clear) {
         if (strcmp(name, "glTexImage2D") == 0 && g_realTexImage2D != NULL) {
             return (GlProc)meow_gl_TexImage2D;
         }
     }
-    if (snorm_wrap) {
+    if (snorm_wrap || g_perf_skip_clear) {
         if (strcmp(name, "glTexStorage2D") == 0 && g_realTexStorage2D != NULL) {
             return (GlProc)meow_gl_TexStorage2D;
         }
+    }
+    if (g_perf_skip_clear && !sync_wrap) {
+        if (strcmp(name, "glTexSubImage2D") == 0 && g_realTexSubImage2D != NULL) {
+            return (GlProc)meow_gl_TexSubImage2D;
+        }
+    }
+    if (snorm_wrap) {
         if (strcmp(name, "glRenderbufferStorage") == 0 && g_realRenderbufferStorage != NULL) {
             return (GlProc)meow_gl_RenderbufferStorage;
         }
