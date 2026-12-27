@@ -74,7 +74,7 @@
     },
     {
       "name": "download_settings_version_source_hint",
-      "value": "在获取版本列表、安装原版时用到"
+      "value": "在获取版本列表、安装原版及更新加载器时用到"
     },
     {
       "name": "download_settings_fabric_source_hint",
@@ -82,11 +82,11 @@
     },
     {
       "name": "download_settings_forge_source_hint",
-      "value": "在安装 Forge 时用到"
+      "value": "在安装、更新 Forge 时用到"
     },
     {
       "name": "download_settings_neoforge_source_hint",
-      "value": "在安装 NeoForge 时用到"
+      "value": "在安装、更新 NeoForge 时用到"
     },
     {
       "name": "download_settings_threads",
