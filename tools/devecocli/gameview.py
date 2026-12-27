@@ -3,9 +3,9 @@
 
 子命令:
   shot     截图 + 裁剪 + 候选按钮（原用法不变；新增 --format jpeg / --refresh-xc / --full / --xc）
-  windows  窗口列表（直读 WMS，约 0.15s；devecocli window list 约 1.4–2.4s）
-  layout   布局 dump（直调 uitest dumpLayout，约 1.0s；窗口非焦点时自动回退全屏 dump 过滤）
-  click    直接 uitest uiInput click（约 0.35s；devecocli ui click 约 2s）
+  windows  窗口列表（直读 WMS）
+  layout   布局 dump（直调 uitest dumpLayout；窗口非焦点时自动回退全屏 dump 过滤）
+  click    直接 uitest uiInput click
   key      直接 uitest uiInput keyEvent（Back/Home/Power/数字键码）
   swipe    直接 uitest uiInput swipe
   fling    直接 uitest uiInput fling
@@ -691,7 +691,7 @@ def main():
     sp.add_argument("--grid", action="store_true", help="also write grid.png (display-coordinate grid)")
     sp.add_argument("--grid-step", type=int, default=100, help="major grid step in display px (default 100)")
     sp.add_argument("--no-buttons", action="store_true", help="skip OpenCV button candidates")
-    sp.add_argument("--format", choices=["png", "jpeg"], default="png", help="capture format (jpeg is ~2x faster/smaller; default png)")
+    sp.add_argument("--format", choices=["png", "jpeg"], default="png", help="capture format (jpeg is smaller/faster; default png)")
     sp.add_argument("--refresh-xc", action="store_true", help="ignore cached game-xc and re-read layout")
     sp.add_argument("--full", action="store_true", help="capture full display (no game-xc crop)")
     sp.add_argument("--xc", help="custom crop x0,y0,x1,y1 (display px)")
