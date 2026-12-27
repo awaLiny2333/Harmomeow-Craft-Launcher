@@ -79,18 +79,23 @@
  *     ArkTS RendererPolicy) can replace safe GL_QUADS draws with indexed triangles
  *     (meowglquads.h); this does not change texture synchronization.
  *   - Shader-source compatibility (cold glShaderSource path only): the guard wraps
- *     glShaderSource to apply three source rewrites without touching external
- *     shaderpack files: Iris 1.4.5 centerDepth.fsh scalar
+ *     glShaderSource to apply three compatibility source rewrites without touching
+ *     external shaderpack files: Iris 1.4.5 centerDepth.fsh scalar
  *     `out float outputColor` -> `out vec4` (MEOW_FIX_SCALAR_FRAG_OUT), a
  *     `f > 4.0 -> vec3(0)` guard in vec3 Spheremap decode functions used by
  *     Chocapic13-family packs (MEOW_FIX_NAN_DECODE), and an
  *     `#extension GL_EXT_gpu_shader4 : enable` header for legacy
  *     `#version 110/120` sources that declare `flat`/`noperspective varying` or
- *     call `GL_EXT_gpu_shader4`-only texture built-ins (MEOW_FIX_EXT_GPU_SHADER4;
+ *     call GL_EXT_gpu_shader4 texture built-ins (MEOW_FIX_EXT_GPU_SHADER4;
  *     only on a Compatibility context, e.g. BSL gbuffers_basic and Bliss
- *     deferred1 on 1.16.5 + Iris 1.4.5). The rewrite logic lives in
+ *     deferred1 on 1.16.5 + Iris 1.4.5). *Lod-only sources already covered by
+ *     GL_ARB_shader_texture_lod are left unchanged; one-shot logs record the
+ *     trigger family/first builtin on injection and the reason for skipped
+ *     raw-preprocessor or ARB-covered Lod sources. The rewrite logic lives in
  *     meowglshader.c and is host-tested; all three knobs default on and can be
- *     set to 0 in the extra render env. GL4ES/Vulkan never load this guard.
+ *     set to 0 in the extra render env. A fourth, optional approximate pass
+ *     (generic zero-weight mix early-out, MEOW_OPT_ZERO_WEIGHT=1, default off)
+ *     lives in meowglslopt.c. GL4ES/Vulkan never load this guard.
  *   - Deliberately NOT wrapped by the texture-sync scope (hot per-frame paths,
  *     no evidence yet):
  *     glBufferData / glBufferSubData, glMapBuffer and friends (map/unmap), client
@@ -881,8 +886,11 @@ static int g_fixNanDecode = 1;
 static int g_loggedNanDecode = 0;
 static int g_fixGpu4Ext = 1;
 static int g_loggedGpu4Ext = 0;
+static int g_loggedGpu4SkipOtherPp = 0;
+static int g_loggedGpu4SkipArbLod = 0;
 /* 实验性近似优化：默认关闭。非一致早退可能改变隐式纹理 LOD/导数的未定义语义。 */
 static int g_optZeroWeight = 0;
+static int g_loggedOptZeroWeight = 0;
 typedef void (*FnShaderSource)(unsigned int shader, int count, const char *const *string, const int *length);
 static FnShaderSource g_realShaderSource = NULL;
 
@@ -950,7 +958,7 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
     }
 #endif
     quads_init();
-    perf_init();
+    perf_init(quads_active());
     g_realTexSubImage2D = (FnTexSubImage2D)dlsym(h, "glTexSubImage2D");
     g_realTexImage2D = (FnTexImage2D)dlsym(h, "glTexImage2D");
     g_realTexImage1D = (FnTexImage1D)dlsym(h, "glTexImage1D");
@@ -1000,11 +1008,13 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
         const char *g4 = getenv("MEOW_FIX_EXT_GPU_SHADER4");
         /* Enabled by default: Iris 1.4.5 leaves legacy `#version 110/120`
          * shaders using `flat`/`noperspective varying` (BSL) or
-         * `GL_EXT_gpu_shader4`-only texture built-ins such as `texelFetch2D`
+         * GL_EXT_gpu_shader4 texture built-ins such as `texelFetch2D`
          * (Bliss, Continuum) untouched, which Mesa's strict GLSL 1.10/1.20
          * parser rejects. On a Compatibility context the GL_EXT_gpu_shader4
          * extension provides those qualifiers and built-ins without changing
-         * __VERSION__. Set MEOW_FIX_EXT_GPU_SHADER4=0 to disable. */
+         * __VERSION__. *Lod-only sources already covered by
+         * GL_ARB_shader_texture_lod are left unchanged. Set
+         * MEOW_FIX_EXT_GPU_SHADER4=0 to disable. */
         g_fixGpu4Ext = meow_fix_flag_from_env("MEOW_FIX_EXT_GPU_SHADER4", g4);
         const char *zw = getenv("MEOW_OPT_ZERO_WEIGHT");
         /* 通用零权重 mix 早退：不认光影/函数名，自动查找最终 mix 的本地标量因子。
@@ -1079,7 +1089,10 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
  *   2. vec3 Spheremap decode: insert `if (f > 4.0) return vec3(0.0);`
  *   3. legacy #version 110/120 flat/noperspective varying or gpu_shader4
  *      texture built-ins: inject `#extension GL_EXT_gpu_shader4 : enable`
- *      (Compat contexts only)
+ *      (Compat contexts only; *Lod-only sources already covered by
+ *      GL_ARB_shader_texture_lod are skipped)
+ * One-shot logs record the injection trigger (flat / builtin / lod-only plus
+ * first builtin name) and skipped raw-preprocessor / ARB-only Lod sources.
  * Only count==1 sources are handled; everything else, and any source that does
  * not safely match, is forwarded unchanged. All three switches default on and can be
  * disabled with MEOW_FIX_* = 0; GL4ES/Vulkan never load this guard.
@@ -1096,6 +1109,20 @@ static int meow_gpu4_context_is_compat(void) {
         return 1;
     }
     return (mask & 0x0002 /* GL_CONTEXT_COMPATIBILITY_PROFILE_BIT */) != 0;
+}
+
+/* Log token for MeowShaderRewrite.gpu4_trigger (see meowglshader.h). */
+static const char *meow_gpu4_trigger_name(int trigger) {
+    switch (trigger) {
+    case MEOW_GPU4_TRIGGER_FLAT:
+        return "flat";
+    case MEOW_GPU4_TRIGGER_BUILTIN:
+        return "builtin";
+    case MEOW_GPU4_TRIGGER_LOD_ONLY:
+        return "lod-only";
+    default:
+        return "none";
+    }
 }
 
 static void meow_gl_ShaderSource(unsigned int shader, int count,
@@ -1121,8 +1148,7 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
         const char *opt_src = have_rewrite ? rewrite.data : string[0];
         size_t opt_len = have_rewrite ? rewrite.len : len;
         int have_opt = opt_zero && meow_glsl_opt_zero_weight(opt_src, opt_len, &opt);
-        if (have_rewrite || have_opt) {
-            if (have_rewrite) {
+        if (have_rewrite) {
             if (rewrite.scalar_promoted &&
                 !__atomic_exchange_n(&g_loggedScalarFragOut, 1, __ATOMIC_RELAXED)) {
                 OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
@@ -1139,17 +1165,41 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
                 !__atomic_exchange_n(&g_loggedGpu4Ext, 1, __ATOMIC_RELAXED)) {
                 OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                              "guard: injected GL_EXT_gpu_shader4 for legacy #version 110/120 "
-                             "flat/noperspective varying or gpu_shader4 built-ins (mode=%{public}d; "
+                             "(trigger=%{public}s first=%{public}s mode=%{public}d; "
                              "MEOW_FIX_EXT_GPU_SHADER4=0 disables)",
+                             meow_gpu4_trigger_name(rewrite.gpu4_trigger),
+                             rewrite.gpu4_first_builtin[0]
+                                 ? rewrite.gpu4_first_builtin : "-",
                              rewrite.gpu4_mode);
             }
-            }
-            if (have_opt) {
-                OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                             "guard: generic zero-weight mix early-outs=%{public}u "
-                             "(experimental approximate: non-uniform return may change implicit LOD derivatives)",
-                             opt.guards);
-            }
+        }
+        /* One-shot skip diagnostics: legacy sources the gpu4 pass deliberately
+         * declined, so a silent drop on a non-Iris/raw path is visible in hilog
+         * without logging per shader. */
+        if (rewrite.gpu4_skip == MEOW_GPU4_SKIP_OTHER_PP &&
+            !__atomic_exchange_n(&g_loggedGpu4SkipOtherPp, 1, __ATOMIC_RELAXED)) {
+            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                         "guard: skipped GL_EXT_gpu_shader4 for legacy #version 110/120 "
+                         "source: raw/unexpanded preprocessor directives "
+                         "(#define/#include/#if/#line) (MEOW_FIX_EXT_GPU_SHADER4=0 disables)");
+        }
+        if (rewrite.gpu4_skip == MEOW_GPU4_SKIP_ARB_LOD &&
+            !__atomic_exchange_n(&g_loggedGpu4SkipArbLod, 1, __ATOMIC_RELAXED)) {
+            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                         "guard: skipped GL_EXT_gpu_shader4 for legacy #version 110/120 "
+                         "source: trigger=lod-only first=%{public}s is already covered by "
+                         "GL_ARB_shader_texture_lod (MEOW_FIX_EXT_GPU_SHADER4=0 disables)",
+                         rewrite.gpu4_first_builtin[0]
+                             ? rewrite.gpu4_first_builtin : "-");
+        }
+        if (have_opt &&
+            !__atomic_exchange_n(&g_loggedOptZeroWeight, 1, __ATOMIC_RELAXED)) {
+            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                         "guard: generic zero-weight mix early-outs=%{public}u "
+                         "(experimental approximate: non-uniform return may change implicit LOD derivatives)",
+                         opt.guards);
+        }
+        if (have_rewrite || have_opt) {
             const char *arr[1] = { have_opt ? opt.data : opt_src };
             int outLen = (int)(have_opt ? opt.len : opt_len);
             real(shader, 1, arr, &outLen);

@@ -20,14 +20,26 @@
  * 3. Legacy GLSL `#version 110/120` sources using `GL_EXT_gpu_shader4` features
  *    without enabling the extension — either `flat`/`noperspective` on
  *    `varying` (BSL v10.1.10 gbuffers_basic on 1.16.5 + Iris 1.4.5) or
- *    unqualified calls to `GL_EXT_gpu_shader4`-exclusive texture built-ins such
- *    as `texelFetch2D`/`textureSize2D`/`texture2DGrad` (Bliss v2.1.2
+ *    unqualified calls to the extension's texture built-ins (Bliss v2.1.2
  *    deferred1.fsh, Continuum 2):
  *    inject `#extension GL_EXT_gpu_shader4 : enable` after the `#version` line.
  *    That is the Compatibility-profile extension that adds the GLSL 1.30
  *    interpolation qualifiers and texture built-ins to GLSL 1.10/1.20 while
- *    keeping `__VERSION__` and all legacy built-ins unchanged. Only sources
- *    with that exact legacy shape are touched; >=130, ES, `flat out/in`,
+ *    keeping `__VERSION__` and all legacy built-ins unchanged.
+ *
+ *    The recognized texture built-ins cover the full EXT_gpu_shader4 surface
+ *    (texelFetch and textureSize families, Array/rect/shadowCube lookups, and
+ *    the Offset/LodOffset/Grad/GradOffset families) plus the pre-existing
+ *    absolute-LOD (`*Lod`) lookups that the extension unlocks for fragment
+ *    shaders; see kGpu4Builtins. ARB-suffixed names and pre-existing core
+ *    lookup names (e.g. `texture2D`) are deliberately excluded.
+ *
+ *    The 11 pre-existing `*Lod` lookups are ARB-aware: if
+ *    `GL_ARB_shader_texture_lod` is enabled/required and those lookups are the
+ *    only trigger, the source is left unchanged (ARB already makes the same
+ *    unsuffixed names legal in fragment shaders). flat/noperspective or any
+ *    other gpu4 builtin still injects regardless of ARB. Only sources with
+ *    that exact legacy shape are touched; >=130, ES, `flat out/in`,
  *    unexpanded preprocessor directives, `flat` used as an identifier,
  *    `flat`+`centroid` (forbidden by the extension), and shaders that define
  *    their own user function with the built-in's name are passed through
@@ -42,7 +54,9 @@
  * still address the original source (comments are preserved in the output).
  * Matching is lexical, not a full GLSL parser: unusual formatting, macros, or
  * a function that returns a non-vec3 type, or a non-understood preprocessor
- * state, are deliberately left unchanged.
+ * state, are deliberately left unchanged. The gpu4 pass also reports
+ * gpu4_trigger/gpu4_skip/gpu4_first_builtin diagnostics (even when unchanged)
+ * for the guard's one-shot logs.
  */
 #include "meowglshader.h"
 
@@ -454,9 +468,28 @@ done:
 /* ------------------------------------------------------------------------- *
  * GL_EXT_gpu_shader4 header injection for legacy #version 110/120 sources.
  *
- * The source handed to the guard is what Iris 1.4.5 actually compiles: it has
- * already been preprocessed, so only #version/#extension/#pragma directives
- * remain. We deliberately decline anything we do not fully understand.
+ * Preprocessed-source contract: the source handed to the guard is what Iris
+ * 1.4.5 actually compiles. Iris runs Jcpp first, which expands
+ * #include/#define/#if, hoists #version/#extension and emits no #line markers
+ * (LINEMARKERS off); #pragma is normally dropped too, though this gate
+ * tolerates it. Only #version/#extension/#pragma may remain.
+ *
+ * Raw pack sources that still contain other preprocessor directives are
+ * intentionally declined (has_other_pp) rather than rewritten: the guard
+ * cannot safely reason about macro-expanded identifiers or #line-remapped
+ * source, and the target path always preprocesses first. We deliberately
+ * decline anything we do not fully understand.
+ *
+ * ARB overlap: GL_ARB_shader_texture_lod makes the same 11 pre-existing
+ * unsuffixed *Lod lookups legal in fragment shaders. This scanner therefore
+ * tracks both extensions; when ARB is enabled/required and *Lod calls are the
+ * only trigger, injection is declined (gpu4_skip = ARB_LOD). Other
+ * EXT_gpu_shader4 names (array Lod/LodOffset, unsuffixed Grad, ...) remain
+ * EXT-only and still inject even when ARB is enabled.
+ *
+ * gpu4_trigger/gpu4_skip/gpu4_first_builtin are filled before the decision so
+ * the guard can emit one-shot diagnostics for raw-pp and ARB-covered Lod
+ * sources that are intentionally left unchanged.
  * ------------------------------------------------------------------------- */
 
 static size_t gpu4_line_end(const char *s, size_t len, size_t pos) {
@@ -515,12 +548,16 @@ static int gpu4_parse_version(const char *code, size_t len, size_t *vstart) {
     return 1;
 }
 
-/* Scan preprocessor lines. Returns 0 when GL_EXT_gpu_shader4 is absent,
- * 1 when it is enabled/required, -1 when disabled/other; *has_other_pp is set
- * for any directive other than #version/#extension/#pragma. */
-static int gpu4_extension_state(const char *code, size_t len, int *has_other_pp) {
+/* Scan preprocessor lines. Returns the GL_EXT_gpu_shader4 directive state
+ * (0 absent, 1 enable/require, -1 disable/other), sets *arb_lod_state the same
+ * way for GL_ARB_shader_texture_lod, and sets *has_other_pp for any directive
+ * other than #version/#extension/#pragma (including #line). */
+static int gpu4_extension_state(const char *code, size_t len, int *has_other_pp,
+                                int *arb_lod_state) {
     int state = 0;
+    int arb_state = 0;
     *has_other_pp = 0;
+    *arb_lod_state = 0;
     size_t pos = 0;
     while (pos < len) {
         size_t end = gpu4_line_end(code, len, pos);
@@ -553,11 +590,19 @@ static int gpu4_extension_state(const char *code, size_t len, int *has_other_pp)
                     p++;
                 }
                 size_t nlen = p - nstart;
-                if (nlen == 18 &&
-                    strncmp(code + nstart, "GL_EXT_gpu_shader4", 18) == 0) {
+                int which = 0;
+                if (nlen == sizeof("GL_EXT_gpu_shader4") - 1 &&
+                    strncmp(code + nstart, "GL_EXT_gpu_shader4", nlen) == 0) {
+                    which = 1;
+                } else if (nlen == sizeof("GL_ARB_shader_texture_lod") - 1 &&
+                           strncmp(code + nstart, "GL_ARB_shader_texture_lod", nlen) == 0) {
+                    which = 2;
+                }
+                if (which != 0) {
                     while (p < end && (code[p] == ' ' || code[p] == '\t')) {
                         p++;
                     }
+                    int directive_state = -1;
                     if (p < end && code[p] == ':') {
                         p++;
                         while (p < end && (code[p] == ' ' || code[p] == '\t')) {
@@ -569,9 +614,12 @@ static int gpu4_extension_state(const char *code, size_t len, int *has_other_pp)
                         int required = (p + 7 <= end &&
                                         strncmp(code + p, "require", 7) == 0 &&
                                         (p + 7 == end || !is_glsl_ident(code[p + 7])));
-                        state = (enabled || required) ? 1 : -1;
+                        directive_state = (enabled || required) ? 1 : -1;
+                    }
+                    if (which == 1) {
+                        state = directive_state;
                     } else {
-                        state = -1;
+                        arb_state = directive_state;
                     }
                 }
             }
@@ -581,6 +629,7 @@ static int gpu4_extension_state(const char *code, size_t len, int *has_other_pp)
         }
         pos = gpu4_next_line(code, len, end);
     }
+    *arb_lod_state = arb_state;
     return state;
 }
 
@@ -686,54 +735,213 @@ static int gpu4_line_is_directive(const char *code, size_t len, size_t pos) {
     return p < len && code[p] == '#';
 }
 
-/* Built-in texture functions introduced exclusively by GL_EXT_gpu_shader4
- * (absent from GLSL 1.10/1.20 core and distinct from ARB_shader_texture_lod's
- * texture*Lod). Count must stay <= 64 to fit the uint64_t bitmasks below. */
+/* Texture built-in functions recognized as GL_EXT_gpu_shader4 evidence.
+ *
+ * Two groups, taken from the Khronos EXT_gpu_shader4 specification:
+ *   1. Functions added by the extension ("Add the following new texture lookup
+ *      functions"): the texelFetch and textureSize families, the
+ *      Array/rect/shadowCube lookups, and the Offset/LodOffset/Grad/GradOffset
+ *      families including their shadow and Proj variants.
+ *   2. The 11 pre-existing absolute-LOD lookups (texture1DLod, texture2DLod,
+ *      texture3DLod, textureCubeLod, plus the 1D/2D Proj and shadow variants)
+ *      whose restriction to vertex shaders EXT_gpu_shader4 removes.
+ *      GL_ARB_shader_texture_lod covers the same 11 unsuffixed names, so
+ *      ARB-aware gating (see kGpu4ArbLodNames) declines EXT injection when ARB
+ *      is enabled/required and these are the only trigger; they are still
+ *      recognized when ARB is absent/disabled. Array Lod/LodOffset and
+ *      unsuffixed Grad names are EXT-only and are not in kGpu4ArbLodNames.
+ *
+ * Deliberately excluded: ARB-suffixed names (ARB_shader_texture_lod's
+ * texture2DGradARB/texture2DLodARB etc.), pre-existing core lookup names
+ * (texture2D, textureCube, shadow2D, ... and their Proj/Rect variants), Proj
+ * variants of array lookups (not provided by EXT_gpu_shader4), cube/buffer
+ * offsets (not provided), and the integer/unsigned-sampler overloads that
+ * reuse the pre-existing core names (e.g. texture2D(isampler2D, ...)).
+ *
+ * The table must stay sorted in strcmp order: gpu4_builtin_index() uses a
+ * binary search. Adding entries needs no bitset-width change; GPU4_BUILTIN_WORDS
+ * is derived from the table length.
+ */
 static const char *const kGpu4Builtins[] = {
-    "texelFetch1D",
-    "texelFetch2D",
-    "texelFetch3D",
-    "texelFetch1DArray",
-    "texelFetch2DArray",
-    "texelFetchBuffer",
-    "texelFetch2DRect",
-    "texelFetch1DOffset",
-    "texelFetch2DOffset",
-    "texelFetch3DOffset",
-    "texelFetch1DArrayOffset",
-    "texelFetch2DArrayOffset",
-    "texelFetch2DRectOffset",
-    "textureSize1D",
-    "textureSize2D",
-    "textureSize3D",
-    "textureSizeCube",
-    "textureSize1DArray",
-    "textureSize2DArray",
-    "textureSizeBuffer",
-    "textureSize2DRect",
-    "texture1DGrad",
-    "texture1DProjGrad",
-    "texture2DGrad",
-    "texture2DProjGrad",
-    "texture3DGrad",
-    "texture3DProjGrad",
-    "textureCubeGrad",
+    "shadow1DArray",
+    "shadow1DArrayGrad",
+    "shadow1DArrayGradOffset",
+    "shadow1DArrayLod",
+    "shadow1DArrayLodOffset",
+    "shadow1DArrayOffset",
     "shadow1DGrad",
+    "shadow1DGradOffset",
+    "shadow1DLod",
+    "shadow1DLodOffset",
+    "shadow1DOffset",
     "shadow1DProjGrad",
+    "shadow1DProjGradOffset",
+    "shadow1DProjLod",
+    "shadow1DProjLodOffset",
+    "shadow1DProjOffset",
+    "shadow2DArray",
+    "shadow2DArrayGrad",
+    "shadow2DArrayGradOffset",
+    "shadow2DArrayOffset",
     "shadow2DGrad",
+    "shadow2DGradOffset",
+    "shadow2DLod",
+    "shadow2DLodOffset",
+    "shadow2DOffset",
     "shadow2DProjGrad",
+    "shadow2DProjGradOffset",
+    "shadow2DProjLod",
+    "shadow2DProjLodOffset",
+    "shadow2DProjOffset",
+    "shadow2DRectGrad",
+    "shadow2DRectGradOffset",
+    "shadow2DRectOffset",
+    "shadow2DRectProjGrad",
+    "shadow2DRectProjGradOffset",
+    "shadow2DRectProjOffset",
+    "shadowCube",
+    "shadowCubeGrad",
+    "texelFetch1D",
+    "texelFetch1DArray",
+    "texelFetch1DArrayOffset",
+    "texelFetch1DOffset",
+    "texelFetch2D",
+    "texelFetch2DArray",
+    "texelFetch2DArrayOffset",
+    "texelFetch2DOffset",
+    "texelFetch2DRect",
+    "texelFetch2DRectOffset",
+    "texelFetch3D",
+    "texelFetch3DOffset",
+    "texelFetchBuffer",
+    "texture1DArray",
+    "texture1DArrayGrad",
+    "texture1DArrayGradOffset",
+    "texture1DArrayLod",
+    "texture1DArrayLodOffset",
+    "texture1DArrayOffset",
+    "texture1DGrad",
+    "texture1DGradOffset",
+    "texture1DLod",
+    "texture1DLodOffset",
+    "texture1DOffset",
+    "texture1DProjGrad",
+    "texture1DProjGradOffset",
+    "texture1DProjLod",
+    "texture1DProjLodOffset",
+    "texture1DProjOffset",
+    "texture2DArray",
+    "texture2DArrayGrad",
+    "texture2DArrayGradOffset",
+    "texture2DArrayLod",
+    "texture2DArrayLodOffset",
+    "texture2DArrayOffset",
+    "texture2DGrad",
+    "texture2DGradOffset",
+    "texture2DLod",
+    "texture2DLodOffset",
+    "texture2DOffset",
+    "texture2DProjGrad",
+    "texture2DProjGradOffset",
+    "texture2DProjLod",
+    "texture2DProjLodOffset",
+    "texture2DProjOffset",
+    "texture2DRectGrad",
+    "texture2DRectGradOffset",
+    "texture2DRectOffset",
+    "texture2DRectProjGrad",
+    "texture2DRectProjGradOffset",
+    "texture2DRectProjOffset",
+    "texture3DGrad",
+    "texture3DGradOffset",
+    "texture3DLod",
+    "texture3DLodOffset",
+    "texture3DOffset",
+    "texture3DProjGrad",
+    "texture3DProjGradOffset",
+    "texture3DProjLod",
+    "texture3DProjLodOffset",
+    "texture3DProjOffset",
+    "textureCubeGrad",
+    "textureCubeLod",
+    "textureSize1D",
+    "textureSize1DArray",
+    "textureSize2D",
+    "textureSize2DArray",
+    "textureSize2DRect",
+    "textureSize3D",
+    "textureSizeBuffer",
+    "textureSizeCube",
 };
 
+#define GPU4_BUILTIN_COUNT \
+    ((int)(sizeof(kGpu4Builtins) / sizeof(kGpu4Builtins[0])))
+#define GPU4_BUILTIN_WORDS ((GPU4_BUILTIN_COUNT + 63) / 64)
+
+/* The 11 pre-existing absolute-LOD builtins that ARB_shader_texture_lod also
+ * makes legal in fragment shaders (unsuffixed; ARB's issue 2 confirms no _ARB
+ * suffix). Used only to classify calls as "Lod-only" for ARB-aware gating; all
+ * 11 are entries in kGpu4Builtins. */
+static const char *const kGpu4ArbLodNames[] = {
+    "shadow1DLod",
+    "shadow1DProjLod",
+    "shadow2DLod",
+    "shadow2DProjLod",
+    "texture1DLod",
+    "texture1DProjLod",
+    "texture2DLod",
+    "texture2DProjLod",
+    "texture3DLod",
+    "texture3DProjLod",
+    "textureCubeLod",
+};
+
+static int gpu4_builtin_is_arb_lod(const char *name) {
+    size_t count = sizeof(kGpu4ArbLodNames) / sizeof(kGpu4ArbLodNames[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(name, kGpu4ArbLodNames[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Compare identifier token tok[0..n) with a NUL-terminated table entry using
+ * strcmp ordering (a proper prefix sorts first). */
+static int gpu4_name_cmp(const char *tok, size_t n, const char *name) {
+    size_t i = 0;
+    while (i < n && name[i] != '\0') {
+        unsigned char a = (unsigned char)tok[i];
+        unsigned char b = (unsigned char)name[i];
+        if (a != b) {
+            return (a < b) ? -1 : 1;
+        }
+        i++;
+    }
+    if (i == n && name[i] == '\0') {
+        return 0;
+    }
+    return (i == n) ? -1 : 1;
+}
+
 static int gpu4_builtin_index(const char *tok, size_t n) {
-    /* Fast reject on prefix before scanning the 32-entry table. */
-    if (n < 12 || (tok[0] != 't' && tok[0] != 's')) {
+    /* Fast reject: every entry starts with 's' or 't' and is at least as long
+     * as the shortest one ("shadowCube"). */
+    if (n < 10 || (tok[0] != 't' && tok[0] != 's')) {
         return -1;
     }
-    const size_t count = sizeof(kGpu4Builtins) / sizeof(kGpu4Builtins[0]);
-    for (size_t i = 0; i < count; i++) {
-        if (strlen(kGpu4Builtins[i]) == n &&
-            memcmp(tok, kGpu4Builtins[i], n) == 0) {
-            return (int)i;
+    size_t lo = 0;
+    size_t hi = sizeof(kGpu4Builtins) / sizeof(kGpu4Builtins[0]);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int cmp = gpu4_name_cmp(tok, n, kGpu4Builtins[mid]);
+        if (cmp == 0) {
+            return (int)mid;
+        }
+        if (cmp < 0) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
     }
     return -1;
@@ -779,20 +987,36 @@ static int gpu4_prev_token_class(const char *code, size_t pos) {
     return 1;
 }
 
-/* Returns 1 when the source needs GL_EXT_gpu_shader4 — either because at least
- * one `flat`/`noperspective` token is a legal interpolation qualifier on a
- * `varying` declaration, or because it makes an unqualified call to a
- * GL_EXT_gpu_shader4-exclusive texture built-in that is not locally declared or
- * defined by the shader itself. Rejects immediately whenever `flat` or
+/* Result of the gpu4 trigger scan. `flat` covers flat/noperspective varying;
+ * `nonlod_builtin` covers every effective EXT_gpu_shader4 call except the 11
+ * ARB-overlapping *Lod names; `arb_lod_builtin` covers those 11 names only. */
+typedef struct {
+    int flat;
+    int nonlod_builtin;
+    int arb_lod_builtin;
+    int first_builtin; /* earliest effective builtin index, -1 when none */
+} Gpu4TriggerScan;
+
+#define GPU4_NO_POS ((size_t)-1)
+
+/* Scan for gpu4 triggers. Returns 1 when the source is structurally acceptable
+ * and fills *scan; returns 0 (conservative decline) whenever `flat` or
  * `noperspective` is used as an identifier, member, `flat out/in`, or in an
  * illegal qualifier combination (`flat` with `centroid`, `flat` with
- * `noperspective`, or duplicates). `noperspective centroid` is accepted.
- * Preprocessor directive lines (e.g. `#pragma`) are skipped: their words are not
- * GLSL declarations or calls. */
-static int gpu4_scan_qualifiers(const char *code, size_t len) {
-    int needed = 0;
-    uint64_t called_builtins = 0;
-    uint64_t defined_builtins = 0;
+ * `noperspective`, or duplicates). `noperspective centroid` is accepted. A
+ * builtin call only counts when it is not locally declared/defined; the
+ * earliest effective call is reported as first_builtin. Preprocessor directive
+ * lines (e.g. `#pragma`) are skipped: their words are not GLSL declarations or
+ * calls. */
+static int gpu4_scan_triggers(const char *code, size_t len, Gpu4TriggerScan *scan) {
+    uint64_t called_builtins[GPU4_BUILTIN_WORDS] = {0};
+    uint64_t defined_builtins[GPU4_BUILTIN_WORDS] = {0};
+    size_t first_call_pos[GPU4_BUILTIN_COUNT];
+    memset(scan, 0, sizeof(*scan));
+    scan->first_builtin = -1;
+    for (int b = 0; b < GPU4_BUILTIN_COUNT; b++) {
+        first_call_pos[b] = GPU4_NO_POS;
+    }
     size_t i = 0;
     while (i < len) {
         if (gpu4_line_is_directive(code, len, i)) {
@@ -830,34 +1054,61 @@ static int gpu4_scan_qualifiers(const char *code, size_t len) {
                 (saw_flat && (saw_centroid || gpu4_prefix_has_centroid(code, i)))) {
                 return 0;
             }
-            needed = 1;
+            scan->flat = 1;
         } else {
             int bidx = gpu4_builtin_index(code + i, n);
             if (bidx >= 0 && gpu4_next_is_lparen(code, len, j)) {
                 int cls = gpu4_prev_token_class(code, i);
                 if (cls == 0) {
-                    called_builtins |= (UINT64_C(1) << bidx);
+                    if (first_call_pos[bidx] == GPU4_NO_POS) {
+                        first_call_pos[bidx] = i;
+                    }
+                    called_builtins[bidx >> 6] |= UINT64_C(1) << (bidx & 63);
                 } else if (cls == 1) {
-                    defined_builtins |= (UINT64_C(1) << bidx);
+                    defined_builtins[bidx >> 6] |= UINT64_C(1) << (bidx & 63);
                 }
             }
         }
         i = j;
     }
-    return needed || ((called_builtins & ~defined_builtins) != 0);
+    for (int idx = 0; idx < GPU4_BUILTIN_COUNT; idx++) {
+        int w = idx >> 6;
+        uint64_t bit = UINT64_C(1) << (idx & 63);
+        if ((called_builtins[w] & bit) == 0 || (defined_builtins[w] & bit) != 0) {
+            continue;
+        }
+        if (gpu4_builtin_is_arb_lod(kGpu4Builtins[idx])) {
+            scan->arb_lod_builtin = 1;
+        } else {
+            scan->nonlod_builtin = 1;
+        }
+        if (scan->first_builtin < 0 ||
+            first_call_pos[idx] < first_call_pos[scan->first_builtin]) {
+            scan->first_builtin = idx;
+        }
+    }
+    return 1;
 }
 
 /* Inject `#extension GL_EXT_gpu_shader4 : enable` after #version for legacy
- * flat/noperspective varying or GL_EXT_gpu_shader4 built-in shapes. Modes:
+ * flat/noperspective varying or GL_EXT_gpu_shader4 built-in shapes. ARB-aware:
+ * when GL_ARB_shader_texture_lod is enabled/required and the 11 pre-existing
+ * *Lod lookups are the only trigger, decline with skip=ARB_LOD; flat or any
+ * other gpu4 builtin still injects. Raw/other preprocessor directives
+ * (including #line) decline with skip=OTHER_PP. Modes:
  *   1 = replaced a `//` comment line (line numbers and comment preserved)
  *   2 = replaced a blank line (line numbers preserved)
  *   3 = inserted a new line after #version
+ * On decline, gpu4_trigger/gpu4_skip/gpu4_first_builtin are still filled when
+ * analysis reached the trigger decision; payload fields stay zeroed.
  */
 static int rewrite_gpu4(const char *src, size_t len, MeowShaderRewrite *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+    }
     if (src == NULL || out == NULL || len == 0 || len > MEOW_GPU4_MAX) {
         return 0;
     }
-    memset(out, 0, sizeof(*out));
     char *code = copy_without_comments(src, len);
     if (code == NULL) {
         return 0;
@@ -868,11 +1119,37 @@ static int rewrite_gpu4(const char *src, size_t len, MeowShaderRewrite *out) {
         goto done;
     }
     int has_other_pp = 0;
-    int state = gpu4_extension_state(code, len, &has_other_pp);
-    if (has_other_pp || state != 0) {
+    int arb_lod_state = 0;
+    int gpu4_state = gpu4_extension_state(code, len, &has_other_pp, &arb_lod_state);
+    if (has_other_pp) {
+        out->gpu4_skip = MEOW_GPU4_SKIP_OTHER_PP;
         goto done;
     }
-    if (!gpu4_scan_qualifiers(code, len)) {
+    if (gpu4_state != 0) {
+        goto done;
+    }
+    Gpu4TriggerScan scan;
+    if (!gpu4_scan_triggers(code, len, &scan)) {
+        goto done;
+    }
+    if (scan.flat) {
+        out->gpu4_trigger = MEOW_GPU4_TRIGGER_FLAT;
+    } else if (scan.nonlod_builtin) {
+        out->gpu4_trigger = MEOW_GPU4_TRIGGER_BUILTIN;
+    } else if (scan.arb_lod_builtin) {
+        out->gpu4_trigger = MEOW_GPU4_TRIGGER_LOD_ONLY;
+    } else {
+        goto done; /* no gpu4 trigger */
+    }
+    if (scan.first_builtin >= 0) {
+        const char *name = kGpu4Builtins[scan.first_builtin];
+        size_t nl = strlen(name);
+        if (nl < sizeof(out->gpu4_first_builtin)) {
+            memcpy(out->gpu4_first_builtin, name, nl + 1);
+        }
+    }
+    if (out->gpu4_trigger == MEOW_GPU4_TRIGGER_LOD_ONLY && arb_lod_state == 1) {
+        out->gpu4_skip = MEOW_GPU4_SKIP_ARB_LOD;
         goto done;
     }
 
@@ -973,9 +1250,20 @@ static int rewrite_gpu4(const char *src, size_t len, MeowShaderRewrite *out) {
 
 done:
     free(code);
-    if (!ok && out->data != NULL) {
-        free(out->data);
-        memset(out, 0, sizeof(*out));
+    if (!ok) {
+        if (out->data != NULL) {
+            free(out->data);
+            out->data = NULL;
+        }
+        out->len = 0;
+        out->gpu4_ext = 0;
+        out->gpu4_mode = 0;
+        if (out->gpu4_skip == MEOW_GPU4_SKIP_NONE) {
+            /* No skip diagnostic to keep; do not leak a partial classification
+             * from a failed allocation or rejected scan. */
+            out->gpu4_trigger = MEOW_GPU4_TRIGGER_NONE;
+            out->gpu4_first_builtin[0] = '\0';
+        }
     }
     return ok;
 }
@@ -1007,7 +1295,13 @@ int meow_shader_rewrite(const char *source, size_t len,
     if (fix_gpu4 && cur_len <= MEOW_GPU4_MAX) {
         have_ext = rewrite_gpu4(cur, cur_len, &ext);
     }
+    /* gpu4 diagnostics (trigger/skip/first builtin) are preserved even when the
+     * gpu4 header is declined, so the guard can emit one-shot skip logs. */
     if (!have_body && !have_ext) {
+        out->gpu4_trigger = ext.gpu4_trigger;
+        out->gpu4_skip = ext.gpu4_skip;
+        memcpy(out->gpu4_first_builtin, ext.gpu4_first_builtin,
+               sizeof(out->gpu4_first_builtin));
         return 0;
     }
     if (have_ext) {
@@ -1020,6 +1314,10 @@ int meow_shader_rewrite(const char *source, size_t len,
         return 1;
     }
     *out = body;
+    out->gpu4_trigger = ext.gpu4_trigger;
+    out->gpu4_skip = ext.gpu4_skip;
+    memcpy(out->gpu4_first_builtin, ext.gpu4_first_builtin,
+           sizeof(out->gpu4_first_builtin));
     return 1;
 }
 

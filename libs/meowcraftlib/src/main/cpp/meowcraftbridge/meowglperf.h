@@ -1,22 +1,32 @@
 /*
  * meowglperf.h - GLv4 / Maleoon TBDR 冗余清屏消除、FBO Invalidate 与 GPU 性能剖析模块。
  *
- * 1) MEOW_SKIP_REDUNDANT_CLEAR=1|0（默认 1，仅在 GLv4 compat + QUADS 启用时生效）
- *    严格等价的「洁净纹理冗余 glClear(GL_COLOR_BUFFER_BIT) 消除」：
+ * 1) MEOW_SKIP_REDUNDANT_CLEAR=1|0（默认 0，opt-in；仅在 QUADS 实际启用时生效）
+ *    「洁净纹理冗余 glClear(GL_COLOR_BUFFER_BIT) 消除」（实验性状态机）：
  *    Iris 1.4.5 每帧开场会逐个绑定所有已分配的 colortex 清屏 FBO 并执行全屏 3K glClear，
  *    其中绝大多数 colortex（尤其轻中量光影）整帧从未被写入。在 TBDR GPU 上每帧白白
  *    写入数百 MB DDR（实测 31 次 3120x1843 clear 耗掉 ~14ms/帧）。
  *    本模块追踪每张颜色附件纹理的洁净状态与上次清屏 RGBA 浮点位模式：
- *      - 任何绘制、Blit、CopyTex、Mipmap、TexImage/SubImage、ImageTexture 绑定、
- *        删除或未知状态都会保守标脏；
+ *      - 绘制、Blit、CopyTex、Mipmap、TexImage/SubImage、ImageTexture 绑定、删除或未知
+ *        状态会保守标脏；但 imageStore/compute/部分 DSA/条件渲染等未全量追踪，故不宣称
+ *        对任意 GL 序列严格等价；
  *      - 仅当 glClear 仅清 COLOR（无 DEPTH/STENCIL）、目标为已知离屏 FBO、无 scissor、
  *        colorMask 全开、且当前 drawBuffers 绑定的全部颜色纹理均处于洁净态且上次清屏
- *        RGBA 比特完全一致时，跳过本次冗余 glClear。
+ *        RGBA 比特完全一致时，跳过本次冗余 glClear；glColorMaski 一旦使用即永久关闭优化。
+ *      - 延迟清屏兑现时保存/恢复 scissor、colorMask、rasterizer discard；drawBuffer 的
+ *        真实 slot（含 GL_NONE 空洞）单独记录。
  *
- * 2) MEOW_TBDR_INVALIDATE=1|2（默认 0）
+ * 2) MEOW_DEFER_CLEAR=1|0（默认随 skip；需要 skip=1，仅在 QUADS 实际启用时生效）
+ *    延迟合并孤立单附件颜色清屏到首个 MRT RenderPass 开头。
+ *
+ * 3) MEOW_FBO0_INVALIDATE=1|0（默认 0，独立 opt-in）
+ *    默认窗口帧缓冲首个全屏无混合覆写前 glInvalidateFramebuffer(GL_COLOR)；仍依赖
+ *    “全屏”状态启发式，未覆盖任意 shader discard/stencil 等场景，仅作实验档。
+ *
+ * 4) MEOW_TBDR_INVALIDATE=1|2（默认 0，独立 opt-in）
  *    离屏 FBO 全屏覆写 pass 前自动 glInvalidateFramebuffer / glClear(COLOR)。
  *
- * 3) MEOW_GL_PROFILE=1|2（默认 0）
+ * 5) MEOW_GL_PROFILE=1|2（默认 0）
  *    异步 GL_TIME_ELAPSED GPU 耗时剖析器（=2 附加逐调用热点与 FBO 附件尺寸打印）。
  */
 #ifndef MEOW_GL_PERF_H
@@ -41,6 +51,7 @@ typedef void (*PerfClearFn)(unsigned);
 typedef void (*PerfClearColorFn)(float, float, float, float);
 typedef void (*PerfColorMaskFn)(unsigned char, unsigned char, unsigned char, unsigned char);
 typedef void (*PerfColorMaskiFn)(unsigned, unsigned char, unsigned char, unsigned char, unsigned char);
+typedef void (*PerfEnableFn)(unsigned);
 typedef void (*PerfInvalidateFboFn)(unsigned, int, const unsigned *);
 typedef void (*PerfReadPixelsFn)(int, int, int, int, unsigned, unsigned, void *);
 typedef void (*PerfGetTexImageFn)(unsigned, int, unsigned, unsigned, void *);
@@ -112,6 +123,7 @@ static int g_perf_defer_clear = 0; /* 0=关闭, 1=延迟合并孤立单附件颜
 static int g_perf_fbo0_inv = 0;    /* 0=关闭, 1=在默认窗口帧缓冲全屏覆写前发 glInvalidateFramebuffer(GL_COLOR) */
 static int g_perf_tbdr_mode = 0;   /* 0=关闭, 1=glInvalidateFramebuffer, 2=glClear(COLOR) */
 static int g_perf_profile = 0;     /* 0=关闭, 1=汇总耗时, 2=逐调用热点明细 */
+static int g_perf_display_list_seen = 0; /* 一旦观察到 glNewList，保守停用本进程的清屏/FBO 优化 */
 
 static PerfBindFboFn g_perf_real_bind_fbo = NULL;
 static PerfDeleteFbosFn g_perf_real_delete_fbos = NULL;
@@ -128,6 +140,8 @@ static PerfClearFn g_perf_real_clear = NULL;
 static PerfClearColorFn g_perf_real_clear_color = NULL;
 static PerfColorMaskFn g_perf_real_color_mask = NULL;
 static PerfColorMaskiFn g_perf_real_color_maski = NULL;
+static PerfEnableFn g_perf_real_enable = NULL;
+static PerfEnableFn g_perf_real_disable = NULL;
 static PerfInvalidateFboFn g_perf_real_invalidate_fbo = NULL;
 static PerfReadPixelsFn g_perf_real_read_pixels = NULL;
 static PerfGetTexImageFn g_perf_real_get_tex_image = NULL;
@@ -200,16 +214,27 @@ typedef struct {
 typedef struct {
     unsigned char clean;
     unsigned char pending_clear; /* 已挂起一次整张纹理颜色清屏，待读/写前按需合并兑现 */
+    unsigned char pending_slot;  /* 挂起清屏在 GL_DRAW_BUFFER 中的真实 slot */
     uint32_t rgba[4];
     float pending_f[4];
     unsigned pending_fbo;        /* 挂起该清屏时所用的原清屏 FBO（供读取前精确补清） */
+    unsigned target;             /* 最近一次 glBindTexture 观察到的 target；0=未知 */
 } PerfTexTrack;
+
+/* perf_attach_tex_to_fbo 的安全判定模式：显式 2D 入口可信任 textarget；generic 入口
+ * 仅在曾观察到 GL_TEXTURE_2D 且 level==0 时按 2D 跟踪；layer 入口一律标 unsafe。 */
+enum {
+    PERF_ATTACH_EXPLICIT_2D = 0,
+    PERF_ATTACH_GENERIC = 1,
+    PERF_ATTACH_LAYER = 2
+};
 
 typedef struct {
     unsigned char valid;
     unsigned char unsafe;  /* 含 renderbuffer/非2D纹理/超范围附件时置 1，禁止跳过清屏 */
     unsigned char draw_buf_n;
     unsigned char draw_buf_idx[PERF_MAX_COLOR_ATT]; /* 0..7 对应 COLOR_ATTACHMENT0..7 */
+    unsigned char draw_buf_slot[PERF_MAX_COLOR_ATT]; /* 该附件在 GL_DRAW_BUFFERi 中的真实 i */
     unsigned color_tex[PERF_MAX_COLOR_ATT];         /* 0=未绑定 */
 } PerfFboTrack;
 
@@ -221,13 +246,19 @@ typedef struct {
     unsigned char blend_on;
     unsigned char scissor_on;
     unsigned char depth_on;
+    unsigned char stencil_on;
+    unsigned char rasterizer_discard_on;
     unsigned char color_mask_full;
+    unsigned char color_maski_seen;
+    unsigned char image_bindings_seen;
+    unsigned char color_mask[4];
     unsigned char clear_color_known;
     uint32_t clear_rgba[4];
     int draw_buf_n;
     unsigned draw_bufs[8];
     unsigned long long inv_hits;
     unsigned long long inv_skips;
+    unsigned long long fbo0_inv_hits;
     unsigned long long clr_skipped;
     unsigned long long clr_executed;
     unsigned long long clr_deferred;
@@ -265,6 +296,7 @@ typedef struct {
 
 static _Thread_local PerfTlsState g_perf_tls = {
     .color_mask_full = 1,
+    .color_mask = { 1, 1, 1, 1 },
     .clear_color_known = 1,
     .clear_rgba = { 0u, 0u, 0u, 0u },
     .draw_buf_n = 1,
@@ -284,6 +316,7 @@ static inline uint32_t perf_f32_bits(float v) {
 }
 
 static void perf_sync_context(PerfTlsState *s) {
+    if (!perf_active()) return;
 #ifdef MEOW_QUADS_CURRENT_CTX
     void *ctx = MEOW_QUADS_CURRENT_CTX();
     if (ctx != s->ctx) {
@@ -295,6 +328,13 @@ static void perf_sync_context(PerfTlsState *s) {
         s->fbo_drawn = 0;
         s->fbo0_seen = 0;
         s->vp_known = 0;
+        /* color_maski_seen / image_bindings_seen 是保守的“本进程不再优化”开关：
+         * 一旦当前或历史 context 用过 per-buffer mask / image binding，就不因
+         * 首次 sync 或后续 context 切换而重新启用。 */
+        s->color_mask[0] = 1;
+        s->color_mask[1] = 1;
+        s->color_mask[2] = 1;
+        s->color_mask[3] = 1;
         memset(s->texs, 0, sizeof(s->texs));
         memset(s->fbos, 0, sizeof(s->fbos));
         memset(s->prog_sampler_valid, 0, sizeof(s->prog_sampler_valid));
@@ -303,8 +343,15 @@ static void perf_sync_context(PerfTlsState *s) {
             s->scissor_on = g_perf_is_enabled(0x0C11u /* GL_SCISSOR_TEST */) ? 1 : 0;
             s->blend_on = g_perf_is_enabled(0x0BE2u /* GL_BLEND */) ? 1 : 0;
             s->depth_on = g_perf_is_enabled(0x0B71u /* GL_DEPTH_TEST */) ? 1 : 0;
+            s->stencil_on = g_perf_is_enabled(0x0B90u /* GL_STENCIL_TEST */) ? 1 : 0;
+            s->rasterizer_discard_on =
+                g_perf_is_enabled(0x8C89u /* GL_RASTERIZER_DISCARD */) ? 1 : 0;
             unsigned char cm[4] = {0, 0, 0, 0};
             g_perf_get_boolv(0x0C23u /* GL_COLOR_WRITEMASK */, cm);
+            s->color_mask[0] = cm[0];
+            s->color_mask[1] = cm[1];
+            s->color_mask[2] = cm[2];
+            s->color_mask[3] = cm[3];
             s->color_mask_full = (unsigned char)(cm[0] && cm[1] && cm[2] && cm[3]);
             float cc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             g_perf_get_floatv(0x0C22u /* GL_COLOR_CLEAR_VALUE */, cc);
@@ -316,8 +363,14 @@ static void perf_sync_context(PerfTlsState *s) {
         } else {
             s->clear_color_known = 0;
             s->color_mask_full = 0;
+            s->color_mask[0] = 0;
+            s->color_mask[1] = 0;
+            s->color_mask[2] = 0;
+            s->color_mask[3] = 0;
             s->scissor_on = 1;
             s->blend_on = 1;
+            s->stencil_on = 1;
+            s->rasterizer_discard_on = 1;
         }
     }
 #else
@@ -325,9 +378,13 @@ static void perf_sync_context(PerfTlsState *s) {
 #endif
 }
 
+static void perf_flush_all_pending(PerfTlsState *s);
+
 static void perf_dirty_all_tex(void) {
     if (!g_perf_skip_clear && !g_perf_defer_clear) return;
     PerfTlsState *s = &g_perf_tls;
+    /* 任何“未知写/未知附件”边界先把挂起清屏兑现，避免它们晚于未知写入生效。 */
+    if (s->pending_count > 0) perf_flush_all_pending(s);
     for (unsigned i = 0; i < PERF_MAX_TEXS; ++i) {
         s->texs[i].clean = 0;
     }
@@ -349,15 +406,32 @@ static void perf_flush_tex_pending(PerfTlsState *s, unsigned tex) {
     PerfTexTrack *tt = &s->texs[tex];
     if (!tt->pending_clear) return;
     unsigned cfbo = tt->pending_fbo;
+    unsigned slot = tt->pending_slot;
     float cc[4] = { tt->pending_f[0], tt->pending_f[1], tt->pending_f[2], tt->pending_f[3] };
+    if (cfbo == 0 || slot >= PERF_MAX_COLOR_ATT ||
+        !g_perf_real_bind_fbo || !g_perf_real_clear_buf_fv ||
+        !g_perf_real_color_mask || !g_perf_real_enable || !g_perf_real_disable ||
+        !g_perf_get_boolv || !g_perf_is_enabled) {
+        /* 控制函数缺失时保留 pending，不在未知状态下静默丢弃/错清。 */
+        return;
+    }
     tt->pending_clear = 0;
     if (s->pending_count > 0) s->pending_count--;
-    if (cfbo == 0 || !g_perf_real_bind_fbo || !g_perf_real_clear_buf_fv) return;
     s->flushing_pending = 1;
     unsigned prev_fbo = s->draw_fbo;
+    int scissor_on = g_perf_is_enabled(0x0C11u /* GL_SCISSOR_TEST */) ? 1 : 0;
+    int discard_on = g_perf_is_enabled(0x8C89u /* GL_RASTERIZER_DISCARD */) ? 1 : 0;
+    unsigned char cm[4] = { 1, 1, 1, 1 };
+    g_perf_get_boolv(0x0C23u /* GL_COLOR_WRITEMASK */, cm);
+    if (scissor_on) g_perf_real_disable(0x0C11u /* GL_SCISSOR_TEST */);
+    if (discard_on) g_perf_real_disable(0x8C89u /* GL_RASTERIZER_DISCARD */);
+    g_perf_real_color_mask(1, 1, 1, 1);
     if (cfbo != prev_fbo) g_perf_real_bind_fbo(0x8CA9u /* GL_DRAW_FRAMEBUFFER */, cfbo);
-    g_perf_real_clear_buf_fv(0x1800u /* GL_COLOR */, 0, cc);
+    g_perf_real_clear_buf_fv(0x1800u /* GL_COLOR */, (int)slot, cc);
     if (cfbo != prev_fbo) g_perf_real_bind_fbo(0x8CA9u, prev_fbo);
+    g_perf_real_color_mask(cm[0], cm[1], cm[2], cm[3]);
+    if (discard_on) g_perf_real_enable(0x8C89u /* GL_RASTERIZER_DISCARD */);
+    if (scissor_on) g_perf_real_enable(0x0C11u /* GL_SCISSOR_TEST */);
     s->clr_flushed++;
     s->flushing_pending = 0;
 }
@@ -372,13 +446,38 @@ static void perf_flush_all_pending(PerfTlsState *s) {
     }
 }
 
+/* 显示列表内的 GL 命令在编译期被录制、回放期绕过 guard；perf 状态机无法完整跟踪。
+ * 一旦观察到 glNewList（含 GL_COMPILE_AND_EXECUTE），先兑现已有 pending，然后永久
+ * 停用本进程的清屏跳过/延迟/FBO0/TBDR 优化，避免编译期注入或回放后状态错配。 */
+static inline void perf_note_display_list(void) {
+    if (g_perf_display_list_seen) return;
+    PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    if (s->pending_count > 0) perf_flush_all_pending(s);
+    g_perf_display_list_seen = 1;
+    if (g_perf_skip_clear || g_perf_defer_clear || g_perf_fbo0_inv || g_perf_tbdr_mode ||
+        g_perf_profile) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "guard: display list observed; disabling GLv4 perf optimizations for this process "
+                     "(skip=%{public}d defer=%{public}d fbo0=%{public}d tbdr=%{public}d profile=%{public}d)",
+                     g_perf_skip_clear, g_perf_defer_clear, g_perf_fbo0_inv, g_perf_tbdr_mode,
+                     g_perf_profile);
+        g_perf_skip_clear = 0;
+        g_perf_defer_clear = 0;
+        g_perf_fbo0_inv = 0;
+        g_perf_tbdr_mode = 0;
+        g_perf_profile = 0;
+    }
+}
+
 /* 将当前 draw_fbo 所有待写入附件的挂起清屏直接合并到当前 RenderPass 开头（glClearBufferfv），
  * 无需切回原单附件清屏 FBO，从而彻底消除独立 3K Clear RenderPass！ */
 static void perf_materialize_draw_fbo_pending(PerfTlsState *s) {
     if (!g_perf_defer_clear || s->flushing_pending || s->pending_count == 0) return;
     unsigned fbo = s->draw_fbo;
     if (fbo == 0 || fbo >= PERF_MAX_FBOS || !s->fbos[fbo].valid ||
-        !g_perf_real_clear_buf_fv || s->scissor_on || !s->color_mask_full) {
+        !g_perf_real_clear_buf_fv || s->scissor_on || !s->color_mask_full ||
+        s->color_maski_seen || s->image_bindings_seen || s->rasterizer_discard_on) {
         /* 若当前绘制开启了 scissor 或掩码，先安全按原 FBO 兑现其目标附件 */
         if (fbo != 0 && fbo < PERF_MAX_FBOS && s->fbos[fbo].valid) {
             PerfFboTrack *ft = &s->fbos[fbo];
@@ -391,9 +490,10 @@ static void perf_materialize_draw_fbo_pending(PerfTlsState *s) {
     }
     PerfFboTrack *ft = &s->fbos[fbo];
     s->flushing_pending = 1;
-    for (unsigned slot = 0; slot < ft->draw_buf_n; ++slot) {
-        unsigned idx = ft->draw_buf_idx[slot];
-        if (idx >= PERF_MAX_COLOR_ATT) continue;
+    for (unsigned i = 0; i < ft->draw_buf_n; ++i) {
+        unsigned slot = ft->draw_buf_slot[i];
+        unsigned idx = ft->draw_buf_idx[i];
+        if (slot >= PERF_MAX_COLOR_ATT || idx >= PERF_MAX_COLOR_ATT) continue;
         unsigned tex = ft->color_tex[idx];
         if (tex > 0 && tex < PERF_MAX_TEXS && s->texs[tex].pending_clear) {
             PerfTexTrack *tt = &s->texs[tex];
@@ -415,6 +515,7 @@ static PerfFboTrack *perf_get_fbo_track(PerfTlsState *s, unsigned fbo) {
         ft->valid = 1;
         ft->draw_buf_n = 1;
         ft->draw_buf_idx[0] = 0;
+        ft->draw_buf_slot[0] = 0;
     }
     return ft;
 }
@@ -475,6 +576,11 @@ static uint32_t perf_get_prog_sampler_mask(PerfTlsState *s, unsigned prog) {
         unsigned type = 0;
         g_perf_get_active_uniform(prog, (unsigned)i, (int)sizeof(name), &len, &size, &type, name);
         if (!perf_is_sampler_type(type)) continue;
+        /* sampler 数组的每个元素可绑定不同纹理单元；只查首元素会漏清。 */
+        if (size > 1) {
+            mask = 0xFFFFFFFFu;
+            break;
+        }
         int loc = g_perf_get_uniform_loc(prog, name);
         if (loc < 0) continue;
         int unit = 0;
@@ -492,47 +598,79 @@ static uint32_t perf_get_prog_sampler_mask(PerfTlsState *s, unsigned prog) {
 }
 
 static void perf_note_draw_to_fbo(void) {
-    if (!g_perf_skip_clear && !g_perf_defer_clear) return;
+    if (!g_perf_skip_clear && !g_perf_defer_clear && !g_perf_fbo0_inv && !g_perf_tbdr_mode) return;
     PerfTlsState *s = &g_perf_tls;
+    /* 首次 bind/clear 之前先 draw 时也要建立 context 快照，避免之后的 sync 清掉 fbo_drawn。 */
+    perf_sync_context(s);
+    if (!g_perf_skip_clear && !g_perf_defer_clear) {
+        s->fbo_drawn = 1;
+        return;
+    }
     if (g_perf_defer_clear && s->pending_count > 0) {
         /* 先把当前目标 FBO 挂起的清屏就地合并到本 RenderPass 开头 */
         perf_materialize_draw_fbo_pending(s);
         /* 仅检查当前着色器实际引用的采样器纹理单元，避免未用纹理单元里残留的旧绑定误触发补清 */
         if (s->pending_count > 0) {
             uint32_t smask = perf_get_prog_sampler_mask(s, s->cur_prog);
-            for (unsigned u = 0; u < PERF_MAX_TEX_UNITS && s->pending_count > 0; ++u) {
-                if ((smask & (1u << u)) == 0u) continue;
-                if (!s->bound_tex2d_known[u]) {
-                    /* 当前活跃采样器单元绑定未知：保守补清全部挂起项 */
-                    perf_flush_all_pending(s);
-                    break;
-                }
+            if (smask == 0xFFFFFFFFu) {
+                /* 采样器数组/超范围/未知映射：无法定位具体单元，保守补清全部挂起项。 */
+                perf_flush_all_pending(s);
+            } else {
+                for (unsigned u = 0; u < PERF_MAX_TEX_UNITS && s->pending_count > 0; ++u) {
+                    if ((smask & (1u << u)) == 0u) continue;
+                    if (!s->bound_tex2d_known[u]) {
+                        /* 当前活跃采样器单元绑定未知：保守补清全部挂起项 */
+                        perf_flush_all_pending(s);
+                        break;
+                    }
                     unsigned t = s->bound_tex2d[u];
                     if (t > 0 && t < PERF_MAX_TEXS && s->texs[t].pending_clear) {
                         perf_flush_tex_pending(s, t);
                     }
+                }
             }
         }
     }
     if (s->draw_fbo != 0) {
         perf_dirty_fbo_targets(s, s->draw_fbo, 0);
     }
+    s->fbo_drawn = 1;
 }
 
 static void perf_note_pop_attrib(void) {
     if (!perf_active()) return;
     PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
     perf_flush_all_pending(s);
     s->clear_color_known = 0;
     s->color_mask_full = 0;
+    memset(s->color_mask, 0, sizeof(s->color_mask));
     s->scissor_on = 1;
     s->blend_on = 1;
+    /* glPopAttrib 可恢复 depth/stencil/rasterizer-discard/viewport/FBO 绑定与 drawBuffers；
+     * 未建模的属性栈按“全部可能已变化”保守处理，直到应用重新设置/绑定。 */
+    s->depth_on = 1;
+    s->stencil_on = 1;
+    s->rasterizer_discard_on = 1;
+    s->vp_known = 0;
+    s->fbo_drawn = 1;
+    s->draw_fbo = 0;
+    s->read_fbo = 0;
+    s->draw_buf_n = 0;
+    memset(s->draw_bufs, 0, sizeof(s->draw_bufs));
     memset(s->bound_tex2d_known, 0, sizeof(s->bound_tex2d_known));
+    for (unsigned i = 0; i < PERF_MAX_FBOS; ++i) {
+        s->fbos[i].unsafe = 1;
+        s->fbos[i].draw_buf_n = 0;
+    }
 }
 
 static void perf_dirty_bound_tex2d(unsigned target) {
     if (!g_perf_skip_clear && !g_perf_defer_clear) return;
     PerfTlsState *s = &g_perf_tls;
+    /* TexImage/TexSubImage 的 guard 包装会直接走这里；跨 context 时先同步，
+     * 避免把旧 context 的 pending 在新 context 的 draw buffer 上误兑现。 */
+    perf_sync_context(s);
     if (target == 0x0DE1u /* GL_TEXTURE_2D */ &&
         s->active_tex_unit < PERF_MAX_TEX_UNITS &&
         s->bound_tex2d_known[s->active_tex_unit]) {
@@ -554,35 +692,51 @@ static void perf_note_tex_upload(unsigned target) {
     perf_dirty_bound_tex2d(target);
 }
 
-static void perf_init(void) {
-    /* 仅在桌面 GLv4 compat + MEOW_GL_QUADS=1（即 1.15/1.16 等光影路径）默认开启冗余清屏消除；
-     * 显式 MEOW_SKIP_REDUNDANT_CLEAR=0/1 始终优先生效。 */
+static int perf_env_01(const char *name, const char *value, int dflt) {
+    if (value == NULL || value[0] == '\0') return dflt;
+    if (strcmp(value, "0") == 0) return 0;
+    if (strcmp(value, "1") == 0) return 1;
+    OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                 "guard: invalid %{public}s=%{public}s (use 0/1); keeping default %{public}d",
+                 name, value, dflt);
+    return dflt;
+}
+
+static void perf_init(int quads_ok) {
+    /* 清屏/延迟合并/默认帧缓冲失效都是实验性优化，默认关闭；只有显式 =1 才启用。
+     * 这些状态机依赖 quads 的 draw/状态追踪，quads 未成功启用时强制关闭。 */
     const char *sc = getenv("MEOW_SKIP_REDUNDANT_CLEAR");
-    if (sc != NULL && sc[0] != '\0') {
-        g_perf_skip_clear = (strcmp(sc, "0") != 0);
-    } else {
-        const char *q = getenv("MEOW_GL_QUADS");
-        g_perf_skip_clear = (q != NULL && strcmp(q, "1") == 0);
-    }
+    g_perf_skip_clear = perf_env_01("MEOW_SKIP_REDUNDANT_CLEAR", sc, 0);
     const char *scs = getenv("MEOW_SKIP_CLEAR_STATS");
     if (scs != NULL && strcmp(scs, "1") == 0) g_perf_skip_clear_stats = 1;
     const char *dc = getenv("MEOW_DEFER_CLEAR");
-    if (dc != NULL && dc[0] != '\0') {
-        g_perf_defer_clear = (strcmp(dc, "0") != 0);
-    } else {
-        g_perf_defer_clear = g_perf_skip_clear;
+    g_perf_defer_clear = perf_env_01("MEOW_DEFER_CLEAR", dc, g_perf_skip_clear);
+    if (g_perf_defer_clear && !g_perf_skip_clear) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "guard: MEOW_DEFER_CLEAR=1 requires MEOW_SKIP_REDUNDANT_CLEAR=1; disabling defer");
+        g_perf_defer_clear = 0;
     }
     const char *f0i = getenv("MEOW_FBO0_INVALIDATE");
-    if (f0i != NULL && f0i[0] != '\0') {
-        g_perf_fbo0_inv = (strcmp(f0i, "0") != 0);
-    } else {
-        g_perf_fbo0_inv = g_perf_skip_clear;
+    g_perf_fbo0_inv = perf_env_01("MEOW_FBO0_INVALIDATE", f0i, 0);
+    if (!quads_ok) {
+        if (g_perf_skip_clear || g_perf_defer_clear || g_perf_fbo0_inv) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                         "guard: perf clear options disabled because QUADS is not active");
+        }
+        g_perf_skip_clear = 0;
+        g_perf_defer_clear = 0;
+        g_perf_fbo0_inv = 0;
     }
 
     const char *tbdr = getenv("MEOW_TBDR_INVALIDATE");
     if (tbdr != NULL) {
         if (strcmp(tbdr, "1") == 0) g_perf_tbdr_mode = 1;
         else if (strcmp(tbdr, "2") == 0) g_perf_tbdr_mode = 2;
+    }
+    if (!quads_ok && g_perf_tbdr_mode) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "guard: MEOW_TBDR_INVALIDATE ignored because QUADS is not active");
+        g_perf_tbdr_mode = 0;
     }
     const char *prof = getenv("MEOW_GL_PROFILE");
     if (prof != NULL) {
@@ -594,6 +748,9 @@ static void perf_init(void) {
     g_perf_real_clear = (PerfClearFn)meow_gl_real_proc("glClear");
     g_perf_real_clear_buf_fv = (PerfClearBufFvFn)meow_gl_real_proc("glClearBufferfv");
     g_perf_real_bind_fbo = (PerfBindFboFn)meow_gl_real_proc("glBindFramebuffer");
+    g_perf_real_color_mask = (PerfColorMaskFn)meow_gl_real_proc("glColorMask");
+    g_perf_real_enable = (PerfEnableFn)meow_gl_real_proc("glEnable");
+    g_perf_real_disable = (PerfEnableFn)meow_gl_real_proc("glDisable");
     g_perf_get_intv = (PerfGetIntvFn)meow_gl_real_proc("glGetIntegerv");
     g_perf_get_floatv = (PerfGetFloatvFn)meow_gl_real_proc("glGetFloatv");
     g_perf_is_enabled = (PerfIsEnabledFn)meow_gl_real_proc("glIsEnabled");
@@ -602,6 +759,22 @@ static void perf_init(void) {
     g_perf_get_active_uniform = (PerfGetActiveUniformFn)meow_gl_real_proc("glGetActiveUniform");
     g_perf_get_uniform_loc = (PerfGetUniformLocFn)meow_gl_real_proc("glGetUniformLocation");
     g_perf_get_uniform_iv = (PerfGetUniformIvFn)meow_gl_real_proc("glGetUniformiv");
+    if ((g_perf_skip_clear || g_perf_defer_clear) &&
+        (!g_perf_real_clear || !g_perf_real_clear_buf_fv || !g_perf_real_bind_fbo ||
+         !g_perf_is_enabled || !g_perf_get_boolv || !g_perf_real_color_mask ||
+         !g_perf_real_enable || !g_perf_real_disable)) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "guard: perf clear state-control entry points unavailable; disabling clear skip/defer");
+        g_perf_skip_clear = 0;
+        g_perf_defer_clear = 0;
+    }
+    if (g_perf_fbo0_inv && !g_perf_real_invalidate_fbo) {
+        OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "guard: glInvalidateFramebuffer unavailable; disabling FBO0 invalidation");
+        g_perf_fbo0_inv = 0;
+    }
+    if (g_perf_tbdr_mode == 1 && !g_perf_real_invalidate_fbo) g_perf_tbdr_mode = 0;
+    if (g_perf_tbdr_mode == 2 && !g_perf_real_clear) g_perf_tbdr_mode = 0;
     if (g_perf_profile) {
         g_perf_gen_queries = (PerfGenQueriesFn)meow_gl_real_proc("glGenQueries");
         g_perf_begin_query = (PerfBeginQueryFn)meow_gl_real_proc("glBeginQuery");
@@ -617,8 +790,9 @@ static void perf_init(void) {
         }
     }
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                 "guard: perf module skip_clear=%{public}d defer_clear=%{public}d fbo0_inv=%{public}d tbdr_invalidate=%{public}d (inv_fn=%{public}d) gpu_profile=%{public}d",
-                 g_perf_skip_clear, g_perf_defer_clear, g_perf_fbo0_inv, g_perf_tbdr_mode, g_perf_real_invalidate_fbo != NULL, g_perf_profile);
+                 "guard: perf module quads=%{public}d skip_clear=%{public}d defer_clear=%{public}d fbo0_inv=%{public}d tbdr_invalidate=%{public}d (inv_fn=%{public}d) gpu_profile=%{public}d",
+                 quads_ok, g_perf_skip_clear, g_perf_defer_clear, g_perf_fbo0_inv, g_perf_tbdr_mode,
+                 g_perf_real_invalidate_fbo != NULL, g_perf_profile);
 }
 
 static void perf_prog_accum(PerfTlsState *s, unsigned prog, uint64_t ns) {
@@ -801,6 +975,12 @@ static void perf_on_frame_boundary(void) {
         s->inv_hits = 0;
         s->inv_skips = 0;
     }
+    if (g_perf_fbo0_inv && (g_perf_skip_clear_stats || g_perf_profile)) {
+        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                     "fbo0_inv (%{public}uf): hits=%{public}llu",
+                     s->frames, s->fbo0_inv_hits);
+        s->fbo0_inv_hits = 0;
+    }
     if (g_perf_skip_clear && (g_perf_skip_clear_stats || g_perf_profile)) {
         OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                      "skip_clear (%{public}uf): skipped=%{public}llu executed=%{public}llu defer=%{public}llu merged=%{public}llu flushed=%{public}llu",
@@ -823,20 +1003,31 @@ static void perf_note_enable(unsigned cap, int on) {
     if (cap == 0x0BE2u /* GL_BLEND */) g_perf_tls.blend_on = (unsigned char)on;
     else if (cap == 0x0C11u /* GL_SCISSOR_TEST */) g_perf_tls.scissor_on = (unsigned char)on;
     else if (cap == 0x0B71u /* GL_DEPTH_TEST */) g_perf_tls.depth_on = (unsigned char)on;
+    else if (cap == 0x0B90u /* GL_STENCIL_TEST */) g_perf_tls.stencil_on = (unsigned char)on;
+    else if (cap == 0x8C89u /* GL_RASTERIZER_DISCARD */)
+        g_perf_tls.rasterizer_discard_on = (unsigned char)on;
 }
 
 static void perf_before_fullscreen_draw(unsigned mode, int first, int count) {
     PerfTlsState *s = &g_perf_tls;
+    if (!g_perf_fbo0_inv && !g_perf_tbdr_mode) {
+        s->fbo_drawn = 1;
+        return;
+    }
+    /* 首次 bind/clear 之前也可能先有 draw；先同步 context，避免随后 sync 清掉 fbo_drawn。 */
+    perf_sync_context(s);
     /* 默认窗口帧缓冲(fbo=0)的首次全屏无混合覆写（MC 主 FBO -> 窗口 blit）：
      * 通过 GL_COLOR(0x1800) 通知 Zink/Maleoon TBDR 放弃旧 swapchain Tile Load。 */
     if (g_perf_fbo0_inv && s->draw_fbo == 0 && !s->fbo_drawn && first == 0 && count == 4 &&
         (mode == 7u /* GL_QUADS */ || mode == 5u /* GL_TRIANGLE_STRIP */) &&
-        !s->blend_on && !s->scissor_on && !s->depth_on && s->color_mask_full &&
+        !s->blend_on && !s->scissor_on && !s->depth_on && !s->stencil_on &&
+        !s->rasterizer_discard_on && s->color_mask_full && !s->color_maski_seen &&
         s->vp_known && s->vp_x == 0 && s->vp_y == 0 && s->vp_w > 0 && s->vp_h > 0 &&
         g_perf_real_invalidate_fbo != NULL) {
         static const unsigned kColorAtt[1] = { 0x1800u /* GL_COLOR */ };
         g_perf_real_invalidate_fbo(0x8D40u /* GL_FRAMEBUFFER */, 1, kColorAtt);
         s->inv_hits++;
+        s->fbo0_inv_hits++;
     }
     if (!g_perf_tbdr_mode) {
         s->fbo_drawn = 1;
@@ -845,7 +1036,8 @@ static void perf_before_fullscreen_draw(unsigned mode, int first, int count) {
     int is_fs = ((mode == 5u /* GL_TRIANGLE_STRIP */ && first == 0 && count == 4) ||
                  (mode == 4u /* GL_TRIANGLES */ && first == 0 && (count == 3 || count == 6)));
     if (is_fs && s->draw_fbo != 0 && !s->fbo_drawn && s->cur_prog != 0) {
-        if (!s->blend_on && !s->scissor_on && s->color_mask_full && s->draw_buf_n > 0) {
+        if (!s->blend_on && !s->scissor_on && s->color_mask_full && !s->color_maski_seen &&
+            !s->rasterizer_discard_on && s->draw_buf_n > 0) {
             if (g_perf_tbdr_mode == 1 && g_perf_real_invalidate_fbo != NULL) {
                 g_perf_real_invalidate_fbo(0x8D40u, s->draw_buf_n, s->draw_bufs);
                 s->inv_hits++;
@@ -861,7 +1053,8 @@ static void perf_before_fullscreen_draw(unsigned mode, int first, int count) {
 }
 
 static void perf_attach_tex_to_fbo(PerfTlsState *s, unsigned fbo, unsigned attachment,
-                                   unsigned textarget, unsigned texture, int level) {
+                                   unsigned textarget, unsigned texture, int level,
+                                   int attach_kind) {
     if (fbo == 0 || fbo >= PERF_MAX_FBOS) return;
     if (s->pending_count > 0 && fbo < PERF_MAX_FBOS && s->fbos[fbo].valid) {
         PerfFboTrack *old_ft = &s->fbos[fbo];
@@ -875,9 +1068,22 @@ static void perf_attach_tex_to_fbo(PerfTlsState *s, unsigned fbo, unsigned attac
         unsigned idx = attachment - 0x8CE0u;
         if (texture == 0) {
             ft->color_tex[idx] = 0;
-        } else if ((textarget == 0u || textarget == 0x0DE1u /* GL_TEXTURE_2D */) && level == 0 &&
-                   texture < PERF_MAX_TEXS) {
+            if (attach_kind != PERF_ATTACH_EXPLICIT_2D) ft->unsafe = 1;
+        } else if (texture < PERF_MAX_TEXS) {
+            /* 即使附件不是可跟踪的 2D/level0（layer/3D/cube/通用 glFramebufferTexture），
+             * 也保留纹理映射让后续 draw 把该纹理标脏；同时置 unsafe 禁止该 FBO 跳过/延迟清屏。 */
+            int safe_2d;
+            if (attach_kind == PERF_ATTACH_LAYER) {
+                safe_2d = 0;
+            } else if (attach_kind == PERF_ATTACH_GENERIC) {
+                /* generic glFramebufferTexture/glNamedFramebufferTexture 可挂 2D/3D/array/cube；
+                 * 仅当该纹理曾通过 glBindTexture 暴露为 GL_TEXTURE_2D 且 level==0 时才按 2D。 */
+                safe_2d = (level == 0 && s->texs[texture].target == 0x0DE1u /* GL_TEXTURE_2D */);
+            } else {
+                safe_2d = ((textarget == 0u || textarget == 0x0DE1u) && level == 0);
+            }
             ft->color_tex[idx] = texture;
+            if (!safe_2d) ft->unsafe = 1;
         } else {
             ft->color_tex[idx] = 0;
             ft->unsafe = 1;
@@ -895,11 +1101,18 @@ static void perf_set_fbo_draw_bufs(PerfTlsState *s, unsigned fbo, int n, const u
         ft->draw_buf_n = 0;
         return;
     }
+    if (n > PERF_MAX_COLOR_ATT) {
+        ft->unsafe = 1;
+        ft->draw_buf_n = 0;
+        return;
+    }
     unsigned char cnt = 0;
     for (int i = 0; i < n; ++i) {
         if (bufs[i] == 0u /* GL_NONE */) continue;
         if (bufs[i] >= 0x8CE0u && bufs[i] < 0x8CE0u + PERF_MAX_COLOR_ATT && cnt < PERF_MAX_COLOR_ATT) {
-            ft->draw_buf_idx[cnt++] = (unsigned char)(bufs[i] - 0x8CE0u);
+            ft->draw_buf_idx[cnt] = (unsigned char)(bufs[i] - 0x8CE0u);
+            ft->draw_buf_slot[cnt] = (unsigned char)i;
+            cnt++;
         } else {
             ft->unsafe = 1;
             ft->draw_buf_n = 0;
@@ -910,20 +1123,22 @@ static void perf_set_fbo_draw_bufs(PerfTlsState *s, unsigned fbo, int n, const u
 }
 
 static void perf_hook_bind_fbo(unsigned target, unsigned fbo) {
+    PerfTlsState *s = &g_perf_tls;
+    /* 必须先 sync 再记录新绑定：首次 bind/context 切换时 sync 会清空 read_fbo/draw_fbo。 */
+    perf_sync_context(s);
     if (target == 0x8D40u || target == 0x8CA8u /* GL_READ_FRAMEBUFFER */) {
-        g_perf_tls.read_fbo = fbo;
+        s->read_fbo = fbo;
     }
     if (target == 0x8D40u /* GL_FRAMEBUFFER */ || target == 0x8CA9u /* GL_DRAW_FRAMEBUFFER */) {
-        PerfTlsState *s = &g_perf_tls;
-        perf_sync_context(s);
         if (fbo == 0 && s->draw_fbo != 0 && !s->fbo0_seen) {
             s->fbo0_seen = 1;
             perf_on_frame_boundary();
         } else if (fbo != 0 && s->draw_fbo == 0) {
             s->fbo0_seen = 0;
         }
+        unsigned prev_draw_fbo = s->draw_fbo;
         s->draw_fbo = fbo;
-        s->fbo_drawn = 0;
+        if (prev_draw_fbo != fbo) s->fbo_drawn = 0;
         if (fbo == 0) {
             s->draw_buf_n = 1;
             s->draw_bufs[0] = 0x1800u /* GL_COLOR */;
@@ -940,6 +1155,7 @@ static void perf_hook_bind_fbo(unsigned target, unsigned fbo) {
 
 static void perf_hook_delete_fbos(int n, const unsigned *fbos) {
     PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
     if (s->pending_count > 0) perf_flush_all_pending(s);
     if (n > 0 && fbos != NULL) {
         for (int i = 0; i < n; ++i) {
@@ -951,57 +1167,97 @@ static void perf_hook_delete_fbos(int n, const unsigned *fbos) {
     g_perf_real_delete_fbos(n, fbos);
 }
 
+static int perf_is_color_attachment(unsigned attachment) {
+    return attachment >= 0x8CE0u && attachment <= 0x8CEFu;
+}
+
+/* 任意 attachment 变更前先兑现全部 pending；仅颜色附件会破坏颜色清屏映射，
+ * 因此只有颜色附件的 read/layer/RB 目标需要标 unsafe。 */
+static void perf_note_attachment_change(PerfTlsState *s, unsigned target,
+                                        unsigned attachment, int draw_handled) {
+    perf_sync_context(s);
+    if (!perf_is_color_attachment(attachment)) return;
+    if (s->pending_count > 0) perf_flush_all_pending(s);
+    if ((target == 0x8D40u /* GL_FRAMEBUFFER */ || target == 0x8CA8u /* GL_READ_FRAMEBUFFER */) &&
+        s->read_fbo != 0 && (target == 0x8CA8u || s->read_fbo != s->draw_fbo)) {
+        PerfFboTrack *rd = perf_get_fbo_track(s, s->read_fbo);
+        if (rd) rd->unsafe = 1;
+    }
+    if (!draw_handled && (target == 0x8D40u || target == 0x8CA9u /* GL_DRAW_FRAMEBUFFER */) &&
+        s->draw_fbo != 0) {
+        PerfFboTrack *ft = perf_get_fbo_track(s, s->draw_fbo);
+        if (ft) ft->unsafe = 1;
+    }
+}
+
 static void perf_hook_fbo_tex2d(unsigned target, unsigned attachment, unsigned textarget,
                                 unsigned texture, int level) {
-    if (target == 0x8D40u || target == 0x8CA9u) {
-        PerfTlsState *s = &g_perf_tls;
-        perf_attach_tex_to_fbo(s, s->draw_fbo, attachment, textarget, texture, level);
+    PerfTlsState *s = &g_perf_tls;
+    perf_note_attachment_change(s, target, attachment, 1);
+    if ((target == 0x8D40u || target == 0x8CA9u) && perf_is_color_attachment(attachment)) {
+        perf_attach_tex_to_fbo(s, s->draw_fbo, attachment, textarget, texture, level,
+                               PERF_ATTACH_EXPLICIT_2D);
     }
     g_perf_real_fbo_tex2d(target, attachment, textarget, texture, level);
 }
 
 static void perf_hook_fbo_tex(unsigned target, unsigned attachment, unsigned texture, int level) {
-    if (target == 0x8D40u || target == 0x8CA9u) {
-        PerfTlsState *s = &g_perf_tls;
-        perf_attach_tex_to_fbo(s, s->draw_fbo, attachment, 0u, texture, level);
+    PerfTlsState *s = &g_perf_tls;
+    perf_note_attachment_change(s, target, attachment, 1);
+    if ((target == 0x8D40u || target == 0x8CA9u) && perf_is_color_attachment(attachment)) {
+        perf_attach_tex_to_fbo(s, s->draw_fbo, attachment, 0u, texture, level,
+                               PERF_ATTACH_GENERIC);
     }
     g_perf_real_fbo_tex(target, attachment, texture, level);
 }
 
 static void perf_hook_fbo_rb(unsigned target, unsigned attachment, unsigned rbtarget, unsigned rb) {
-    if ((target == 0x8D40u || target == 0x8CA9u) && attachment >= 0x8CE0u && attachment <= 0x8CEFu) {
-        PerfTlsState *s = &g_perf_tls;
-        PerfFboTrack *ft = perf_get_fbo_track(s, s->draw_fbo);
-        if (ft) ft->unsafe = 1;
-    }
+    PerfTlsState *s = &g_perf_tls;
+    perf_note_attachment_change(s, target, attachment, 0);
     g_perf_real_fbo_rb(target, attachment, rbtarget, rb);
 }
 
 static void perf_hook_named_fbo_tex(unsigned fbo, unsigned attachment, unsigned texture, int level) {
-    perf_attach_tex_to_fbo(&g_perf_tls, fbo, attachment, 0u, texture, level);
+    PerfTlsState *s = &g_perf_tls;
+    if (perf_is_color_attachment(attachment)) {
+        perf_sync_context(s);
+        if (s->pending_count > 0) perf_flush_all_pending(s);
+        perf_attach_tex_to_fbo(s, fbo, attachment, 0u, texture, level, PERF_ATTACH_GENERIC);
+    }
     g_perf_real_named_fbo_tex(fbo, attachment, texture, level);
 }
 
 static void perf_hook_named_fbo_rb(unsigned fbo, unsigned attachment, unsigned rbtarget, unsigned rb) {
-    if (attachment >= 0x8CE0u && attachment <= 0x8CEFu) {
-        PerfFboTrack *ft = perf_get_fbo_track(&g_perf_tls, fbo);
+    PerfTlsState *s = &g_perf_tls;
+    if (perf_is_color_attachment(attachment)) {
+        perf_sync_context(s);
+        if (s->pending_count > 0) perf_flush_all_pending(s);
+        PerfFboTrack *ft = perf_get_fbo_track(s, fbo);
         if (ft) ft->unsafe = 1;
     }
     g_perf_real_named_fbo_rb(fbo, attachment, rbtarget, rb);
 }
 
 static void perf_hook_named_draw_bufs(unsigned fbo, int n, const unsigned *bufs) {
-    perf_set_fbo_draw_bufs(&g_perf_tls, fbo, n, bufs);
+    PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    if (s->pending_count > 0) perf_flush_all_pending(s);
+    perf_set_fbo_draw_bufs(s, fbo, n, bufs);
     g_perf_real_named_draw_bufs(fbo, n, bufs);
 }
 
 static void perf_hook_named_draw_buf(unsigned fbo, unsigned buf) {
-    perf_set_fbo_draw_bufs(&g_perf_tls, fbo, 1, &buf);
+    PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    if (s->pending_count > 0) perf_flush_all_pending(s);
+    perf_set_fbo_draw_bufs(s, fbo, 1, &buf);
     g_perf_real_named_draw_buf(fbo, buf);
 }
 
 static void perf_hook_draw_buffers(int n, const unsigned *bufs) {
     PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    if (s->pending_count > 0) perf_flush_all_pending(s);
     perf_set_fbo_draw_bufs(s, s->draw_fbo, n, bufs);
     if (n > 0 && bufs != NULL) {
         int cnt = 0;
@@ -1019,6 +1275,8 @@ static void perf_hook_draw_buffers(int n, const unsigned *bufs) {
 
 static void perf_hook_draw_buffer(unsigned buf) {
     PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    if (s->pending_count > 0) perf_flush_all_pending(s);
     perf_set_fbo_draw_bufs(s, s->draw_fbo, 1, &buf);
     if (buf >= 0x8CE0u && buf <= 0x8CEFu) {
         s->draw_buf_n = 1;
@@ -1046,7 +1304,8 @@ static void perf_hook_clear(unsigned mask) {
     if (g_perf_skip_clear && (mask & 0x4000u) != 0u && s->draw_fbo != 0 && s->ctx != NULL) {
         if (s->draw_fbo < PERF_MAX_FBOS && s->fbos[s->draw_fbo].valid &&
             !s->fbos[s->draw_fbo].unsafe && s->fbos[s->draw_fbo].draw_buf_n > 0 &&
-            !s->scissor_on && s->color_mask_full && s->clear_color_known) {
+            !s->scissor_on && s->color_mask_full && !s->color_maski_seen &&
+            !s->image_bindings_seen && !s->rasterizer_discard_on && s->clear_color_known) {
             PerfFboTrack *ft = &s->fbos[s->draw_fbo];
             int all_known_tex = 1;
             int all_already_clean = 1;
@@ -1088,6 +1347,7 @@ static void perf_hook_clear(unsigned mask) {
                 if (!tt->pending_clear) s->pending_count++;
                 tt->pending_clear = 1;
                 tt->pending_fbo = s->draw_fbo;
+                tt->pending_slot = ft->draw_buf_slot[0];
                 tt->clean = 1;
                 for (int c = 0; c < 4; ++c) {
                     tt->rgba[c] = s->clear_rgba[c];
@@ -1098,16 +1358,8 @@ static void perf_hook_clear(unsigned mask) {
                 s->clr_deferred++;
                 return;
             }
-            /* 真正执行 glClear 前，若目标附件有旧挂起清屏，直接取消（本次 clear 完全覆写） */
-            if (all_known_tex && s->pending_count > 0) {
-                for (unsigned i = 0; i < ft->draw_buf_n; ++i) {
-                    unsigned tex = ft->color_tex[ft->draw_buf_idx[i]];
-                    if (s->texs[tex].pending_clear) {
-                        s->texs[tex].pending_clear = 0;
-                        if (s->pending_count > 0) s->pending_count--;
-                    }
-                }
-            }
+            /* 真正执行 glClear 前，先按原语义兑现全部旧挂起清屏，避免它们晚于新写入生效。 */
+            perf_flush_all_pending(s);
             s->clr_executed++;
             int q = perf_gpu_begin_ex(PERF_CAT_CLEAR, (unsigned)mask, s->draw_buf_n);
             g_perf_real_clear(mask);
@@ -1130,6 +1382,7 @@ static void perf_hook_clear(unsigned mask) {
         /* 非满屏/掩码/未知颜色清屏：保守标脏目标颜色纹理 */
         perf_dirty_fbo_targets(s, s->draw_fbo, 0);
     }
+    perf_flush_all_pending(s);
     s->clr_executed++;
     int q = perf_gpu_begin_ex(PERF_CAT_CLEAR, (unsigned)mask, s->draw_buf_n);
     g_perf_real_clear(mask);
@@ -1137,25 +1390,36 @@ static void perf_hook_clear(unsigned mask) {
 }
 
 static void perf_hook_color_mask(unsigned char r, unsigned char g, unsigned char b, unsigned char a) {
-    g_perf_tls.color_mask_full = (unsigned char)(r && g && b && a);
+    PerfTlsState *s = &g_perf_tls;
+    s->color_mask[0] = r;
+    s->color_mask[1] = g;
+    s->color_mask[2] = b;
+    s->color_mask[3] = a;
+    s->color_mask_full = (unsigned char)(r && g && b && a && !s->color_maski_seen);
     g_perf_real_color_mask(r, g, b, a);
 }
 
 static void perf_hook_color_maski(unsigned idx, unsigned char r, unsigned char g, unsigned char b, unsigned char a) {
-    (void)idx;
-    if (!(r && g && b && a)) g_perf_tls.color_mask_full = 0;
+    PerfTlsState *s = &g_perf_tls;
+    /* 每 drawBuffer 的写掩码会破坏“全掩码”前提；先兑现已有 pending，本 context 后续不再启用清屏优化。 */
+    perf_sync_context(s);
+    perf_flush_all_pending(s);
+    s->color_maski_seen = 1;
+    s->color_mask_full = 0;
+    (void)r; (void)g; (void)b; (void)a;
     g_perf_real_color_maski(idx, r, g, b, a);
 }
 
 static void perf_hook_delete_tex(int n, const unsigned *texs) {
+    PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
     if (n > 0 && texs != NULL) {
-        PerfTlsState *s = &g_perf_tls;
         for (int i = 0; i < n; ++i) {
             if (texs[i] > 0 && texs[i] < PERF_MAX_TEXS && s->texs[texs[i]].pending_clear) {
-                s->texs[texs[i]].pending_clear = 0;
-                if (s->pending_count > 0) s->pending_count--;
+                perf_flush_tex_pending(s, texs[i]);
             }
             perf_dirty_tex(texs[i]);
+            if (texs[i] > 0 && texs[i] < PERF_MAX_TEXS) s->texs[texs[i]].target = 0;
             if (texs[i] != 0) {
                 for (unsigned u = 0; u < PERF_MAX_TEX_UNITS; ++u) {
                     if (s->bound_tex2d[u] == texs[i]) s->bound_tex2d[u] = 0;
@@ -1173,8 +1437,9 @@ static void perf_hook_active_tex(unsigned unit) {
 }
 
 static void perf_hook_bind_tex(unsigned target, unsigned tex) {
+    PerfTlsState *s = &g_perf_tls;
+    if (tex > 0 && tex < PERF_MAX_TEXS) s->texs[tex].target = target;
     if (target == 0x0DE1u /* GL_TEXTURE_2D */) {
-        PerfTlsState *s = &g_perf_tls;
         if (s->active_tex_unit < PERF_MAX_TEX_UNITS) {
             s->bound_tex2d[s->active_tex_unit] = tex;
             s->bound_tex2d_known[s->active_tex_unit] = 1;
@@ -1204,72 +1469,106 @@ static void perf_hook_bind_textures(unsigned first, int count, const unsigned *t
 }
 
 static void perf_hook_gen_tex_mipmap(unsigned tex) {
+    perf_sync_context(&g_perf_tls);
+    perf_flush_tex_pending(&g_perf_tls, tex);
     perf_dirty_tex(tex);
     g_perf_real_gen_tex_mipmap(tex);
 }
 
 static void perf_hook_clear_buf_fv(unsigned buffer, int drawbuffer, const float *value) {
+    PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    perf_flush_all_pending(s);
     if (buffer == 0x1800u /* GL_COLOR */) {
-        perf_dirty_fbo_targets(&g_perf_tls, g_perf_tls.draw_fbo, 1);
+        perf_dirty_fbo_targets(s, s->draw_fbo, 1);
+        s->fbo_drawn = 1;
     }
     g_perf_real_clear_buf_fv(buffer, drawbuffer, value);
 }
 
 static void perf_hook_clear_buf_iv(unsigned buffer, int drawbuffer, const int *value) {
-    if (buffer == 0x1800u) perf_dirty_fbo_targets(&g_perf_tls, g_perf_tls.draw_fbo, 1);
+    PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    perf_flush_all_pending(s);
+    if (buffer == 0x1800u) {
+        perf_dirty_fbo_targets(s, s->draw_fbo, 1);
+        s->fbo_drawn = 1;
+    }
     g_perf_real_clear_buf_iv(buffer, drawbuffer, value);
 }
 
 static void perf_hook_clear_buf_uiv(unsigned buffer, int drawbuffer, const unsigned *value) {
-    if (buffer == 0x1800u) perf_dirty_fbo_targets(&g_perf_tls, g_perf_tls.draw_fbo, 1);
+    PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    perf_flush_all_pending(s);
+    if (buffer == 0x1800u) {
+        perf_dirty_fbo_targets(s, s->draw_fbo, 1);
+        s->fbo_drawn = 1;
+    }
     g_perf_real_clear_buf_uiv(buffer, drawbuffer, value);
 }
 
 static void perf_hook_clear_buf_fi(unsigned buffer, int drawbuffer, float depth, int stencil) {
+    perf_sync_context(&g_perf_tls);
+    perf_flush_all_pending(&g_perf_tls);
     g_perf_real_clear_buf_fi(buffer, drawbuffer, depth, stencil);
 }
 
 static void perf_hook_clear_tex_img(unsigned tex, int level, unsigned fmt, unsigned type, const void *data) {
+    perf_sync_context(&g_perf_tls);
+    perf_flush_tex_pending(&g_perf_tls, tex);
     perf_dirty_tex(tex);
     g_perf_real_clear_tex_img(tex, level, fmt, type, data);
 }
 
 static void perf_hook_clear_tex_sub_img(unsigned tex, int level, int x, int y, int z,
                                         int w, int h, int d, unsigned fmt, unsigned type, const void *data) {
+    perf_sync_context(&g_perf_tls);
+    perf_flush_tex_pending(&g_perf_tls, tex);
     perf_dirty_tex(tex);
     g_perf_real_clear_tex_sub_img(tex, level, x, y, z, w, h, d, fmt, type, data);
 }
 
 static void perf_hook_tex_sub_2d_dsa(unsigned tex, int level, int x, int y, int w, int h,
                                      unsigned fmt, unsigned type, const void *pixels) {
+    perf_sync_context(&g_perf_tls);
+    perf_flush_tex_pending(&g_perf_tls, tex);
     perf_dirty_tex(tex);
     g_perf_real_tex_sub_2d_dsa(tex, level, x, y, w, h, fmt, type, pixels);
 }
 
 static void perf_hook_fbo_tex_layer(unsigned target, unsigned attachment, unsigned tex, int level, int layer) {
-    if ((target == 0x8D40u || target == 0x8CA9u) && attachment >= 0x8CE0u && attachment <= 0x8CEFu) {
-        PerfFboTrack *ft = perf_get_fbo_track(&g_perf_tls, g_perf_tls.draw_fbo);
-        if (ft) ft->unsafe = 1;
+    PerfTlsState *s = &g_perf_tls;
+    perf_note_attachment_change(s, target, attachment, 0);
+    if ((target == 0x8D40u || target == 0x8CA9u) && perf_is_color_attachment(attachment)) {
+        perf_attach_tex_to_fbo(s, s->draw_fbo, attachment, 0u, tex, level, PERF_ATTACH_LAYER);
     }
     g_perf_real_fbo_tex_layer(target, attachment, tex, level, layer);
 }
 
 static void perf_hook_named_fbo_tex_layer(unsigned fbo, unsigned attachment, unsigned tex, int level, int layer) {
-    if (attachment >= 0x8CE0u && attachment <= 0x8CEFu) {
-        PerfFboTrack *ft = perf_get_fbo_track(&g_perf_tls, fbo);
-        if (ft) ft->unsafe = 1;
+    PerfTlsState *s = &g_perf_tls;
+    if (perf_is_color_attachment(attachment)) {
+        perf_sync_context(s);
+        if (s->pending_count > 0) perf_flush_all_pending(s);
+        perf_attach_tex_to_fbo(s, fbo, attachment, 0u, tex, level, PERF_ATTACH_LAYER);
     }
     g_perf_real_named_fbo_tex_layer(fbo, attachment, tex, level, layer);
 }
 
 static void perf_hook_bind_image_tex(unsigned unit, unsigned tex, int level,
                                      unsigned char layered, int layer, unsigned access, unsigned fmt) {
-    perf_flush_tex_pending(&g_perf_tls, tex);
+    PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    if (s->pending_count > 0) perf_flush_all_pending(s);
+    /* imageLoad/imageStore 之后无法逐帧追踪纹理内容；本 context 后续不再启用清屏跳过/延迟。 */
+    s->image_bindings_seen = 1;
     perf_dirty_tex(tex);
     g_perf_real_bind_image_tex(unit, tex, level, layered, layer, access, fmt);
 }
 
 static void perf_hook_gen_mipmap(unsigned target) {
+    perf_sync_context(&g_perf_tls);
     perf_dirty_bound_tex2d(target);
     int q = perf_gpu_begin(PERF_CAT_MIPMAP, g_perf_tls.cur_prog);
     g_perf_real_gen_mipmap(target);
@@ -1278,7 +1577,9 @@ static void perf_hook_gen_mipmap(unsigned target) {
 
 static void perf_hook_copy_tex_sub2d(unsigned target, int level, int xoff, int yoff,
                                      int x, int y, int w, int h) {
+    perf_sync_context(&g_perf_tls);
     perf_dirty_bound_tex2d(target);
+    if (g_perf_tls.pending_count > 0) perf_flush_all_pending(&g_perf_tls);
     int q = perf_gpu_begin(PERF_CAT_COPYTEX, g_perf_tls.cur_prog);
     g_perf_real_copy_tex_sub2d(target, level, xoff, yoff, x, y, w, h);
     perf_gpu_end(q);
@@ -1286,16 +1587,20 @@ static void perf_hook_copy_tex_sub2d(unsigned target, int level, int xoff, int y
 
 static void perf_hook_copy_tex2d(unsigned target, int level, unsigned ifmt,
                                  int x, int y, int w, int h, int border) {
+    perf_sync_context(&g_perf_tls);
     perf_dirty_bound_tex2d(target);
+    if (g_perf_tls.pending_count > 0) perf_flush_all_pending(&g_perf_tls);
     g_perf_real_copy_tex2d(target, level, ifmt, x, y, w, h, border);
 }
 
 static void perf_hook_blit_fbo(int sx0, int sy0, int sx1, int sy1,
                                int dx0, int dy0, int dx1, int dy1,
                                unsigned mask, unsigned filter) {
+    perf_sync_context(&g_perf_tls);
     if (g_perf_tls.pending_count > 0) perf_flush_all_pending(&g_perf_tls);
     if (mask & 0x4000u) {
         perf_dirty_fbo_targets(&g_perf_tls, g_perf_tls.draw_fbo, 1);
+        g_perf_tls.fbo_drawn = 1;
     }
     int q = perf_gpu_begin(PERF_CAT_BLIT, g_perf_tls.cur_prog);
     g_perf_real_blit_fbo(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
@@ -1312,11 +1617,13 @@ static void perf_hook_viewport(int x, int y, int w, int h) {
 }
 
 static void perf_hook_read_pixels(int x, int y, int w, int h, unsigned fmt, unsigned type, void *data) {
+    perf_sync_context(&g_perf_tls);
     if (g_perf_tls.pending_count > 0) perf_flush_all_pending(&g_perf_tls);
     g_perf_real_read_pixels(x, y, w, h, fmt, type, data);
 }
 
 static void perf_hook_get_tex_image(unsigned target, int level, unsigned fmt, unsigned type, void *pixels) {
+    perf_sync_context(&g_perf_tls);
     if (g_perf_tls.pending_count > 0) perf_flush_all_pending(&g_perf_tls);
     g_perf_real_get_tex_image(target, level, fmt, type, pixels);
 }

@@ -135,10 +135,13 @@ static int quads_mdi_logged;
  * glDrawPixels 等仍未覆盖（见 review M1）；1.15/1.16 jar 本身无 glDrawElements。
  * GL 调用在同一 context 线程串行执行，故普通 int 足够（与 guard 其它全局状态一致）。 */
 static int quads_draw_dirty;
+static _Thread_local int quads_in_begin = 0;
+static _Thread_local int quads_compiling_list = 0;
 static inline void quads_note_draw(void) {
     quads_draw_dirty = 1;
 #ifdef MEOW_PERF_HOOKS
-    perf_note_draw_to_fbo();
+    /* glBegin/glEnd 之间禁止 glClearBufferfv/glBindFramebuffer/GL 查询；perf 必须在 Begin 前或 End 后做。 */
+    if (!quads_in_begin && !quads_compiling_list) perf_note_draw_to_fbo();
 #endif
 }
 static inline int quads_take_draw_dirty(void) {
@@ -172,7 +175,9 @@ typedef struct {
     size_t elem_cmds_cap;
 } QuadsMdiState;
 static _Thread_local QuadsMdiState quads_mdi;
-static int quads_allow_prog_draw = 1;
+/* 单次 glDrawArrays(GL_QUADS) 在 prog!=0 时默认不转换（保持 1.15/1.16 既有行为）；
+ * MEOW_GL_QUADS_PROG=1 才启用（6 个索引三角形会改变 gl_VertexID/gl_BaseVertex 等语义）。 */
+static int quads_allow_prog_draw = 0;
 static int quads_stats_enabled = 0;
 static unsigned long long quads_stat_draw_conv, quads_stat_draw_prog_conv, quads_stat_draw_orig;
 static unsigned long long quads_stat_mdi_calls, quads_stat_mdi_draws, quads_stat_gl_queries;
@@ -308,15 +313,9 @@ static int quads_vao_cache_get(const QuadsThreadCache *c, unsigned vao, unsigned
 static void quads_vao_cache_invalidate_ebo(QuadsThreadCache *c, unsigned buf) {
     for (unsigned i = 0; i < QUADS_VAO_CACHE_SLOTS; ++i) {
         if (c->vao_ebo[i].valid && c->vao_ebo[i].ebo == buf) {
-            c->vao_ebo[i].ebo = 0;
+            /* 非当前 VAO 的 EBO 附着不会被 GL 的 glDeleteBuffers 解除；只能用“未知”而不是 0。 */
+            c->vao_ebo[i].valid = 0;
         }
-    }
-}
-
-static void quads_vao_cache_invalidate_vao(QuadsThreadCache *c, unsigned vao) {
-    unsigned slot = vao % QUADS_VAO_CACHE_SLOTS;
-    if (c->vao_ebo[slot].valid && c->vao_ebo[slot].vao == vao) {
-        c->vao_ebo[slot].valid = 0;
     }
 }
 
@@ -376,6 +375,12 @@ static void *quads_current_context(void) {
 #else
     return NULL;
 #endif
+}
+
+/* 镜像缓存只对创建它的 context 有效；别的 context 上的状态调用不得改本 context 的缓存。 */
+static int quads_cache_context_ok(QuadsThreadCache *c) {
+    if (c->ctx == NULL) return 0;
+    return quads_current_context() == c->ctx;
 }
 
 /* 影子缓冲/跟踪状态按 EGLContext 隔离：某次 hook 发现当前 context 变了就先清空旧状态，
@@ -612,10 +617,12 @@ static unsigned quads_ensure_temp_ebo(int pv_first, int use_short) {
 }
 
 static void quads_draw(unsigned mode, int first, int count) {
-    quads_note_draw();
+    /* fbo_drawn 由 perf_note_draw_to_fbo 记录；这里有资格决定“本帧首个全屏 draw”的
+     * only-glDrawArrays 入口必须在校验前检查，故先做 before 检查，再登记已绘制。 */
 #ifdef MEOW_PERF_HOOKS
     perf_before_fullscreen_draw(mode, first, count);
 #endif
+    quads_note_draw();
     void *ctx = NULL;
     int pv_first = mode == 7 ? quads_select_mode(first, count, &ctx) : -1;
     if (pv_first < 0) {
@@ -1226,7 +1233,7 @@ static void quads_multi_draw_arrays_indirect(unsigned mode, const void *indirect
 static void quads_track_bind_buffer(unsigned target, unsigned buffer) {
     if (target == 0x8893) {
         QuadsThreadCache *c = &quads_tls;
-        if (c->ctx != NULL) {
+        if (quads_cache_context_ok(c)) {
             c->ebo_zero = (unsigned char)(buffer == 0);
             c->dirty_mask = (unsigned char)(c->dirty_mask & (unsigned char)~QUADS_DIRTY_EBO);
             if (c->cur_vao_known) {
@@ -1262,7 +1269,7 @@ static void quads_hook_bind_buffer_arb(unsigned target, unsigned buffer) {
 }
 static void quads_hook_bind_vao(unsigned array) {
     QuadsThreadCache *c = &quads_tls;
-    if (c->ctx != NULL) {
+    if (quads_cache_context_ok(c)) {
         c->cur_vao = array;
         c->cur_vao_known = 1;
         unsigned cached_ebo = 0;
@@ -1280,7 +1287,7 @@ static void quads_hook_bind_vao(unsigned array) {
 }
 static void quads_hook_vao_ebo(unsigned vaobj, unsigned buffer) {
     QuadsThreadCache *c = &quads_tls;
-    if (c->ctx != NULL) {
+    if (quads_cache_context_ok(c)) {
         quads_vao_cache_set(c, vaobj, buffer);
         if (!c->cur_vao_known || c->cur_vao == vaobj) {
             quads_mark_dirty_bits(QUADS_DIRTY_EBO);
@@ -1303,18 +1310,16 @@ static void quads_hook_delete_buffers_arb(int n, const unsigned *buffers) {
     quads_real_delete_buffers_arb(n, buffers);
 }
 static void quads_hook_delete_vaos(int n, const unsigned *arrays) {
-    if (n > 0 && arrays) {
-        for (int i = 0; i < n; ++i) {
-            if (arrays[i]) quads_vao_cache_invalidate_vao(&quads_tls, arrays[i]);
-        }
+    if (n > 0 && arrays != NULL) {
+        /* 删除 VAO 会让该名字的缓存立即失效；为覆盖当前/其他槽位与名字复用，直接清整张缓存。 */
+        quads_vao_cache_clear(&quads_tls);
+        quads_mark_dirty_bits(QUADS_DIRTY_EBO);
     }
-    quads_tls.cur_vao_known = 0;
-    quads_mark_dirty_bits(QUADS_DIRTY_EBO);
     quads_real_delete_vaos(n, arrays);
 }
 static void quads_mirror_use_program(unsigned program) {
     QuadsThreadCache *c = &quads_tls;
-    if (c->ctx != NULL && c->prog_ok) {
+    if (quads_cache_context_ok(c) && c->prog_ok) {
         c->cur_prog = program;
         c->dirty_mask = (unsigned char)(c->dirty_mask & (unsigned char)~QUADS_DIRTY_PROG);
         if (c->dirty_mask == 0) quads_recompute_safe(c);
@@ -1391,11 +1396,21 @@ static void quads_hook_provoking_ext(unsigned mode) {
     quads_real_provoking_ext(mode);
 }
 static void quads_hook_new_list(unsigned list, unsigned mode) {
+    quads_compiling_list = (list != 0 && mode == 0x1300u /* GL_COMPILE */) ? 1 : 0;
+#ifdef MEOW_PERF_HOOKS
+    /* 显示列表回放绕过 guard；perf 不能安全跟踪，观察到创建即永久停用 perf 优化。 */
+    if (list != 0) perf_note_display_list();
+#endif
     quads_mark_dirty_bits(QUADS_DIRTY_LIST_RM);
     quads_real_new_list(list, mode);
 }
 static void quads_hook_end_list(void) {
-    quads_mark_dirty_bits(QUADS_DIRTY_LIST_RM);
+    quads_compiling_list = 0;
+    /* 编译期只记录、不执行状态设置；列表回放时 glCallList 也会置脏。结束编译后全量重新探测。 */
+    quads_mark_dirty();
+    quads_vao_cache_clear(&quads_tls);
+    quads_mdi.shadow_valid = 0;
+    quads_mdi.elem_cache_valid = 0;
     quads_real_end_list();
 }
 static void quads_hook_call_list(unsigned list) {
@@ -1475,10 +1490,18 @@ static int quads_enabled(void) {
 /* 仅在守卫构造期调用一次。未启用或依赖不完整时保留原函数指针。 */
 static void quads_init(void) {
     quads_draw_dirty = 0;
+    quads_in_begin = 0;
+    quads_compiling_list = 0;
+    quads_allow_prog_draw = 0;
     if (!quads_enabled()) return;
     {
         const char *qp = getenv("MEOW_GL_QUADS_PROG");
-        quads_allow_prog_draw = (qp != NULL && strcmp(qp, "0") == 0) ? 0 : 1;
+        quads_allow_prog_draw = quads_env_is("MEOW_GL_QUADS_PROG", "1");
+        if (qp != NULL && qp[0] != '\0' && !quads_env_is("MEOW_GL_QUADS_PROG", "0") &&
+            !quads_env_is("MEOW_GL_QUADS_PROG", "1")) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                         "guard: MEOW_GL_QUADS_PROG=%{public}s ignored (use 1/0; default 0)", qp);
+        }
         quads_stats_enabled = quads_env_is("MEOW_GL_QUADS_STATS", "1");
     }
 
@@ -1649,13 +1672,14 @@ static void quads_hook_multi_draw_elements_indirect(unsigned mode, unsigned type
     quads_real_multi_draw_elements_indirect(mode, type, indirect, drawcount, stride);
 }
 static void quads_hook_begin(unsigned mode) {
-    quads_mark_dirty();
+    /* 在 Begin 之前做 perf/pending 处理；Begin 内再触发的 glCallList 由 quads_in_begin 拦住。 */
+    quads_note_draw();
+    quads_in_begin = 1;
     quads_real_begin(mode);
 }
 static void quads_hook_end(void) {
-    quads_mark_dirty();
-    quads_note_draw();
     quads_real_end();
+    quads_in_begin = 0;
 }
 
 static GlProc quads_wrap(const char *name, GlProc real) {
