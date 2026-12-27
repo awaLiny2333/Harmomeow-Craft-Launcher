@@ -4,12 +4,17 @@
  * Covers the three GLv4 shader-source workarounds and the safety boundaries:
  *   - Iris 1.4.5 centerDepth scalar out float -> out vec4
  *   - Spheremap decode f>4 guard only in vec3-returning functions
- *   - legacy #version 110/120 flat/noperspective varying ->
+ *   - legacy #version 110/120 flat/noperspective varying or GL_EXT_gpu_shader4
+ *     texture built-ins (full extension surface incl. the *Lod lookups it
+ *     unlocks in fragment shaders) ->
  *     `#extension GL_EXT_gpu_shader4 : enable`
+ *   - GL_ARB_shader_texture_lod-aware *Lod-only gating (declined when ARB is
+ *     enabled/required) plus trigger/skip diagnostics in MeowShaderRewrite
  *   - comments stripped for matching but preserved in output
  *   - all matching vec3 functions rewritten; non-vec3 / inner-block skipped
  *   - header injection boundaries (versions, ES, directives, identifiers,
- *     flat out/in, centroid, existing extension directives, line numbering)
+ *     flat out/in, centroid, existing extension directives, line numbering,
+ *     raw preprocessor directives skipped by design, preprocessed-source shape)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,9 +62,12 @@ static MeowShaderRewrite run_flags(const char *src, int fix_scalar, int fix_nan,
     if (out.data != NULL) {
         CHECK(out.len == strlen(out.data), "out.len excludes NUL");
     } else {
+        /* Unchanged results keep payload fields zeroed; gpu4_trigger/gpu4_skip/
+         * gpu4_first_builtin may carry diagnostics and are asserted by the
+         * dedicated tests below. */
         CHECK(out.len == 0 && out.scalar_promoted == 0 && out.nan_guards == 0 &&
                   out.gpu4_ext == 0 && out.gpu4_mode == 0,
-              "unchanged result is zeroed");
+              "unchanged payload is zeroed");
     }
     return out;
 }
@@ -98,6 +106,134 @@ static void check_gpu4_unchanged(const char *label, const char *src) {
     }
 }
 
+/* The 11 pre-existing absolute-LOD names that ARB_shader_texture_lod also
+ * unlocks in fragment shaders (unsuffixed). EXT_gpu_shader4 injection is
+ * declined for a Lod-only trigger when that ARB extension is enabled/required. */
+static const char *const kArbLodTextureNames[] = {
+    "shadow1DLod",
+    "shadow1DProjLod",
+    "shadow2DLod",
+    "shadow2DProjLod",
+    "texture1DLod",
+    "texture1DProjLod",
+    "texture2DLod",
+    "texture2DProjLod",
+    "texture3DLod",
+    "texture3DProjLod",
+    "textureCubeLod",
+};
+
+static int test_is_arb_lod_name(const char *name) {
+    for (size_t i = 0;
+         i < sizeof(kArbLodTextureNames) / sizeof(kArbLodTextureNames[0]); i++) {
+        if (strcmp(name, kArbLodTextureNames[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* `name(s)` in a minimal #version 120 fragment shader must be recognized as a
+ * GL_EXT_gpu_shader4 texture built-in. The rewriter is lexical, so arguments
+ * are not type-checked; realistic shapes are covered separately below. */
+static void check_gpu4_ext_builtin(const char *name) {
+    char src[512];
+    char label[128];
+    int n = snprintf(src, sizeof(src),
+                     "#version 120\nuniform sampler2D s;\n"
+                     "void main() { gl_FragColor = %s(s); }\n", name);
+    int l = snprintf(label, sizeof(label),
+                     "gpu4 EXT_gpu_shader4 builtin %s accepted", name);
+    if (n <= 0 || (size_t)n >= sizeof(src) ||
+        l <= 0 || (size_t)l >= sizeof(label)) {
+        CHECK(0, "EXT builtin fixture fits");
+        return;
+    }
+    MeowShaderRewrite r = run_flags(src, 1, 1, 1);
+    int want_trigger = test_is_arb_lod_name(name)
+        ? MEOW_GPU4_TRIGGER_LOD_ONLY : MEOW_GPU4_TRIGGER_BUILTIN;
+    CHECK(r.data != NULL && r.gpu4_ext == 1 && r.gpu4_mode == 3 &&
+              r.gpu4_trigger == want_trigger &&
+              r.gpu4_skip == MEOW_GPU4_SKIP_NONE &&
+              strcmp(r.gpu4_first_builtin, name) == 0,
+          label);
+    if (r.data != NULL) {
+        meow_shader_rewrite_free(&r);
+    }
+}
+
+/* A name that is not an EXT_gpu_shader4 texture built-in must not trigger. */
+static void check_gpu4_non_ext_builtin(const char *name) {
+    char src[512];
+    char label[128];
+    int n = snprintf(src, sizeof(src),
+                     "#version 120\nuniform sampler2D s;\n"
+                     "void main() { gl_FragColor = %s(s); }\n", name);
+    int l = snprintf(label, sizeof(label),
+                     "gpu4 non-EXT_gpu_shader4 name %s untouched", name);
+    if (n <= 0 || (size_t)n >= sizeof(src) ||
+        l <= 0 || (size_t)l >= sizeof(label)) {
+        CHECK(0, "non-EXT fixture fits");
+        return;
+    }
+    check_gpu4_unchanged(label, src);
+}
+
+/* Realistic statement shapes for the newly covered families (array/rect/cube/
+ * Offset/LodOffset/Grad/GradOffset, standalone calls, initializers). */
+static void check_gpu4_ext_call(const char *label, const char *call) {
+    char src[512];
+    int n = snprintf(src, sizeof(src),
+                     "#version 120\n"
+                     "uniform sampler2D s;\nuniform sampler2DArray sa;\n"
+                     "void main() {\n    %s;\n}\n", call);
+    if (n <= 0 || (size_t)n >= sizeof(src)) {
+        CHECK(0, label);
+        return;
+    }
+    MeowShaderRewrite r = run_flags(src, 1, 1, 1);
+    CHECK(r.data != NULL && r.gpu4_ext == 1, label);
+    if (r.data != NULL) {
+        meow_shader_rewrite_free(&r);
+    }
+}
+
+/* Assert an unchanged result was declined for a specific diagnostics reason. */
+static void check_gpu4_skip_meta(const char *label, const char *src,
+                                 int want_skip, int want_trigger,
+                                 const char *want_first) {
+    char detail[256];
+    snprintf(detail, sizeof(detail), "%s [skip=%d trigger=%d first=%s]",
+             label, want_skip, want_trigger, want_first);
+    MeowShaderRewrite r = run_flags(src, 1, 1, 1);
+    CHECK(r.data == NULL, label);
+    CHECK(r.gpu4_skip == want_skip && r.gpu4_trigger == want_trigger &&
+              strcmp(r.gpu4_first_builtin, want_first) == 0,
+          detail);
+    if (r.data != NULL) {
+        meow_shader_rewrite_free(&r);
+    }
+}
+
+/* Assert an injected result reports the expected trigger classification and
+ * earliest effective builtin name. */
+static void check_gpu4_trigger_meta(const char *label, const char *src,
+                                    int want_trigger, const char *want_first) {
+    char detail[256];
+    snprintf(detail, sizeof(detail), "%s [trigger=%d first=%s]",
+             label, want_trigger, want_first);
+    MeowShaderRewrite r = run_flags(src, 1, 1, 1);
+    CHECK(r.data != NULL && r.gpu4_ext == 1 &&
+              r.gpu4_mode >= 1 && r.gpu4_mode <= 3 &&
+              r.gpu4_skip == MEOW_GPU4_SKIP_NONE &&
+              r.gpu4_trigger == want_trigger &&
+              strcmp(r.gpu4_first_builtin, want_first) == 0,
+          detail);
+    if (r.data != NULL) {
+        meow_shader_rewrite_free(&r);
+    }
+}
+
 static const char kCenterDepth[] =
     "#version 150 compatibility\n"
     "uniform sampler2D depth;\n"
@@ -127,6 +263,180 @@ static const char kChocapicDecode[] =
     "    return n;\n"
     "}\n"
     "void main() { gl_FragColor = vec4(decode(gl_TexCoord[0].xy), 1.0); }\n";
+
+/* Every texture built-in name that GL_EXT_gpu_shader4 adds or unlocks, per the
+ * Khronos EXT_gpu_shader4 spec: the "Add the following new texture lookup
+ * functions" section (texelFetch/textureSize/Array/rect/shadowCube plus the
+ * Offset/LodOffset/Grad/GradOffset families) and the 11 pre-existing
+ * absolute-LOD lookups that the extension allows in fragment shaders.
+ * Mirrors kGpu4Builtins in meowglshader.c. */
+static const char *const kExtGpu4TextureBuiltins[] = {
+    "shadow1DArray",
+    "shadow1DArrayGrad",
+    "shadow1DArrayGradOffset",
+    "shadow1DArrayLod",
+    "shadow1DArrayLodOffset",
+    "shadow1DArrayOffset",
+    "shadow1DGrad",
+    "shadow1DGradOffset",
+    "shadow1DLod",
+    "shadow1DLodOffset",
+    "shadow1DOffset",
+    "shadow1DProjGrad",
+    "shadow1DProjGradOffset",
+    "shadow1DProjLod",
+    "shadow1DProjLodOffset",
+    "shadow1DProjOffset",
+    "shadow2DArray",
+    "shadow2DArrayGrad",
+    "shadow2DArrayGradOffset",
+    "shadow2DArrayOffset",
+    "shadow2DGrad",
+    "shadow2DGradOffset",
+    "shadow2DLod",
+    "shadow2DLodOffset",
+    "shadow2DOffset",
+    "shadow2DProjGrad",
+    "shadow2DProjGradOffset",
+    "shadow2DProjLod",
+    "shadow2DProjLodOffset",
+    "shadow2DProjOffset",
+    "shadow2DRectGrad",
+    "shadow2DRectGradOffset",
+    "shadow2DRectOffset",
+    "shadow2DRectProjGrad",
+    "shadow2DRectProjGradOffset",
+    "shadow2DRectProjOffset",
+    "shadowCube",
+    "shadowCubeGrad",
+    "texelFetch1D",
+    "texelFetch1DArray",
+    "texelFetch1DArrayOffset",
+    "texelFetch1DOffset",
+    "texelFetch2D",
+    "texelFetch2DArray",
+    "texelFetch2DArrayOffset",
+    "texelFetch2DOffset",
+    "texelFetch2DRect",
+    "texelFetch2DRectOffset",
+    "texelFetch3D",
+    "texelFetch3DOffset",
+    "texelFetchBuffer",
+    "texture1DArray",
+    "texture1DArrayGrad",
+    "texture1DArrayGradOffset",
+    "texture1DArrayLod",
+    "texture1DArrayLodOffset",
+    "texture1DArrayOffset",
+    "texture1DGrad",
+    "texture1DGradOffset",
+    "texture1DLod",
+    "texture1DLodOffset",
+    "texture1DOffset",
+    "texture1DProjGrad",
+    "texture1DProjGradOffset",
+    "texture1DProjLod",
+    "texture1DProjLodOffset",
+    "texture1DProjOffset",
+    "texture2DArray",
+    "texture2DArrayGrad",
+    "texture2DArrayGradOffset",
+    "texture2DArrayLod",
+    "texture2DArrayLodOffset",
+    "texture2DArrayOffset",
+    "texture2DGrad",
+    "texture2DGradOffset",
+    "texture2DLod",
+    "texture2DLodOffset",
+    "texture2DOffset",
+    "texture2DProjGrad",
+    "texture2DProjGradOffset",
+    "texture2DProjLod",
+    "texture2DProjLodOffset",
+    "texture2DProjOffset",
+    "texture2DRectGrad",
+    "texture2DRectGradOffset",
+    "texture2DRectOffset",
+    "texture2DRectProjGrad",
+    "texture2DRectProjGradOffset",
+    "texture2DRectProjOffset",
+    "texture3DGrad",
+    "texture3DGradOffset",
+    "texture3DLod",
+    "texture3DLodOffset",
+    "texture3DOffset",
+    "texture3DProjGrad",
+    "texture3DProjGradOffset",
+    "texture3DProjLod",
+    "texture3DProjLodOffset",
+    "texture3DProjOffset",
+    "textureCubeGrad",
+    "textureCubeLod",
+    "textureSize1D",
+    "textureSize1DArray",
+    "textureSize2D",
+    "textureSize2DArray",
+    "textureSize2DRect",
+    "textureSize3D",
+    "textureSizeBuffer",
+    "textureSizeCube",
+};
+
+/* Names that must NOT be treated as GL_EXT_gpu_shader4 evidence: pre-existing
+ * core lookups (the extension keeps their names), ARB-suffixed
+ * ARB_shader_texture_lod functions, Proj variants of array lookups and
+ * cube/buffer offsets (not provided by EXT_gpu_shader4), and lookalikes. */
+static const char *const kNonExtGpu4TextureNames[] = {
+    "texture1D",
+    "texture1DProj",
+    "texture2D",
+    "texture2DProj",
+    "texture3D",
+    "texture3DProj",
+    "textureCube",
+    "texture2DRect",
+    "texture2DRectProj",
+    "shadow1D",
+    "shadow1DProj",
+    "shadow2D",
+    "shadow2DProj",
+    "shadow2DRect",
+    "shadow2DRectProj",
+    "texture1DGradARB",
+    "texture2DGradARB",
+    "texture2DProjGradARB",
+    "texture3DGradARB",
+    "textureCubeGradARB",
+    "shadow2DGradARB",
+    "texture2DLodARB",
+    "texture2DProjLodARB",
+    "texture3DLodARB",
+    "textureCubeLodARB",
+    "shadow2DLodARB",
+    "texture1DArrayGradARB",
+    "texture2DArrayProj",
+    "texture2DArrayProjLod",
+    "texture1DArrayProj",
+    "shadow1DArrayProj",
+    "shadow1DArrayProjLod",
+    "shadow2DArrayProj",
+    "shadow2DArrayLod",
+    "textureBuffer",
+    "textureCubeOffset",
+    "textureCubeLodOffset",
+    "textureCubeGradOffset",
+    "shadow1DArrayProjGrad",
+    "texture",
+    "texelFetch",
+    "TexelFetch2D",
+    "xtexture2DGrad",
+    "texture2DArrayOffsetExtra",
+    "texelFetch2DArrayShadow",
+    "textureSizeCubeArray",
+    "shadowCubeLod",
+    "texture1DLodProj",
+    "shadow1DArrayLodX",
+};
 
 int main(void) {
     /* 1. Iris 1.4.5 centerDepth: scalar -> vec4, comments ignored. */
@@ -677,9 +987,25 @@ int main(void) {
         check_gpu4_unchanged("gpu4 130 texelFetch2D untouched",
             "#version 130\n"
             "void main() { vec4 c = texelFetch2D(s, ivec2(0), 0); }\n");
-        check_gpu4_unchanged("gpu4 texture2DLod not EXT_gpu_shader4",
-            "#version 120\n"
-            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n");
+        /* texture2DLod is pre-existing GLSL 1.20 but restricted to vertex
+         * shaders; EXT_gpu_shader4 lifts that restriction (as does
+         * ARB_shader_texture_lod). With ARB absent, a fragment shader calling it
+         * needs the EXT extension; stage is not known from source text, so it
+         * is accepted whenever ARB is absent/disabled. */
+        {
+            MeowShaderRewrite lod_r = run_flags(
+                "#version 120\n"
+                "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+                1, 1, 1);
+            CHECK(lod_r.data != NULL && lod_r.gpu4_ext == 1 &&
+                      lod_r.gpu4_mode == 3 &&
+                      lod_r.gpu4_trigger == MEOW_GPU4_TRIGGER_LOD_ONLY &&
+                      lod_r.gpu4_skip == MEOW_GPU4_SKIP_NONE &&
+                      strcmp(lod_r.gpu4_first_builtin, "texture2DLod") == 0 &&
+                      contains(lod_r.data, "#extension GL_EXT_gpu_shader4 : enable\n"),
+                  "gpu4 fragment texture2DLod accepted (EXT_gpu_shader4 unlocks it)");
+            meow_shader_rewrite_free(&lod_r);
+        }
         check_gpu4_unchanged("gpu4 flat identifier blocks builtin injection",
             "#version 120\n"
             "float flat = 1.0;\n"
@@ -705,11 +1031,365 @@ int main(void) {
         meow_shader_rewrite_free(&r);
     }
 
+    /* 23. Expanded GL_EXT_gpu_shader4 texture built-in surface (F1): every
+     * name added/unlocked by the extension is accepted; unrelated names are
+     * not; raw preprocessor directives still decline by design (F2); and a
+     * preprocessed-source pack shape is rewritten in the comment slot (F3). */
+    {
+        const size_t n_ext = sizeof(kExtGpu4TextureBuiltins) /
+                             sizeof(kExtGpu4TextureBuiltins[0]);
+        CHECK(n_ext == 109, "EXT_gpu_shader4 texture name list covers full spec");
+        for (size_t i = 0; i < n_ext; i++) {
+            check_gpu4_ext_builtin(kExtGpu4TextureBuiltins[i]);
+        }
+
+        /* Realistic family call shapes (not just `name(s)`), including
+         * standalone statements and initializers. */
+        check_gpu4_ext_call("gpu4 texture2DArray accepted",
+            "gl_FragColor = texture2DArray(sa, vec3(0.0))");
+        check_gpu4_ext_call("gpu4 shadow2DArray accepted",
+            "gl_FragColor = shadow2DArray(sa, vec4(0.0))");
+        check_gpu4_ext_call("gpu4 texture2DOffset accepted",
+            "gl_FragColor = texture2DOffset(s, vec2(0.0), ivec2(0))");
+        check_gpu4_ext_call("gpu4 texture2DArrayGrad accepted",
+            "gl_FragColor = texture2DArrayGrad(sa, vec3(0.0), vec2(0.0), vec2(0.0))");
+        check_gpu4_ext_call("gpu4 shadow1DArrayGrad accepted",
+            "gl_FragColor = shadow1DArrayGrad(sa, vec3(0.0), 0.0, 0.0)");
+        check_gpu4_ext_call("gpu4 texture2DGradOffset accepted",
+            "gl_FragColor = texture2DGradOffset(s, vec2(0.0), vec2(0.0), vec2(0.0), ivec2(0))");
+        check_gpu4_ext_call("gpu4 texture2DRectGrad accepted",
+            "gl_FragColor = texture2DRectGrad(s, vec2(0.0), vec2(0.0), vec2(0.0))");
+        check_gpu4_ext_call("gpu4 shadowCube accepted",
+            "gl_FragColor = shadowCube(s, vec4(0.0))");
+        check_gpu4_ext_call("gpu4 texelFetch2DArray standalone call accepted",
+            "texelFetch2DArray(sa, ivec3(0), 0)");
+        check_gpu4_ext_call("gpu4 textureSize2DArray initializer accepted",
+            "ivec3 dims = textureSize2DArray(sa, 0)");
+        check_gpu4_ext_call("gpu4 texture2DLod fragment call accepted",
+            "gl_FragColor = texture2DLod(s, vec2(0.0), 0.0)");
+
+        /* Negative: names that are not EXT_gpu_shader4 texture built-ins. */
+        const size_t n_non = sizeof(kNonExtGpu4TextureNames) /
+                             sizeof(kNonExtGpu4TextureNames[0]);
+        CHECK(n_non == 49, "non-EXT negative name list matches README");
+        for (size_t i = 0; i < n_non; i++) {
+            check_gpu4_non_ext_builtin(kNonExtGpu4TextureNames[i]);
+        }
+
+        /* Conservative detection also holds for the new names. */
+        check_gpu4_unchanged("gpu4 user polyfill texture2DLod untouched",
+            "#version 120\n"
+            "vec4 texture2DLod(sampler2D s, vec2 p, float lod) { return vec4(0.0); }\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n");
+        check_gpu4_unchanged("gpu4 prototype-only texture2DArray untouched",
+            "#version 120\n"
+            "vec4 texture2DArray(sampler2DArray s, vec3 p);\n"
+            "void main() { gl_FragColor = texture2DArray(s, vec3(0.0)); }\n");
+        check_gpu4_unchanged("gpu4 variable named texture2DLod untouched",
+            "#version 120\n"
+            "void main() { float texture2DLod = 1.0; gl_FragColor = vec4(texture2DLod); }\n");
+        check_gpu4_unchanged("gpu4 member .texture2DArray() untouched",
+            "#version 120\n"
+            "void main() { vec4 c = obj.texture2DArray(s, vec3(0.0)); }\n");
+        check_gpu4_unchanged("gpu4 comment-only texture2DArray untouched",
+            "#version 120\n"
+            "// texture2DArray(s, vec3(0.0))\n"
+            "void main() {}\n");
+        check_gpu4_unchanged("gpu4 #pragma texture2DArray untouched",
+            "#version 120\n"
+            "#pragma opt texture2DArray(a, b)\n"
+            "void main() {}\n");
+        check_gpu4_unchanged("gpu4 130 texture2DLod untouched",
+            "#version 130\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n");
+        check_gpu4_unchanged("gpu4 ES 100 texture2DArray untouched",
+            "#version 100\n"
+            "void main() { gl_FragColor = texture2DArray(s, vec3(0.0)); }\n");
+        check_gpu4_unchanged("gpu4 existing enable + texture2DArray untouched",
+            "#version 120\n"
+            "#extension GL_EXT_gpu_shader4 : enable\n"
+            "void main() { gl_FragColor = texture2DArray(s, vec3(0.0)); }\n");
+
+        /* Raw/un-preprocessed pack sources are declined by design: Iris 1.4.5
+         * runs Jcpp before glShaderSource, so #define/#include/#if/#line never
+         * reach the guard on the target path (see meowglshader.c contract).
+         * They report skip=OTHER_PP for the guard's one-shot diagnostic. */
+        check_gpu4_skip_meta("gpu4 raw #include texture2DArray skipped by design",
+            "#version 120\n"
+            "#include \"/lib/settings.glsl\"\n"
+            "uniform sampler2DArray s;\n"
+            "void main() { gl_FragColor = texture2DArray(s, vec3(0.0)); }\n",
+            MEOW_GPU4_SKIP_OTHER_PP, MEOW_GPU4_TRIGGER_NONE, "");
+        check_gpu4_skip_meta("gpu4 raw #define texture2DLod skipped by design",
+            "#version 120\n"
+            "#define USE_LOD\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_OTHER_PP, MEOW_GPU4_TRIGGER_NONE, "");
+        check_gpu4_skip_meta("gpu4 raw #if texture2DGradOffset skipped by design",
+            "#version 120\n"
+            "#if 1\n"
+            "void main() { gl_FragColor = texture2DGradOffset(s, vec2(0.0), vec2(0.0), vec2(0.0), ivec2(0)); }\n"
+            "#endif\n",
+            MEOW_GPU4_SKIP_OTHER_PP, MEOW_GPU4_TRIGGER_NONE, "");
+        check_gpu4_skip_meta("gpu4 #line texture2DArray skipped by design",
+            "#version 120\n"
+            "#line 10\n"
+            "void main() { gl_FragColor = texture2DArray(s, vec3(0.0)); }\n",
+            MEOW_GPU4_SKIP_OTHER_PP, MEOW_GPU4_TRIGGER_NONE, "");
+
+        /* Preprocessed shape as delivered by Iris 1.4.5: generated comment on
+         * line 2, hoisted unrelated extension, macro-expanded settings and no
+         * #define/#include/#if left. Injection still uses the comment slot and
+         * preserves line count and the existing extension line. */
+        static const char kPreprocessedPack[] =
+            "#version 120\n"
+            "// Generated by glsl-transformer\n"
+            "#extension GL_ARB_texture_rectangle : enable\n"
+            "const int shadowMapResolution = 2048;\n"
+            "uniform sampler2D colortex4;\n"
+            "uniform sampler2DArray gaux1;\n"
+            "void main() {\n"
+            "    vec3 oldTex = texelFetch2D(colortex4, ivec2(gl_FragCoord.xy), 0).xyz;\n"
+            "    vec4 arr = texture2DArray(gaux1, vec3(gl_TexCoord[0].xy, 0.0));\n"
+            "    gl_FragData[0] = vec4(oldTex, arr.a);\n"
+            "}\n";
+        MeowShaderRewrite r = run_flags(kPreprocessedPack, 1, 1, 1);
+        CHECK(r.data != NULL && r.gpu4_ext == 1 && r.gpu4_mode == 1,
+              "gpu4 preprocessed pack shape injected in comment slot");
+        CHECK(contains(r.data,
+                       "#extension GL_EXT_gpu_shader4 : enable "
+                       "// Generated by glsl-transformer\n"),
+              "gpu4 preprocessed pack preserves generated comment");
+        CHECK(contains(r.data,
+                       "#extension GL_ARB_texture_rectangle : enable\n"),
+              "gpu4 preprocessed pack keeps hoisted unrelated extension");
+        CHECK(line_count(r.data) == line_count(kPreprocessedPack),
+              "gpu4 preprocessed pack preserves line count");
+        meow_shader_rewrite_free(&r);
+    }
+
+    /* 24. Review2 P2-1/P2-3: ARB-aware *Lod-only gating and trigger/skip
+     * classification exposed through MeowShaderRewrite for guard one-shot
+     * diagnostics. */
+    {
+        /* All 11 pre-existing *Lod names: ARB enabled -> declined, no EXT. */
+        for (size_t i = 0;
+             i < sizeof(kArbLodTextureNames) / sizeof(kArbLodTextureNames[0]); i++) {
+            char src[512];
+            char label[128];
+            int n = snprintf(src, sizeof(src),
+                             "#version 120\n"
+                             "#extension GL_ARB_shader_texture_lod : enable\n"
+                             "uniform sampler2D s;\n"
+                             "void main() { gl_FragColor = %s(s); }\n",
+                             kArbLodTextureNames[i]);
+            int l = snprintf(label, sizeof(label),
+                             "gpu4 ARB-enabled Lod-only %s declined",
+                             kArbLodTextureNames[i]);
+            if (n <= 0 || (size_t)n >= sizeof(src) ||
+                l <= 0 || (size_t)l >= sizeof(label)) {
+                CHECK(0, "ARB Lod fixture fits");
+                continue;
+            }
+            check_gpu4_skip_meta(label, src, MEOW_GPU4_SKIP_ARB_LOD,
+                                 MEOW_GPU4_TRIGGER_LOD_ONLY,
+                                 kArbLodTextureNames[i]);
+        }
+
+        check_gpu4_skip_meta("gpu4 ARB-required Lod-only declined",
+            "#version 120\n"
+            "#extension  GL_ARB_shader_texture_lod  :  require\n"
+            "void main() { gl_FragColor = textureCubeLod(s, vec3(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_ARB_LOD, MEOW_GPU4_TRIGGER_LOD_ONLY, "textureCubeLod");
+
+        /* ARB absent/disabled still injects for Lod-only. */
+        check_gpu4_trigger_meta("gpu4 ARB-absent Lod-only injects EXT",
+            "#version 120\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_TRIGGER_LOD_ONLY, "texture2DLod");
+        check_gpu4_trigger_meta("gpu4 ARB-disabled Lod-only injects EXT",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : disable\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_TRIGGER_LOD_ONLY, "texture2DLod");
+        check_gpu4_trigger_meta("gpu4 ARB-warn Lod-only injects EXT",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : warn\n"
+            "void main() { gl_FragColor = texture2DProjLod(s, vec3(0.0), 0.0); }\n",
+            MEOW_GPU4_TRIGGER_LOD_ONLY, "texture2DProjLod");
+        check_gpu4_trigger_meta("gpu4 unrelated ARB ext does not gate Lod",
+            "#version 120\n"
+            "#extension GL_ARB_texture_rectangle : enable\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_TRIGGER_LOD_ONLY, "texture2DLod");
+        check_gpu4_trigger_meta("gpu4 commented ARB extension does not gate Lod",
+            "#version 120\n"
+            "// #extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_TRIGGER_LOD_ONLY, "texture2DLod");
+
+        /* Last ARB directive wins, same as GL_EXT_gpu_shader4 state. */
+        check_gpu4_trigger_meta("gpu4 ARB enable then disable injects",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "#extension GL_ARB_shader_texture_lod : disable\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_TRIGGER_LOD_ONLY, "texture2DLod");
+        check_gpu4_skip_meta("gpu4 ARB disable then enable declines",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : disable\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_ARB_LOD, MEOW_GPU4_TRIGGER_LOD_ONLY, "texture2DLod");
+
+        /* Flat or non-Lod triggers still inject regardless of ARB. */
+        check_gpu4_trigger_meta("gpu4 flat-only classification",
+            "#version 120\n"
+            "flat varying vec4 color;\n"
+            "void main() {}\n",
+            MEOW_GPU4_TRIGGER_FLAT, "");
+        check_gpu4_trigger_meta("gpu4 ARB-enabled flat + Lod injects",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "flat varying vec4 color;\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_TRIGGER_FLAT, "texture2DLod");
+        check_gpu4_trigger_meta("gpu4 flat + builtin classification is flat",
+            "#version 120\n"
+            "flat varying vec4 color;\n"
+            "void main() { gl_FragColor = texelFetch2D(s, ivec2(0), 0); }\n",
+            MEOW_GPU4_TRIGGER_FLAT, "texelFetch2D");
+        check_gpu4_trigger_meta("gpu4 ARB-enabled texelFetch2D injects",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texelFetch2D(s, ivec2(0), 0); }\n",
+            MEOW_GPU4_TRIGGER_BUILTIN, "texelFetch2D");
+        check_gpu4_trigger_meta("gpu4 ARB-enabled texture2DArray injects",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texture2DArray(s, vec3(0.0)); }\n",
+            MEOW_GPU4_TRIGGER_BUILTIN, "texture2DArray");
+
+        /* Names that contain Lod but are not in the ARB-overlap set stay
+         * EXT-only (array Lod/LodOffset, unsuffixed Grad). */
+        check_gpu4_trigger_meta("gpu4 ARB-enabled texture2DArrayLod injects",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texture2DArrayLod(s, vec3(0.0), 0.0); }\n",
+            MEOW_GPU4_TRIGGER_BUILTIN, "texture2DArrayLod");
+        check_gpu4_trigger_meta("gpu4 ARB-enabled texture2DLodOffset injects",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texture2DLodOffset(s, vec2(0.0), 0.0, ivec2(0)); }\n",
+            MEOW_GPU4_TRIGGER_BUILTIN, "texture2DLodOffset");
+        check_gpu4_trigger_meta("gpu4 ARB-enabled unsuffixed Grad injects",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texture2DGrad(s, vec2(0.0), vec2(0.0), vec2(0.0)); }\n",
+            MEOW_GPU4_TRIGGER_BUILTIN, "texture2DGrad");
+
+        /* Mixed triggers: classification is BUILTIN; first_builtin is the
+         * earliest effective call in source order. */
+        check_gpu4_trigger_meta("gpu4 ARB-enabled non-Lod then Lod injects",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() {\n"
+            "    vec4 a = texelFetch2D(s, ivec2(0), 0);\n"
+            "    vec4 b = texture2DLod(s, vec2(0.0), 0.0);\n"
+            "    gl_FragColor = a + b;\n"
+            "}\n",
+            MEOW_GPU4_TRIGGER_BUILTIN, "texelFetch2D");
+        check_gpu4_trigger_meta("gpu4 ARB-enabled Lod then non-Lod first call",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() {\n"
+            "    vec4 b = texture2DLod(s, vec2(0.0), 0.0);\n"
+            "    vec4 a = texelFetch2D(s, ivec2(0), 0);\n"
+            "    gl_FragColor = a + b;\n"
+            "}\n",
+            MEOW_GPU4_TRIGGER_BUILTIN, "texture2DLod");
+
+        /* Version 110 is handled the same as 120. */
+        check_gpu4_trigger_meta("gpu4 version 110 new builtin injects",
+            "#version 110\n"
+            "uniform sampler2DArray sa;\n"
+            "void main() { gl_FragColor = texture2DArray(sa, vec3(0.0)); }\n",
+            MEOW_GPU4_TRIGGER_BUILTIN, "texture2DArray");
+        check_gpu4_skip_meta("gpu4 version 110 ARB Lod-only declined",
+            "#version 110\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_ARB_LOD, MEOW_GPU4_TRIGGER_LOD_ONLY, "texture2DLod");
+
+        /* Existing GL_EXT_gpu_shader4 directives and non-legacy versions do not
+         * produce skip diagnostics. */
+        check_gpu4_skip_meta("gpu4 existing enable + ARB Lod untouched",
+            "#version 120\n"
+            "#extension GL_EXT_gpu_shader4 : enable\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_NONE, MEOW_GPU4_TRIGGER_NONE, "");
+        check_gpu4_skip_meta("gpu4 existing disable + ARB Lod untouched",
+            "#version 120\n"
+            "#extension GL_EXT_gpu_shader4 : disable\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_NONE, MEOW_GPU4_TRIGGER_NONE, "");
+        check_gpu4_skip_meta("gpu4 130 raw define produces no skip diagnostic",
+            "#version 130\n"
+            "#define X 1\n"
+            "void main() { gl_FragColor = texture2D(s, vec2(0.0)); }\n",
+            MEOW_GPU4_SKIP_NONE, MEOW_GPU4_TRIGGER_NONE, "");
+
+        /* Raw/other pp skip takes priority over ARB Lod classification; a raw
+         * legacy source reports OTHER_PP even with no gpu4 trigger. */
+        check_gpu4_skip_meta("gpu4 raw preprocessor reason over ARB Lod",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "#define USE_LOD 1\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_OTHER_PP, MEOW_GPU4_TRIGGER_NONE, "");
+        check_gpu4_skip_meta("gpu4 #line + ARB Lod skip reason is raw pp",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "#line 5\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_OTHER_PP, MEOW_GPU4_TRIGGER_NONE, "");
+        check_gpu4_skip_meta("gpu4 raw #define without gpu4 trigger reports raw skip",
+            "#version 120\n"
+            "#define FOO 1\n"
+            "void main() { gl_FragColor = texture2D(s, vec2(0.0)); }\n",
+            MEOW_GPU4_SKIP_OTHER_PP, MEOW_GPU4_TRIGGER_NONE, "");
+        check_gpu4_skip_meta("gpu4 raw #define flat reports raw skip",
+            "#version 120\n"
+            "#define X flat\n"
+            "flat varying vec4 c;\n",
+            MEOW_GPU4_SKIP_OTHER_PP, MEOW_GPU4_TRIGGER_NONE, "");
+
+        /* Preprocessed ARB-enabled Lod-only source (comment slot) is declined. */
+        check_gpu4_skip_meta("gpu4 preprocessed ARB Lod-only declined",
+            "#version 120\n"
+            "// Generated by glsl-transformer\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "uniform sampler2D s;\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_ARB_LOD, MEOW_GPU4_TRIGGER_LOD_ONLY, "texture2DLod");
+
+        /* User polyfill only: no trigger, so no skip diagnostic. */
+        check_gpu4_skip_meta("gpu4 ARB-enabled Lod polyfill has no trigger",
+            "#version 120\n"
+            "#extension GL_ARB_shader_texture_lod : enable\n"
+            "vec4 texture2DLod(sampler2D s, vec2 p, float lod) { return vec4(0.0); }\n"
+            "void main() { gl_FragColor = texture2DLod(s, vec2(0.0), 0.0); }\n",
+            MEOW_GPU4_SKIP_NONE, MEOW_GPU4_TRIGGER_NONE, "");
+    }
+
     if (g_failures != 0) {
         fprintf(stderr, "%d/%d checks failed\n", g_failures, g_checks);
         return 1;
     }
-    printf("PASS: %d checks (Iris centerDepth + Spheremap decode + GL_EXT_gpu_shader4 rewrites)\n",
+    printf("PASS: %d checks (Iris centerDepth + Spheremap decode + "
+           "GL_EXT_gpu_shader4 full texture surface rewrites)\n",
            g_checks);
     return 0;
 }

@@ -14,16 +14,82 @@ static void *mock_current_ctx(void) { return mock_ctx; }
 enum { LOG_APP, LOG_INFO, LOG_WARN, LOG_DOMAIN };
 static const char LOG_TAG[]="MeowGlGuard";
 static int logs;
+static int progWarnLogs;
 static void OH_LOG_Print(int app,int level,int domain,const char *tag,const char *text, ...) {
     CHECK(app==LOG_APP && (level==LOG_INFO || level==LOG_WARN) && domain==LOG_DOMAIN && tag==LOG_TAG);
     if (level==LOG_INFO && strstr(text,"guard: GLv4 compatibility QUADS enabled")) ++logs;
+    if (level==LOG_WARN && strstr(text,"MEOW_GL_QUADS_PROG")) ++progWarnLogs;
 }
+
+#ifdef MEOW_PERF_HOOKS
+/* 最小 perf 桩：只记录调用、参数与顺序，不做任何 GL 操作；用于验证 QUADS→perf 集成。 */
+enum { PERF_CAT_MDI=0, PERF_CAT_FS_STRIP=1, PERF_CAT_QUADS=2, PERF_CAT_OTHER_DRAW=6 };
+enum {
+    PERF_EV_BEFORE_FS=1, PERF_EV_NOTE_DRAW, PERF_EV_DISPLAY_LIST,
+    PERF_EV_GPU_BEGIN, PERF_EV_GPU_END,
+    PERF_EV_REAL_DRAW, PERF_EV_REAL_BEGIN, PERF_EV_REAL_END,
+    PERF_EV_REAL_CALL_LIST, PERF_EV_REAL_NEW_LIST
+};
+enum { PERF_LOG_MAX = 256 };
+static int perfLog[PERF_LOG_MAX], perfLogCount, perfLogOverflow;
+static int perfBeforeFsCalls, perfNoteDrawCalls, perfDisplayListCalls;
+static int perfGpuBeginCalls, perfGpuEndCalls, perfLastGpuEnd;
+static int perfLastBeforeMode, perfLastBeforeFirst, perfLastBeforeCount;
+static int perfLastGpuCat, perfLastGpuCount;
+static int perfDrawSawBeforeFs, perfDrawSawNoteDraw, perfBeginSawNoteDraw;
+static int perfEndSawNoteDraw, perfCallListSawNoteDraw, perfNewListSawDisplay;
+static void perfRecordEvent(int ev) {
+    if (perfLogCount < PERF_LOG_MAX) perfLog[perfLogCount++]=ev;
+    else ++perfLogOverflow;
+}
+static int perfIndexOfEvent(int ev,int from) {
+    for (int i=from;i<perfLogCount;++i) if (perfLog[i]==ev) return i;
+    return -1;
+}
+static void perfReset(void) {
+    perfLogCount=perfLogOverflow=0;
+    perfBeforeFsCalls=perfNoteDrawCalls=perfDisplayListCalls=0;
+    perfGpuBeginCalls=perfGpuEndCalls=perfLastGpuEnd=0;
+    perfLastBeforeMode=perfLastBeforeFirst=perfLastBeforeCount=0;
+    perfLastGpuCat=perfLastGpuCount=0;
+    perfDrawSawBeforeFs=perfDrawSawNoteDraw=perfBeginSawNoteDraw=-1;
+    perfEndSawNoteDraw=perfCallListSawNoteDraw=perfNewListSawDisplay=-1;
+}
+static void perf_before_fullscreen_draw(unsigned mode,int first,int count) {
+    ++perfBeforeFsCalls; perfLastBeforeMode=(int)mode;
+    perfLastBeforeFirst=first; perfLastBeforeCount=count;
+    perfRecordEvent(PERF_EV_BEFORE_FS);
+}
+static void perf_note_draw_to_fbo(void) {
+    ++perfNoteDrawCalls; perfRecordEvent(PERF_EV_NOTE_DRAW);
+}
+static void perf_note_display_list(void) {
+    ++perfDisplayListCalls; perfRecordEvent(PERF_EV_DISPLAY_LIST);
+}
+static int perf_gpu_begin_ex(unsigned char cat,unsigned prog,int count) {
+    (void)prog;
+    ++perfGpuBeginCalls; perfLastGpuCat=(int)cat; perfLastGpuCount=count;
+    perfRecordEvent(PERF_EV_GPU_BEGIN);
+    return 1;
+}
+static void perf_gpu_end(int started) {
+    ++perfGpuEndCalls; perfLastGpuEnd=started; perfRecordEvent(PERF_EV_GPU_END);
+}
+static void perf_note_use_program(unsigned prog) { (void)prog; }
+static void perf_invalidate_prog_samplers(unsigned prog) { (void)prog; }
+static void perf_note_enable(unsigned cap,int on) { (void)cap; (void)on; }
+static void perf_note_pop_attrib(void) {}
+#endif
 #include "../../../libs/meowcraftlib/src/main/cpp/meowcraftbridge/meowglquads.h"
 
 static int state[65536], polyBack, omit, queries, lastKey, symbolCalls;
+/* 仅用于模拟按 GL 规范会被编译进显示列表、编译期不执行的状态命令（如 glUseProgram、
+ * glEnable）；glBindBuffer/glBindVertexArray 等绑定命令在 GL_COMPILE 期仍立即执行。 */
+static int recordOnly;
 static const char *version, *missing;
 static unsigned nextBufId = 100, boundEbo, boundArray, boundIndirect, boundCopyWrite, eboFailSize, eboUploads;
 static unsigned boundVao, vaoEboMap[64];
+static unsigned vaoEboCalls, delVaoCalls;
 static int mdiOrig, mdeiCalls, lastMdeiDc;
 static unsigned lastMdeiType;
 static uint32_t lastMdeiCmds[8][5];
@@ -140,16 +206,36 @@ static void delBufs(int n,const unsigned *ids) {
         if (boundEbo==ids[i]) { boundEbo=0; state[0x8895]=0; }
     }
 }
-static void useProg(unsigned p) { state[0x8b8d]=(int)p; }
-static void bindVao(unsigned v) { boundVao=v; boundEbo=v<64 ? vaoEboMap[v] : 0; state[0x8895]=(int)boundEbo; }
+static void useProg(unsigned p) { if (!recordOnly) state[0x8b8d]=(int)p; }
+static void bindVao(unsigned v) {
+    boundVao=v; boundEbo=v<64 ? vaoEboMap[v] : 0; state[0x8895]=(int)boundEbo;
+}
+static void vaoEboFn(unsigned vaobj,unsigned buffer) {
+    ++vaoEboCalls;
+    if (vaobj<64) vaoEboMap[vaobj]=buffer;
+    if (vaobj==boundVao) { boundEbo=buffer; state[0x8895]=(int)buffer; }
+}
+static void delVaosFn(int n,const unsigned *ids) {
+    ++delVaoCalls;
+    if (n<=0 || !ids) return;
+    for (int i=0;i<n;++i) {
+        unsigned id=ids[i];
+        if (id<64) vaoEboMap[id]=0;
+        if (boundVao==id) { boundVao=0; boundEbo=0; state[0x8895]=0; }
+    }
+}
 static void popAttribFn(void) {}
-static void enableCap(unsigned c) { if (c<65536 && state[c]!=-1234) state[c]=1; }
-static void disableCap(unsigned c) { if (c<65536 && state[c]!=-1234) state[c]=0; }
+static void enableCap(unsigned c) { if (!recordOnly && c<65536 && state[c]!=-1234) state[c]=1; }
+static void disableCap(unsigned c) { if (!recordOnly && c<65536 && state[c]!=-1234) state[c]=0; }
 
 static int orig, multiOrig, converted, expectedFirst, expectedN, expectEbo;
 static unsigned expectedMode;
 static const void *held16[2], *held32[2];
 static void draw(unsigned mode,int first,int n) {
+#ifdef MEOW_PERF_HOOKS
+    perfDrawSawBeforeFs=perfBeforeFsCalls; perfDrawSawNoteDraw=perfNoteDrawCalls;
+    perfRecordEvent(PERF_EV_REAL_DRAW);
+#endif
     CHECK(mode==expectedMode && first==expectedFirst && n==expectedN); ++orig;
 }
 static void multiDraw(unsigned mode,const int *first,const int *count,int drawcount) {
@@ -157,11 +243,47 @@ static void multiDraw(unsigned mode,const int *first,const int *count,int drawco
 }
 static void other(void) {}
 static int drawElemCalls, beginCalls, endCalls;
+static int beginSawDirty, beginSawInBegin, endSawDirty, endSawInBegin;
+static int newListCalls, endListCalls;
+static unsigned lastNewList, lastNewListMode;
+#ifdef MEOW_PERF_HOOKS
+static int callListCalls;
+static unsigned lastCallList;
+#endif
 static void drawElemMock(unsigned mode,int count,unsigned type,const void *idx) {
     CHECK(mode==4 && count==6 && type==0x1405 && idx==(const void *)0x1234); ++drawElemCalls;
 }
-static void beginMock(unsigned mode) { CHECK(mode==7); ++beginCalls; }
-static void endMock(void) { ++endCalls; }
+static void beginMock(unsigned mode) {
+    CHECK(mode==7); ++beginCalls;
+    beginSawDirty=quads_draw_dirty; beginSawInBegin=quads_in_begin;
+#ifdef MEOW_PERF_HOOKS
+    perfBeginSawNoteDraw=perfNoteDrawCalls;
+    perfRecordEvent(PERF_EV_REAL_BEGIN);
+#endif
+}
+static void endMock(void) {
+    ++endCalls;
+    endSawDirty=quads_draw_dirty; endSawInBegin=quads_in_begin;
+#ifdef MEOW_PERF_HOOKS
+    perfEndSawNoteDraw=perfNoteDrawCalls;
+    perfRecordEvent(PERF_EV_REAL_END);
+#endif
+}
+static void newListFn(unsigned list,unsigned mode) {
+    ++newListCalls; lastNewList=list; lastNewListMode=mode;
+#ifdef MEOW_PERF_HOOKS
+    perfNewListSawDisplay=perfDisplayListCalls;
+    perfRecordEvent(PERF_EV_REAL_NEW_LIST);
+#endif
+}
+static void endListFn(void) { ++endListCalls; }
+#ifdef MEOW_PERF_HOOKS
+static void callListFn(unsigned list) {
+    ++callListCalls; lastCallList=list;
+    perfCallListSawNoteDraw=perfNoteDrawCalls;
+    perfRecordEvent(PERF_EV_REAL_CALL_LIST);
+}
+#endif
 static void range(unsigned mode,unsigned start,unsigned end,int n,unsigned type,const void *data,int base) {
     int useShort=expectedN<=QUADS_SHORT_MAX_VERTICES;
     CHECK(mode==4 && start==0 && end==(unsigned)expectedN-1 && n==expectedN/4*6);
@@ -235,8 +357,18 @@ static void start(const char *sw,int enabled) {
     mock_ctx=NULL; boundEbo=0; boundArray=0; boundIndirect=0; boundCopyWrite=0; boundVao=0;
     memset(vaoEboMap,0,sizeof(vaoEboMap));
     eboFailSize=0; eboUploads=0; mdiOrig=0; mdeiCalls=0; lastMdeiDc=0; lastMdeiType=0;
+    recordOnly=0; vaoEboCalls=0; delVaoCalls=0;
+    newListCalls=0; endListCalls=0; lastNewList=0; lastNewListMode=0;
+#ifdef MEOW_PERF_HOOKS
+    callListCalls=0; lastCallList=0;
+#endif
+    beginCalls=0; endCalls=0; drawElemCalls=0;
+    beginSawDirty=beginSawInBegin=endSawDirty=endSawInBegin=0;
+#ifdef MEOW_PERF_HOOKS
+    perfReset();
+#endif
     config("MEOW_GL_QUADS",sw); config("MEOWCRAFT_RENDERER",renderer); config("MEOWCRAFT_GL_PROFILE",profile);
-    orig=converted=queries=logs=0;
+    orig=converted=queries=logs=progWarnLogs=0;
     quads_init();
     entry=(QuadsDrawArrays)quads_wrap("glDrawArrays",(GlProc)draw);
     CHECK(entry==(enabled ? quads_draw : draw));
@@ -257,10 +389,17 @@ static void badState(int key,int bad) {
 }
 int main(int argc,char **argv) {
     CHECK(argc==2);
+    /* 清掉宿主可能预设的调优开关，确保默认值与 WARN 断言可复现。 */
+    config("MEOW_GL_QUADS_PROG",NULL);
+    config("MEOW_GL_QUADS_STATS",NULL);
     if (!strcmp(argv[1],"off")) {
         CHECK(!MEOW_QUADS_TARGET); start("1",0);
         CHECK(!quads_active()); CHECK(!quads_take_draw_dirty());
         call(7,0,4,0); CHECK(!queries && !symbolCalls);
+#ifdef MEOW_PERF_HOOKS
+        /* QUADS 关闭时不得触发任何 perf 钩子。 */
+        CHECK(!perfBeforeFsCalls && !perfNoteDrawCalls && !perfGpuBeginCalls && !perfDisplayListCalls);
+#endif
         puts("QUADS target-off PASS"); return 0;
     }
     CHECK(!strcmp(argv[1],"on") && MEOW_QUADS_TARGET);
@@ -277,6 +416,27 @@ int main(int argc,char **argv) {
     missing=NULL; recursive=1; start("1",0); recursive=0;
     start("1",1);
     CHECK(quads_active());
+    CHECK(quads_allow_prog_draw == 0); /* 单次 prog!=0 默认关闭 */
+    CHECK(progWarnLogs==0);
+    /* quads_init 先复位为 0；单次 program 绘制转换只接受显式 "1"，
+     * 未设/空/"0" 静默关闭，其余非空值关闭并打 WARN。 */
+    quads_allow_prog_draw=1; start("1",1); CHECK(quads_allow_prog_draw==0);
+    config("MEOW_GL_QUADS_PROG","1"); start("1",1);
+    CHECK(quads_allow_prog_draw==1 && progWarnLogs==0);
+    static const char *const prog_off[]={"0", "", "true", "01", " 1", "1 ", "1.0", "yes"};
+    for (unsigned i=0;i<sizeof prog_off/sizeof prog_off[0];++i) {
+        config("MEOW_GL_QUADS_PROG",prog_off[i]);
+        start("1",1);
+        CHECK(quads_allow_prog_draw==0);
+        /* start 会重置计数：无效非空值恰好打一条 WARN，空/"0" 不打。 */
+        CHECK(progWarnLogs == (prog_off[i][0]!='\0' && strcmp(prog_off[i],"0")!=0));
+    }
+    /* QUADS 未启用时不解析 PROG，也不打 PROG WARN；quads_init 仍会复位旧值。 */
+    quads_allow_prog_draw=1;
+    config("MEOW_GL_QUADS_PROG","true"); start("0",0);
+    CHECK(quads_allow_prog_draw==0 && progWarnLogs==0);
+    config("MEOW_GL_QUADS_PROG",NULL); start("1",1);
+    CHECK(quads_allow_prog_draw==0);
     CHECK(!quads_take_draw_dirty());
     quads_note_draw();
     CHECK(quads_take_draw_dirty());
@@ -289,8 +449,15 @@ int main(int argc,char **argv) {
     QuadsUIntFn hBegin=(QuadsUIntFn)quads_wrap("glBegin",(GlProc)beginMock);
     QuadsVoidFn hEnd=(QuadsVoidFn)quads_wrap("glEnd",(GlProc)endMock);
     CHECK(hBegin && hEnd && !quads_take_draw_dirty());
-    hBegin(7); CHECK(!quads_take_draw_dirty());
-    hEnd(); CHECK(beginCalls==1 && endCalls==1 && quads_take_draw_dirty());
+    /* Begin 前先登记 draw_dirty；Begin/End 不修改同步查询状态（不置 dirty_mask）。 */
+    quads_tls.dirty_mask=0;
+    hBegin(7);
+    CHECK(beginCalls==1 && beginSawDirty==1 && beginSawInBegin==1 && quads_in_begin==1);
+    CHECK(quads_take_draw_dirty());
+    CHECK(quads_tls.dirty_mask==0);
+    hEnd();
+    CHECK(beginCalls==1 && endCalls==1 && endSawDirty==0 && endSawInBegin==1);
+    CHECK(!quads_take_draw_dirty() && quads_in_begin==0 && quads_tls.dirty_mask==0);
     for (int i=0;i<65536;++i) state[i]=-1234;
     const int keys[]={0x9126,0xb33,0xc40,0x8e24,0x8b8d,0x825a,0xb40,0xb41,0x8f9d,0x8d69,0x8e4f,0x8e4c,0x8895};
     for (unsigned i=0;i<sizeof keys/sizeof keys[0];++i) state[keys[i]]=0;
@@ -308,7 +475,14 @@ int main(int argc,char **argv) {
     call(7,0,4,1); badState(0x8895,42); badState(0x8895,INT_MIN); call(7,3,8,1);
     call(7,INT_MAX-3,4,1); call(7,15,QUADS_SHORT_MAX_VERTICES,1); call(7,15,QUADS_MAX_VERTICES,1);
     badState(0x9126,1); badState(0xb33,9); badState(0xc40,0x1c01); badState(0xc40,0x1c02);
-    /* 默认 O2 开启（MEOW_GL_QUADS_PROG!=0）：prog!=0 也允许转换；关闭时才回退。 */
+    /* 默认关闭：prog!=0 单绘制回退；显式开启后才转换。 */
+    CHECK(quads_allow_prog_draw==0);
+    { int saved=state[0x8b8d]; state[0x8b8d]=11;
+      call(7,0,4,0);
+      quads_allow_prog_draw=1; call(7,0,4,1);
+      quads_allow_prog_draw=0; state[0x8b8d]=saved; }
+    /* O2 为显式 opt-in：本段单独打开；测试默认值已在上面断言为 0。 */
+    quads_allow_prog_draw=1;
     badState(0x8e24,1); badState(0x825a,3); badState(0xb40,0x1b01);
     { int saved=state[0x8b8d]; state[0x8b8d]=11; call(7,0,4,1);
       quads_allow_prog_draw=0; call(7,0,4,0); quads_allow_prog_draw=1; state[0x8b8d]=saved; }
@@ -588,7 +762,359 @@ int main(int argc,char **argv) {
         CHECK(mdeiCalls==m0+1 && mdiOrig==o0 && boundEbo==0 && boundIndirect==91);
         mock_ctx=&ctx1;
     }
+
+    /* ---- 评审修复回归：VAO 缓存生命周期、上下文镜像、显示列表与绘制脏位 ---- */
+    start("1",1);
+    QuadsDeleteFn hDelVao=(QuadsDeleteFn)quads_wrap("glDeleteVertexArrays",(GlProc)delVaosFn);
+    QuadsUInt2Fn hVaoEbo=(QuadsUInt2Fn)quads_wrap("glVertexArrayElementBuffer",(GlProc)vaoEboFn);
+    QuadsUInt2Fn hNewList=(QuadsUInt2Fn)quads_wrap("glNewList",(GlProc)newListFn);
+    QuadsVoidFn hEndList=(QuadsVoidFn)quads_wrap("glEndList",(GlProc)endListFn);
+    CHECK(hDelVao==(QuadsDeleteFn)quads_hook_delete_vaos);
+    CHECK(hVaoEbo==(QuadsUInt2Fn)quads_hook_vao_ebo);
+    CHECK(hNewList==(QuadsUInt2Fn)quads_hook_new_list && hEndList==(QuadsVoidFn)quads_hook_end_list);
+
+    /* (b) glDeleteVertexArrays 清空整张 VAO->EBO 缓存；空删除不得改动缓存；
+     * 删除期间未被镜像的 EBO 变化不得被陈旧 0 命中（探针 A）。 */
+    {
+        start("1",1);
+        int c1=11;
+        mock_ctx=&c1;
+        state[0x8b8d]=0; state[0x8895]=0;
+        expectEbo=1;
+        call(7,0,16,1);                 /* 建立 c->ctx；首绘时 cur_vao 未知 */
+        hBindVao(0);
+        call(7,0,16,1);                 /* 同步并缓存 vao0->EBO 0 */
+        CHECK(quads_tls.ctx==&c1 && quads_tls.cur_vao_known && quads_tls.cur_vao==0);
+        CHECK(quads_tls.vao_ebo[0].valid && quads_tls.vao_ebo[0].vao==0 && quads_tls.vao_ebo[0].ebo==0);
+        hVaoEbo(5,77);                  /* 其他槽位同样应随删除 VAO 失效 */
+        CHECK(quads_tls.vao_ebo[5].valid && quads_tls.vao_ebo[5].vao==5 && quads_tls.vao_ebo[5].ebo==77);
+        CHECK(quads_tls.dirty_mask==0);
+        unsigned char dm=quads_tls.dirty_mask;
+        hDelVao(0,NULL);                /* 合法空操作：不清缓存/当前 VAO/不置脏 */
+        hDelVao(3,NULL);
+        { unsigned dummy=12; hDelVao(0,&dummy); }
+        CHECK(delVaoCalls==3);
+        CHECK(quads_tls.cur_vao_known && quads_tls.cur_vao==0);
+        CHECK(quads_tls.vao_ebo[0].valid && quads_tls.vao_ebo[5].valid);
+        CHECK(quads_tls.dirty_mask==dm);
+        unsigned del9=9;
+        hDelVao(1,&del9);
+        CHECK(delVaoCalls==4);
+        CHECK(!quads_tls.cur_vao_known);
+        CHECK(!quads_tls.vao_ebo[0].valid && !quads_tls.vao_ebo[5].valid);
+        CHECK((quads_tls.dirty_mask & QUADS_DIRTY_EBO)!=0);
+        hBind(0x8893,42);               /* 真实 VAO0 的 EBO 变为 42，此时 cur_vao 未知 */
+        CHECK(!quads_tls.cur_vao_known && !quads_tls.vao_ebo[0].valid);
+        hBindVao(0);                    /* 重绑同名 VAO：必须未命中并重查，不能信旧 0 */
+        CHECK(quads_tls.cur_vao_known && quads_tls.cur_vao==0);
+        CHECK((quads_tls.dirty_mask & QUADS_DIRTY_EBO)!=0);
+        int o=orig,c=converted,q=queries;
+        expectedMode=7; expectedFirst=0; expectedN=16;
+        entry(7,0,16);                  /* 实际 EBO=42 -> 必须回退原调用且不动 EBO */
+        CHECK(orig==o+1 && converted==c && queries>q);
+        CHECK(boundEbo==42 && state[0x8895]==42);
+    }
+
+    /* (c) 删除 buffer 时，非当前 VAO 的缓存条目必须失效而不是写 0（探针 B）。 */
+    {
+        start("1",1);
+        int c1=21;
+        mock_ctx=&c1;
+        state[0x8b8d]=0; state[0x8895]=0;
+        expectEbo=1;
+        call(7,0,16,1);
+        hBindVao(0);
+        call(7,0,16,1);                 /* 缓存 vao0->0 */
+        hBindVao(3);
+        hBind(0x8893,77);               /* VAO3 附着 EBO 77；缓存 vao3->77 */
+        CHECK(quads_tls.vao_ebo[3].valid && quads_tls.vao_ebo[3].vao==3 && quads_tls.vao_ebo[3].ebo==77);
+        hVaoEbo(4,77);                  /* 另一非当前 VAO 也缓存 77 */
+        CHECK(vaoEboCalls==1);
+        CHECK(quads_tls.vao_ebo[4].valid && quads_tls.vao_ebo[4].vao==4 && quads_tls.vao_ebo[4].ebo==77);
+        hBindVao(0);                    /* 切回 VAO0：命中 vao0->0 */
+        CHECK(quads_tls.cur_vao==0 && quads_tls.ebo_zero==1);
+        CHECK(boundVao==0 && boundEbo==0 && state[0x8895]==0);
+        unsigned dead77=77;
+        hDel(1,&dead77);
+        CHECK(!quads_tls.vao_ebo[3].valid && !quads_tls.vao_ebo[4].valid);
+        CHECK(quads_tls.vao_ebo[0].valid && quads_tls.vao_ebo[0].ebo==0);
+        CHECK(boundEbo==0 && state[0x8895]==0);
+        hBindVao(3);                    /* 重绑 VAO3：实际 EBO=77，必须重查并回退 */
+        CHECK(quads_tls.cur_vao==3 && boundVao==3 && boundEbo==77 && state[0x8895]==77);
+        int o=orig,c=converted,q=queries;
+        expectedMode=7; expectedFirst=0; expectedN=16;
+        entry(7,0,16);
+        CHECK(orig==o+1 && converted==c && queries>q);
+        CHECK(boundEbo==77 && state[0x8895]==77);
+    }
+
+    /* (d) 别的 context 上的状态钩子不得改写本 context 缓存/清脏位；切回后必须重查（探针 E）。 */
+    {
+        start("1",1);
+        int c1=31,c2=32;
+        mock_ctx=&c1;
+        state[0x8b8d]=5; state[0x8895]=0;
+        expectEbo=0;
+        call(7,0,16,0);                 /* 首次同步：c->ctx=c1，cur_prog=5，回退 */
+        hBindVao(0);
+        hVaoEbo(7,33);
+        hBind(0x8893,0);                /* 同步 vao0->0，清 EBO 脏位 */
+        CHECK(quads_tls.ctx==&c1 && quads_tls.cur_prog==5 && quads_tls.cur_vao==0);
+        CHECK(quads_tls.cur_vao_known && quads_tls.ebo_zero==1 && quads_tls.dirty_mask==0);
+        CHECK(quads_tls.vao_ebo[0].valid && quads_tls.vao_ebo[0].ebo==0);
+        CHECK(quads_tls.vao_ebo[7].valid && quads_tls.vao_ebo[7].vao==7 && quads_tls.vao_ebo[7].ebo==33);
+        mock_ctx=&c2;
+        hUse(0);                        /* ctx2 的 program=0 不得覆盖 ctx1 的 cur_prog=5 */
+        CHECK(quads_tls.cur_prog==5 && (quads_tls.dirty_mask & QUADS_DIRTY_PROG)!=0);
+        CHECK(state[0x8b8d]==0);        /* 真实调用照常透传 */
+        hBind(0x8893,42);               /* ctx2 的 EBO=42 不得覆盖 ctx1 缓存/ebo_zero */
+        CHECK(quads_tls.ebo_zero==1 && quads_tls.cur_vao==0 && quads_tls.cur_vao_known);
+        CHECK(quads_tls.vao_ebo[0].valid && quads_tls.vao_ebo[0].ebo==0);
+        CHECK((quads_tls.dirty_mask & QUADS_DIRTY_EBO)!=0);
+        hBindVao(5);
+        CHECK(quads_tls.cur_vao==0 && quads_tls.cur_vao_known);
+        CHECK(!quads_tls.vao_ebo[5].valid && (quads_tls.dirty_mask & QUADS_DIRTY_EBO)!=0);
+        hVaoEbo(7,0);
+        CHECK(quads_tls.vao_ebo[7].valid && quads_tls.vao_ebo[7].ebo==33);
+        CHECK((quads_tls.dirty_mask & QUADS_DIRTY_EBO)!=0);
+        hVaoEbo(0,99);
+        CHECK(quads_tls.vao_ebo[0].valid && quads_tls.vao_ebo[0].ebo==0);
+        CHECK((quads_tls.dirty_mask & QUADS_DIRTY_EBO)!=0);
+        /* 回到 ctx1：恢复 ctx1 的真实状态；脏位必须迫使重查并回退。 */
+        mock_ctx=&c1;
+        state[0x8b8d]=5; state[0x8895]=0; boundVao=0; boundEbo=0; vaoEboMap[0]=0;
+        int o=orig,c=converted,q=queries;
+        expectedMode=7; expectedFirst=0; expectedN=16;
+        entry(7,0,16);
+        CHECK(orig==o+1 && converted==c && queries>q);
+        CHECK(quads_tls.cur_prog==5 && quads_tls.ebo_zero==1);
+        CHECK(boundEbo==0 && state[0x8895]==0);
+    }
+
+    /* 尚无当前 context（缓存未建立）时，钩子同样只置脏、不写缓存。 */
+    {
+        start("1",1);
+        mock_ctx=NULL;
+        state[0x8b8d]=5; state[0x8895]=0;
+        hUse(5);
+        hBind(0x8893,42);
+        hBindVao(3);
+        hVaoEbo(1,7);
+        CHECK(quads_tls.ctx==NULL && !quads_tls.cur_vao_known);
+        CHECK(!quads_tls.vao_ebo[0].valid && !quads_tls.vao_ebo[1].valid && !quads_tls.vao_ebo[3].valid);
+        CHECK((quads_tls.dirty_mask & (QUADS_DIRTY_PROG|QUADS_DIRTY_EBO)) ==
+              (QUADS_DIRTY_PROG|QUADS_DIRTY_EBO));
+    }
+
+    /* (e) GL_COMPILE：按规范只有状态命令被编译；glEndList 必须全量重查并清空 VAO/MDI 缓存。 */
+    {
+        /* 1) 编译 glEnable(GL_PRIMITIVE_RESTART) + glUseProgram 不改变实际状态；
+         *    实际 VAO1/EBO42；EndList 后首绘重查并回退，EBO 保持 42。 */
+        start("1",1);
+        int c1=41;
+        mock_ctx=&c1;
+        state[0x8b8d]=0; state[0x8895]=0; state[0x8f9d]=0;
+        expectEbo=1;
+        call(7,0,16,1);
+        hBindVao(1);
+        call(7,0,16,1);
+        hBind(0x8893,42);               /* 实际 VAO1 的 EBO=42 */
+        CHECK(quads_tls.cur_vao==1 && quads_tls.cur_vao_known);
+        CHECK(quads_tls.vao_ebo[1].valid && quads_tls.vao_ebo[1].vao==1 && quads_tls.vao_ebo[1].ebo==42);
+        CHECK(quads_tls.ebo_zero==0 && quads_tls.dirty_mask==0 && boundEbo==42 && state[0x8895]==42);
+        hNewList(5,0x1300);             /* GL_COMPILE */
+        CHECK(newListCalls==1 && lastNewList==5 && lastNewListMode==0x1300);
+        CHECK(quads_compiling_list==1);
+        CHECK((quads_tls.dirty_mask & QUADS_DIRTY_LIST_RM)!=0);
+        recordOnly=1;                   /* 仅 gate 被编译的状态命令；bind 立即执行 */
+        hEn(0x8F9D);                    /* glEnable(GL_PRIMITIVE_RESTART) 被编译 */
+        hUse(0);                        /* glUseProgram 被编译 */
+        recordOnly=0;
+        CHECK(state[0x8b8d]==0 && state[0x8f9d]==0);
+        CHECK(boundVao==1 && boundEbo==42 && state[0x8895]==42);
+        quads_mdi.shadow_valid=1; quads_mdi.elem_cache_valid=1;
+        hEndList();
+        CHECK(endListCalls==1 && quads_compiling_list==0);
+        CHECK(quads_tls.dirty_mask==QUADS_DIRTY_ALL);
+        CHECK(!quads_tls.cur_vao_known);
+        CHECK(!quads_tls.vao_ebo[0].valid && !quads_tls.vao_ebo[1].valid && !quads_tls.vao_ebo[2].valid);
+        CHECK(!quads_mdi.shadow_valid && !quads_mdi.elem_cache_valid);
+        int o=orig,c=converted,q=queries;
+        expectedMode=7; expectedFirst=0; expectedN=16;
+        entry(7,0,16);
+        CHECK(orig==o+1 && converted==c && queries>q);
+        CHECK(quads_tls.cur_prog==0 && quads_tls.ebo_zero==0 && quads_tls.dirty_mask==0);
+        CHECK(boundEbo==42 && state[0x8895]==42);
+
+        /* 2) 规范更正：glBindVertexArray/glBindBuffer 在 GL_COMPILE 期也立即执行，
+         *    不得按编译状态延迟/gate；EndList 仍清空缓存并强制重查。 */
+        start("1",1);
+        int c2=42;
+        mock_ctx=&c2;
+        state[0x8b8d]=0; state[0x8895]=0;
+        expectEbo=1;
+        call(7,0,16,1);
+        hBindVao(1);
+        call(7,0,16,1);
+        hBind(0x8893,42);
+        CHECK(boundVao==1 && boundEbo==42 && quads_tls.vao_ebo[1].valid && quads_tls.vao_ebo[1].ebo==42);
+        hNewList(12,0x1300);
+        CHECK(quads_compiling_list==1);
+        hBindVao(2);                    /* GL_COMPILE 期立即执行：切到 VAO2 */
+        hBind(0x8893,0);                /* 立即执行：VAO2 EBO=0 */
+        CHECK(quads_compiling_list==1);
+        CHECK(boundVao==2 && boundEbo==0 && state[0x8895]==0);
+        CHECK(quads_tls.cur_vao==2 && quads_tls.cur_vao_known);
+        CHECK(quads_tls.vao_ebo[2].valid && quads_tls.vao_ebo[2].vao==2 && quads_tls.vao_ebo[2].ebo==0);
+        quads_mdi.shadow_valid=1; quads_mdi.elem_cache_valid=1;
+        hEndList();
+        CHECK(quads_compiling_list==0 && quads_tls.dirty_mask==QUADS_DIRTY_ALL);
+        CHECK(!quads_tls.cur_vao_known && !quads_tls.vao_ebo[2].valid);
+        CHECK(!quads_mdi.shadow_valid && !quads_mdi.elem_cache_valid);
+        q=queries;
+        call(7,0,16,1);                 /* 实际 VAO2/EBO0：重查后转换 */
+        CHECK(queries>q);
+        CHECK(quads_tls.cur_prog==0 && quads_tls.ebo_zero==1 && quads_tls.dirty_mask==0);
+        CHECK(boundEbo==0 && state[0x8895]==0);
+
+        /* 3) GL_COMPILE_AND_EXECUTE / list 0 不置编译标志，但 EndList 仍全量作废。 */
+        quads_tls.dirty_mask=0;
+        quads_tls.cur_vao_known=1;
+        quads_tls.vao_ebo[6].valid=1; quads_tls.vao_ebo[6].vao=6; quads_tls.vao_ebo[6].ebo=55;
+        hNewList(11,0x1301);
+        CHECK(quads_compiling_list==0);
+        hEndList();
+        CHECK(quads_compiling_list==0 && quads_tls.dirty_mask==QUADS_DIRTY_ALL);
+        CHECK(!quads_tls.cur_vao_known && !quads_tls.vao_ebo[6].valid);
+        hNewList(0,0x1300);
+        CHECK(quads_compiling_list==0);
+        hEndList();
+
+        /* 4) PROG：实际 program=5、allow=1 下首绘转换；列表编译 glUseProgram(0) 后
+         *    EndList 必须重新查询 PROG；关闭 allow 后首绘须回退。 */
+        start("1",1);
+        int c3=43;
+        mock_ctx=&c3;
+        quads_allow_prog_draw=1;
+        state[0x8b8d]=5; state[0x8895]=0;
+        expectEbo=1;
+        call(7,0,16,1);
+        CHECK(quads_tls.cur_prog==5 && quads_tls.dirty_mask==0);
+        hNewList(6,0x1300);
+        CHECK(quads_compiling_list==1);
+        recordOnly=1; hUse(0); recordOnly=0;
+        CHECK(state[0x8b8d]==5);        /* 编译期 glUseProgram 未改变实际 program */
+        hEndList();
+        CHECK(quads_compiling_list==0 && quads_tls.dirty_mask==QUADS_DIRTY_ALL);
+        quads_allow_prog_draw=0;
+        o=orig; c=converted; q=queries;
+        expectedMode=7; expectedFirst=0; expectedN=16;
+        entry(7,0,16);
+        CHECK(orig==o+1 && converted==c && queries>q);
+        CHECK(quads_tls.cur_prog==5 && quads_tls.dirty_mask==0);
+        CHECK(boundEbo==0 && state[0x8895]==0);
+    }
+
+#ifdef MEOW_PERF_HOOKS
+    /* ---- perf 钩子集成回归（仅 -DMEOW_PERF_HOOKS 构建运行；桩不执行 GL）---- */
+    {
+        start("1",1);
+        QuadsUIntFn hCallList=(QuadsUIntFn)quads_wrap("glCallList",(GlProc)callListFn);
+        CHECK(hCallList==(QuadsUIntFn)quads_hook_call_list);
+
+        /* 1) quads_draw：perf_before_fullscreen_draw 必须先于 perf_note_draw_to_fbo。 */
+        int ctxP=51;
+        mock_ctx=&ctxP;
+        state[0x8b8d]=0; state[0x8895]=42; /* 非零 EBO -> 回退路径 */
+        expectEbo=0;
+        perfReset();
+        expectedMode=7; expectedFirst=0; expectedN=16;
+        entry(7,0,16);
+        CHECK(perfBeforeFsCalls==1 && perfNoteDrawCalls==1);
+        CHECK(perfLastBeforeMode==7 && perfLastBeforeFirst==0 && perfLastBeforeCount==16);
+        int iBefore=perfIndexOfEvent(PERF_EV_BEFORE_FS,0);
+        int iNote=perfIndexOfEvent(PERF_EV_NOTE_DRAW,0);
+        int iBegin=perfIndexOfEvent(PERF_EV_GPU_BEGIN,0);
+        int iReal=perfIndexOfEvent(PERF_EV_REAL_DRAW,0);
+        int iEnd=perfIndexOfEvent(PERF_EV_GPU_END,0);
+        CHECK(iBefore==0 && iNote==1 && iBegin==2 && iReal==3 && iEnd==4);
+        CHECK(perfDrawSawBeforeFs==1 && perfDrawSawNoteDraw==1);
+        CHECK(perfGpuBeginCalls==1 && perfGpuEndCalls==1 && perfLastGpuEnd==1);
+        CHECK(perfLastGpuCat==PERF_CAT_OTHER_DRAW && perfLastGpuCount==16);
+        CHECK(!perfLogOverflow);
+
+        /* 2) Begin 先于真实 glBegin 调 perf；Begin 内 glCallList/glEnd 不调 perf；
+         *    Begin 外的 glCallList 与裸 quads_note_draw 仍正常触发。 */
+        start("1",1);
+        perfReset();
+        hBegin(7);
+        CHECK(perfNoteDrawCalls==1 && perfBeforeFsCalls==0 && perfBeginSawNoteDraw==1);
+        CHECK(perfLogCount==2 && perfLog[0]==PERF_EV_NOTE_DRAW && perfLog[1]==PERF_EV_REAL_BEGIN);
+        CHECK(quads_in_begin==1);
+        hCallList(5);
+        CHECK(perfNoteDrawCalls==1 && perfCallListSawNoteDraw==1 && callListCalls==1 && lastCallList==5);
+        CHECK(perfLogCount==3 && perfLog[2]==PERF_EV_REAL_CALL_LIST);
+        quads_note_draw();              /* Begin 内直接 note 也必须跳过 perf */
+        CHECK(perfNoteDrawCalls==1);
+        hEnd();
+        CHECK(perfNoteDrawCalls==1 && perfEndSawNoteDraw==1);
+        CHECK(perfLogCount==4 && perfLog[3]==PERF_EV_REAL_END && quads_in_begin==0);
+        perfReset();
+        hCallList(6);
+        CHECK(perfNoteDrawCalls==1 && perfCallListSawNoteDraw==1 && callListCalls==2 && lastCallList==6);
+        CHECK(perfBeforeFsCalls==0 && perfLogCount==2 &&
+              perfLog[0]==PERF_EV_NOTE_DRAW && perfLog[1]==PERF_EV_REAL_CALL_LIST);
+        perfReset();
+        quads_note_draw();
+        CHECK(perfNoteDrawCalls==1 && quads_take_draw_dirty());
+        CHECK(perfLogCount==1 && perfLog[0]==PERF_EV_NOTE_DRAW);
+
+        /* 3) GL_COMPILE：quads_note_draw/glCallList 均跳过 perf；EndList 不补发 perf。 */
+        start("1",1);
+        perfReset();
+        hNewList(7,0x1300);
+        CHECK(quads_compiling_list==1 && perfDisplayListCalls==1 && perfNewListSawDisplay==1);
+        CHECK(perfLogCount==2 && perfLog[0]==PERF_EV_DISPLAY_LIST && perfLog[1]==PERF_EV_REAL_NEW_LIST);
+        perfReset();
+        quads_note_draw();              /* 编译期直接 note 也必须跳过 perf */
+        CHECK(perfNoteDrawCalls==0);
+        hBegin(7);                      /* GL_COMPILE 内 glBegin 也不得触发 perf */
+        CHECK(perfNoteDrawCalls==0 && perfBeginSawNoteDraw==0 && quads_in_begin==1);
+        hEnd();
+        CHECK(perfNoteDrawCalls==0 && perfEndSawNoteDraw==0 && quads_in_begin==0);
+        hCallList(8);
+        CHECK(perfNoteDrawCalls==0 && perfCallListSawNoteDraw==0 && callListCalls==1 && lastCallList==8);
+        CHECK(perfLogCount==3 && perfLog[0]==PERF_EV_REAL_BEGIN &&
+              perfLog[1]==PERF_EV_REAL_END && perfLog[2]==PERF_EV_REAL_CALL_LIST);
+        hEndList();
+        CHECK(quads_compiling_list==0 && perfNoteDrawCalls==0 && perfDisplayListCalls==0);
+        CHECK(perfLogCount==3);
+
+        /* 4) glNewList 对任何非零 list 都在真实 glNewList 前调 perf_note_display_list；
+         *    GL_COMPILE 与 GL_COMPILE_AND_EXECUTE 均覆盖，list==0 不调用。 */
+        start("1",1);
+        perfReset();
+        hNewList(9,0x1301);
+        CHECK(quads_compiling_list==0 && perfDisplayListCalls==1 && perfNewListSawDisplay==1);
+        CHECK(perfLogCount==2 && perfLog[0]==PERF_EV_DISPLAY_LIST && perfLog[1]==PERF_EV_REAL_NEW_LIST);
+        hEndList();
+        CHECK(perfDisplayListCalls==1);
+        start("1",1);
+        perfReset();
+        hNewList(0,0x1300);
+        CHECK(perfDisplayListCalls==0 && perfNewListSawDisplay==0 && quads_compiling_list==0);
+        CHECK(perfLogCount==1 && perfLog[0]==PERF_EV_REAL_NEW_LIST);
+        hEndList();
+        CHECK(perfDisplayListCalls==0 && endListCalls==1);
+        CHECK(!perfLogOverflow);
+    }
+#endif
+
     mock_ctx=NULL;
     CHECK(logs==1);
+#ifdef MEOW_PERF_HOOKS
+    puts("QUADS target-on perf PASS"); return 0;
+#else
     puts("QUADS target-on PASS"); return 0;
+#endif
 }

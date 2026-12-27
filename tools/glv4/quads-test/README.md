@@ -11,9 +11,12 @@
 pwsh -NoProfile -File tools/glv4/quads-test/run.ps1
 ```
 
-测试直接包含生产头文件，模拟真实 GL 入口；不依赖设备、图形库或应用构建。四种平台宏组合应依次输出三次 `target-off PASS` 和一次 `target-on PASS`。正向组还会检查布尔开关 `MEOW_GL_QUADS`、渲染器/profile 门（旧版本值如 `1.16.5` 一律视为关闭，只认 `1`/`0`）、未写回的状态、当前 VAO 的 EBO 切换、双面填充、两种激发顶点、极限计数、索引内容及每次调用恰好提交一次。
+测试直接包含生产头文件，模拟真实 GL 入口；不依赖设备、图形库或应用构建。四种平台宏组合应依次输出三次 `target-off PASS` 和一次 `target-on PASS`；另有一组 `ohos-arm64` + `-DMEOW_PERF_HOOKS` 桩构建输出 `QUADS target-on perf PASS`。正向组还会检查布尔开关 `MEOW_GL_QUADS`、渲染器/profile 门（旧版本值如 `1.16.5` 一律视为关闭，只认 `1`/`0`）、未写回的状态、当前 VAO 的 EBO 切换、双面填充、两种激发顶点、极限计数、索引内容及每次调用恰好提交一次。`MEOW_GL_QUADS_PROG` 的默认关闭、仅 `1` 开启而 `0`/空/未设/非法值关闭（非空非法值恰好打一条 WARN）、初始化复位旧值，以及默认 `prog!=0` 单绘制回退也在此组内验证。
 
 Sodium 的 `glMultiDrawArrays`（Oneshot）与 `glMultiDrawArraysIndirect`（Multidraw）路径同在正向组内：覆盖首次 MDI、换上下文后先 bind/upload 再 MDI、`MEOW_QUADS_CURRENT_CTX` 返回 NULL 时仍转换（临时 EBO/命令缓冲，绘制后删除）、`glBufferDataARB`/`glBufferSubDataARB` 更新影子，以及 `glClearBuffer*`/`glClearNamedBuffer*`/`glCopyNamedBufferSubData`/`glInvalidateBuffer*`、`glFlushMapped*`/`glUnmap*`（含 `glUnmapBufferARB`/`glUnmapNamedBufferEXT`/`glFlushMappedNamedBufferRangeEXT`）、`glBufferStorageEXT`/`glNamedBuffer*EXT`、`glMap*EXT`、`glBindBufferBase/Range`（SSBO/XFB/AC 失效；只读 UBO 不失效）等写入口的失效回退。
+
+缓存状态机与显示列表/立即模式回归同在正向组内：`glDeleteVertexArrays` 必须清空整张 VAO→EBO 缓存（`n=0`/`arrays=NULL` 空操作不得改动；删除后未镜像的 EBO 变更与重绑同名 VAO 必须重查而非命中陈旧 0）；删除 buffer 只失效引用它的非当前 VAO 缓存条目，不得把条目改写成 0；跨 context 或尚无 context 的状态钩子只置脏、不得镜像/清脏位；`glEndList`（`GL_COMPILE` 及非 `GL_COMPILE`）后全量重查并清空 VAO 与 MDI 缓存；`glBegin` 入口即登记 draw-dirty，`glBegin`/`glEnd` 不置状态脏位。
+按 OpenGL 4.5 Compatibility §21.4.1，`glBindBuffer`/`glBindVertexArray` 等绑定命令即使在 `GL_COMPILE` 期也立即执行，测试因此不按编译状态延迟/跳过其镜像，并断言编译期内绑定立即生效；只有 `glUseProgram`、`glEnable/Disable` 等会被编译进显示列表的状态命令在测试模型中按“只记录不执行”（`recordOnly`）处理，并在 `glEndList` 后断言全量重查。显示列表路径的 opt-in perf 集成另由 `-DMEOW_PERF_HOOKS` 桩构建覆盖：`quads_draw` 先调 `perf_before_fullscreen_draw` 再登记 `perf_note_draw_to_fbo`；`glBegin` 在真实调用前触发 perf，`glEnd`/`glCallList` 在 Begin 内以及 `quads_in_begin`/`quads_compiling_list` 期间不触发；非零 `glNewList`（`GL_COMPILE` 与 `GL_COMPILE_AND_EXECUTE`）在真实调用前触发 `perf_note_display_list`，`list==0` 不触发。
 
 宿主模拟不证明目标编译器宏、设备画面或性能。正式包另需确认 ARM64 OHOS 启动日志 `guard: GLv4 compatibility QUADS enabled`、`multiDrawArraysIndirect(QUADS) … ok=1`，并检查标题、世界遮挡与 Sodium Oneshot/Multidraw 场景；若日志出现 `multiDrawArraysIndirect(QUADS) fallback to original (<reason>)`，表示该次 MDI 回退到了原始 `GL_QUADS` 调用（已知边界：首次上传前无影子；经未跟踪 target（UBO/PBO/EBO 等）或服务端写（TF/SSBO/atomic/PBO 回读等）写入、以及可写绑定先于影子形成时，影子可能 stale；映射/清空/拷贝/绑 SSBO·TF·AC 等已跟踪入口会失效并回退），需记录原因。用户可在额外渲染环境变量中设 `MEOW_GL_QUADS=0` 后重启游戏关闭。
 
@@ -78,11 +81,14 @@ Sodium 的 `glMultiDrawArrays`（Oneshot）与 `glMultiDrawArraysIndirect`（Mul
   旧版本值（`1.16`、`1.16.5` 等）已不再识别（guard 会打一次 WARN 并按关闭处理），统一用 `1`/`0`。
   ⚠️ 1.15 上 `MEOW_GL_QUADS=0` 同时关闭 QUADS 转换并退回每上传一次 flush（~10 FPS，且 raw QUADS 错绘会回来），不是调优选项。
 - [转换实现](../../../libs/meowcraftlib/src/main/cpp/meowcraftbridge/meowglquads.h)按激发顶点约定选择对角线，
-  保留原 `first` 作为基顶点。仅处理符合条件的固定管线填充绘制，提交前确认当前 VAO 未绑定索引缓冲；
-  状态不符、索引范围不安全或单次超过 262,144 个顶点时，沿用原调用。
+  保留原 `first` 作为基顶点。单次 `glDrawArrays(GL_QUADS)` 默认仍只处理符合条件的固定管线填充绘制
+  （`CURRENT_PROGRAM == 0`）；着色器程序绘制需要显式 `MEOW_GL_QUADS_PROG=1`，因为它会改变
+  `gl_VertexID`/`gl_BaseVertex`/顶点调用次数等可观察语义，不能作为无条件等价转换。该开关只认 `1`/`0`
+  （默认 `0`；未设/空/其它非空值按 `0` 处理，非空非法值启动时打 WARN）。提交前确认当前 VAO
+  未绑定索引缓冲；状态不符、索引范围不安全或单次超过 262,144 个顶点时，沿用原调用。
 - 同一转换头也承接 Sodium 0.2.0 的 `glMultiDrawArrays`（Oneshot）与 `glMultiDrawArraysIndirect`
-  （Multidraw，支持着色器，经 `glMultiDrawElementsIndirect` 派发）；`GL_QUADS` 单绘制仍只处理固定管线
-  （`CURRENT_PROGRAM == 0`）。MDI 依赖上传影子：无影子（如尚未上传、经 map/未跟踪入口写入）或状态不满足时
-  回退原始调用，并打一行 `multiDrawArraysIndirect(QUADS) fallback to original (<reason>)`。
+  （Multidraw，支持着色器，经 `glMultiDrawElementsIndirect` 派发）；这条既有多绘制/MDI 路径不受
+  `MEOW_GL_QUADS_PROG` 控制（Sodium 依赖它）。MDI 依赖上传影子：无影子（如尚未上传、经 map/未跟踪入口写入）
+  或状态不满足时回退原始调用，并打一行 `multiDrawArraysIndirect(QUADS) fallback to original (<reason>)`。
 - 在仓库根目录运行 `pwsh -NoProfile -File tools/glv4/quads-test/run.ps1` 做[本地桩测试](#宿主回归测试)。
   实机复核需分别检查标题字样、世界遮挡以及同视角的稳定帧率；桩测试不验证 GPU 输出。

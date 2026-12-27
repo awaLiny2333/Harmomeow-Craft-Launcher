@@ -21,6 +21,7 @@ bridge="$root/libs/meowcraftlib/src/main/cpp/meowcraftbridge"
     "$here/fakegl.c" -o "$tmp/libGLv4.so"
 "$cc" -std=c11 -Wall -Wextra -Werror -O1 -shared -fPIC $inc \
     "$bridge/meowglguard.c" "$bridge/meowglshader.c" "$bridge/meowglsnorm.c" \
+    "$bridge/meowglslopt.c" \
     -o "$tmp/libmeowglguard.so" -ldl
 "$cc" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O1 -rdynamic \
     "$here/test_snorm_guard.c" -L"$tmp" -lGLv4 -Wl,-rpath,"$tmp" \
