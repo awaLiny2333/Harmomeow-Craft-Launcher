@@ -187,7 +187,7 @@ validated: against the generation a version declares it reports 0):
 
 ```sh
 python3 tools/lwjgl/mc_lwjgl_compat_check.py \
-  --jar stuffs/research/lwjgl_build-3.4.3-v6/out/lwjgl.jar \
+  --jar stuffs/research/lwjgl_build-3.4.3-v7/out/lwjgl.jar \
   <path/to/.minecraft>/versions/<v>/<v>.jar ...
 ```
 
@@ -208,7 +208,7 @@ WS=<workspace>; SDK=<OHOS SDK native dir>      # e.g. SDK=$OHOS_SDK_NATIVE
 sh tools/lwjgl/build_libffi.sh --src "$WS/stuffs/research/libffi/libffi-3.8.3" \
     --sdk-native "$SDK" --out "$WS/stuffs/research/libffi/out-ohos"
 sh tools/lwjgl/build_lwjgl_jar.sh --version 3.4.3 \
-    --work "$WS/stuffs/research/lwjgl_build-3.4.3-v6" \
+    --work "$WS/stuffs/research/lwjgl_build-3.4.3-v7" \
     --overlay tools/lwjgl/deltas/overlay --overlay tools/lwjgl/deltas/overlay-3.4.3
     # -> <work>/out/lwjgl.jar   (javac; you run it)
 sh tools/lwjgl/rebuild_for_meowcraft.sh 3.4.3        # build + install -> liblwjgl_343{,_opengl,_stb}.so (+ manifest)
@@ -280,11 +280,11 @@ add a `LWJGL_GEN_TABLE` row).
 python3 tools/lwjgl/pack_extras.py \
   --base-tar entry/src/main/resources/rawfile/meowcraft_extras.tar.gz \
   --drop-prefix lwjgl-natives- --drop-prefix launcher.jar --drop-prefix gson-for-launcher.jar \
-  --jar lwjgl-3.4.3.jar=stuffs/research/lwjgl_build-3.4.3-v6/out/lwjgl.jar \
+  --jar lwjgl-3.4.3.jar=stuffs/research/lwjgl_build-3.4.3-v7/out/lwjgl.jar \
   --require lwjgl-3.4.3.jar \
   --out stuffs/research/meowcraft_extras.tar.gz
 # ⚠️ point --jar at the work dir you just built (the latest so far is
-# `lwjgl_build-3.4.3-v6`); `lwjgl_build-3.4.3/out/lwjgl.jar` is the PRE-campaign build
+# `lwjgl_build-3.4.3-v7`; `v6` / `lwjgl_build-3.4.3` are earlier builds); `lwjgl_build-3.4.3/out/lwjgl.jar` is the PRE-campaign build
 # (b9b54d37…) and would silently ship the old jar without the capability mask / version-group /
 # window-focus / log fixes. pack_extras.py drops EVERY lwjgl jar the base tar carried before
 # adding --jar, so a retired generation cannot linger in the bundle.
@@ -299,13 +299,20 @@ cp stuffs/research/meowcraft_extras.tar.gz entry/src/main/resources/rawfile/
 
 | artifact | sha256 |
 |---|---|
-| `lwjgl-3.4.3.jar` (5 3.4.x compat shims; no `Multi-Release` claim; GL_VERSION-derived version groups; runtime capability-mask interface; NUL-safe self-evidence; **window-focus polling in the GLFW stub**) | `970dbec847d2736d55a1a8a60ef8690592e0722d0da31fb5ab59845c2d7db606` (12,953,332 B, 6185 classes) |
+| `lwjgl-3.4.3.jar` (5 3.4.x compat shims; no `Multi-Release` claim; GL_VERSION-derived version groups; runtime capability-mask interface; NUL-safe self-evidence; **window-focus polling in the GLFW stub**; 2026-12-28 overlay dead-code cleanup) | `5bbec20f64485de562b0d85d67a25f2b3abf324d0f04191b40d2a51ad840cc13` (12,952,651 B, 6185 classes) |
 | `liblwjgl_343.so` / `liblwjgl_343_opengl.so` / `liblwjgl_343_stb.so` (3.4.3; core = **F2** alignment clamp) | `e0e321b2…` / `e1f1413b…` / `8eb4a1b8…` (previous core `2a6fcf99…`, pre-F2 `16298280…`) |
 | `liblwjgl_vma.so` (VMA; release = shipped) | `479a619f…` (506,288 B) |
 | `libffi.a` (3.8.3, aarch64-linux-ohos) | `af2e61cfd9b86ecf5fd49c9ba02738617247445a928fb9b68eca990215a4a4ad` (120,022 B) |
-| `meowcraft_extras.tar.gz` (shipped; single modern generation + bundled ASM 9.9.1 under `asm9/`; no `launcher.jar`/`gson-for-launcher.jar`; EXTRAS_VERSION=20261001-drop-meow-launcher) | `7c8aa39203ed3bf2c81165a8ac6e2a76195468bcd8a11e1b1267fa9ce60dad07` (12,403,320 B) |
+| `meowcraft_extras.tar.gz` (shipped; single modern generation + bundled ASM 9.9.1 under `asm9/`; no `launcher.jar`/`gson-for-launcher.jar`; EXTRAS_VERSION=20261228-overlay-cleanup) | `00c16356cb2ad4ecd0b7867931c123fd2de9e7d3946a50b863b9bea25102b571` (12,402,534 B) |
 
-**Reproducibility (each measured by running it twice, 2026-09-20)**: two `build_lwjgl_jar.sh`
+> **2026-12-28 overlay cleanup rebuild.** The clean-room overlay drops dead
+> `CallbackBridge` members and the inert `libng_gl4es.so` branch; both the jar
+> above and the extras tar are rebuilt from it (work dir `lwjgl_build-3.4.3-v7`,
+> owner executed the `javac` builds; **2x clean rebuild + `cmp` byte-identical**
+> for both the jar and the extras tar).
+
+**Reproducibility (each measured by running it twice; 2026-09-20, re-verified 2026-12-28
+for the cleaned jar/extras)**: two `build_lwjgl_jar.sh`
 builds into the **same `--work`** are byte-identical (`cmp`), and two `pack_extras.py` runs from
 the same inputs are byte-identical. Same-path caveat as our natives: build into the same
 absolute `--work` to get the same bytes (`pack_jar.py` itself is deterministic — fixed

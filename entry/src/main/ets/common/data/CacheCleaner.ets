@@ -21,7 +21,7 @@ const LOG_TAG = 'CacheCleaner';
  *   - `neo-installer/`（`NEO_INSTALLER_DIR`）、`forge-installer/`（`FORGE_INSTALLER_DIR`）：安装器解包工作目录。
  *
  * **绝不触碰**游戏根（libraries / assets / versions / config / 存档 / 日志）与 `<filesDir>` 下的
- * JRE 解压（`meow-jres/`）、启动器 home（`meow-home/`）、设置（`meow-settings/`）。
+ * JRE 解压（`meow-jres/`）、设置（`meow-settings/`）。
  *
  * 安全：全部 best-effort —— 被占用的文件跳过并如实上报，绝不抛异常。释放字节按**删除前后实测差**计
  * （故部分失败时给出的就是真实释放量）。

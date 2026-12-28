@@ -52,14 +52,11 @@ static bool OHOS_SetRelativeMouseMode(bool enabled)
     }
     env->grabbing = enabled ? 1 : 0;
     env->isGrabbing = enabled ? 1u : 0u;
-    OHOS_TraceGrabMode(enabled ? 1 : 0, env->grabbing);
     return true;
 }
 
 static bool OHOS_WarpMouse(SDL_Window *window, float x, float y)
 {
-    struct meow_environ_s *env;
-
     (void)window;
     /*
      * UNCONDITIONAL NO-OP.
@@ -74,16 +71,13 @@ static bool OHOS_WarpMouse(SDL_Window *window, float x, float y)
      * only; MC's absolute pointer is synced from it by OHOS_PumpEvents
      * (exitgrab on the grab 1->0 edge, pumpabs otherwise).
      *
-     * relmode is SDL core's own state (SDL_GetRelativeMouseMode()); it is only
-     * logged. SDL core forwards here only while it is false
+     * SDL core forwards here only while relative mode is false
      * (src/events/SDL_mouse.c: SDL_PerformWarpMouseInWindow). The `has_position`
      * reset SDL core does before this call is kept, so the exit-grab absolute
      * report is still queued to MC rather than dropped as a no-change sample.
      */
-    env = (struct meow_environ_s *)OHOS_GetBridgeBase();
-    OHOS_TraceWarpIgnored(x, y,
-                          env ? (env->grabbing ? 1 : 0) : 0,
-                          SDL_GetRelativeMouseMode() ? 1 : 0);
+    (void)x;
+    (void)y;
     return true;
 }
 

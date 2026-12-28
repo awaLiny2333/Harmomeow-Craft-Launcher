@@ -8,8 +8,8 @@ import { stageClasspathDir } from './ClasspathStager';
 import { Account, AccountsTools, ACCOUNT_TYPE_MICROSOFT } from './AccountsTools';
 import { readAppGlobalSettings } from './AppSettings';
 import { readInstanceSettings, ensureInstanceLogsDir, ensureDirUsable } from './InstanceSettings';
-import { MEOW_HOME_DIR, NATIVES_DIR, versionDir, mcRunDir, mcRunLogsFallbackDir } from '../constants/Paths';
-import { WINDOW_DEFAULT_W, WINDOW_DEFAULT_H, RENDERER_ENV, RENDERER_ENV_GL4ES } from '../constants/LaunchDefaults';
+import { NATIVES_DIR, versionDir, mcRunDir, mcRunLogsFallbackDir } from '../constants/Paths';
+import { RENDERER_ENV, RENDERER_ENV_GL4ES } from '../constants/LaunchDefaults';
 import { COMMON_EVENT_ACCOUNTS_CHANGED } from '../constants/Constants';
 import { rendererForVersion, guardNeedsSync, vulkanBackendRequested, isLegacyGlv4CompatVersion } from './RendererPolicy';
 import { resolveVersionByPath } from './VersionResolver';
@@ -102,7 +102,7 @@ function maskCredentials(cmd: string): string {
 }
 
 export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string, jsonPath: string,
-  versionId: string, width: number, height: number): Promise<void> {
+  versionId: string): Promise<void> {
   const cpDir = stageClasspathDir(ctx, gameRoot, jsonPath, versionId);
   if (cpDir.length === 0) {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'launch abort: classpath stage failed for %{public}s', versionId);
@@ -127,8 +127,6 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
       // 已存在则忽略
     }
   }
-  // 账户沙箱 home（filesDir 内，可写）。
-  const meowHome = `${ctx.filesDir}/${MEOW_HOME_DIR}`;
   // 高级选项覆盖（读应用级 `app-settings.json` 的 global 段，全局唯一）：0/空 = 自动。
   const settings = readAppGlobalSettings(ctx);
   // 必须已选中账户：无账号不允许启动（UI 已门控；此处兜底拒绝，绝不静默造号）。
@@ -237,9 +235,6 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     authUuid: launchAccount.uuid,
     authAccessToken: launchAccount.accessToken !== undefined ? launchAccount.accessToken : '',
     authXuid: launchAccount.xuid !== undefined ? launchAccount.xuid : '',
-    meowHomeDir: meowHome,
-    width: width > 0 ? width : WINDOW_DEFAULT_W,
-    height: height > 0 ? height : WINDOW_DEFAULT_H,
     activeProcessorCount: settings.cpuCount,
     maxHeapMb: settings.maxHeapMb,
     playerName: launchAccount.name,

@@ -294,11 +294,6 @@ export function runWithBridge(action: BridgeAction): void {
     pendingBridgeActions.length);
 }
 
-/** 本进程当前桥所在的 HSP 模块名（日志/自证用；未选定 = 空串）。 */
-export function currentHspModule(): string {
-  return activeHspModule;
-}
-
 /**
  * 26.3(SDL)：把"游戏窗口是否获焦"告诉 native。
  * 为什么需要：MC 只在收到 SDL 的 FOCUS_LOST/FOCUS_GAINED 时才更新自己的 focused（→

@@ -13,7 +13,6 @@ import { SettingsTools } from '../common/data/SettingsTools';
 import { LAYOUT_SPACE, OVERLAY_BG, LAUNCH_FALLBACK_MS, FULLSCREEN_POLL_MS,
   OPEN_URL_POLL_MS } from '../common/constants/Constants';
 import { OPEN_URL_REQUEST_FILE } from '../common/constants/Paths';
-import { WINDOW_DEFAULT_W, WINDOW_DEFAULT_H } from '../common/constants/LaunchDefaults';
 import { GameInputController } from '../common/input/GameInputController';
 import { TouchControlsView } from '../components/TouchControlsView';
 import { showInFiles } from '../common/access/FileAccess';
@@ -312,9 +311,7 @@ struct GameWindow {
     }
     if (w <= 0 || h <= 0) {
       // onSurfaceCreated fires with 0x0; wait for the first onSurfaceChanged so the
-      // launch advertises the REAL client size. The window title bar makes the
-      // client area smaller than the OS window, and Minecraft derives its
-      // mouse/GUI coordinate space from this launch size.
+      // surface is ready with a real client size before starting the JVM.
       hilog.info(LOG_DOMAIN, LOG_TAG, 'defer launch until surface size known');
       if (this.launchFallbackTimer < 0) {
         // Safety net: if onSurfaceChanged never delivers a size, still launch.
@@ -323,8 +320,7 @@ struct GameWindow {
           if (!this.launchTriggered) {
             this.launchTriggered = true;
             hilog.info(LOG_DOMAIN, LOG_TAG, 'launch fallback (surface size unknown)');
-            launchGame(ctx, param.gameRoot, param.jsonPath, param.versionId,
-              WINDOW_DEFAULT_W, WINDOW_DEFAULT_H);
+            launchGame(ctx, param.gameRoot, param.jsonPath, param.versionId);
           }
         }, LAUNCH_FALLBACK_MS);
       }
@@ -335,7 +331,7 @@ struct GameWindow {
       this.launchFallbackTimer = -1;
     }
     this.launchTriggered = true;
-    await launchGame(ctx, param.gameRoot, param.jsonPath, param.versionId, w, h);
+    await launchGame(ctx, param.gameRoot, param.jsonPath, param.versionId);
   }
 
   /** 轮询一次全屏请求并驱动真实窗口（PC 2in1：无边框 + 铺满显示）。 */

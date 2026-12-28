@@ -111,10 +111,7 @@ Key behaviours (all reasoned from Minecraft 26.3 + on-device findings):
   unimplementable and must not be faked. `OHOS_WarpMouse` (SDL core, incl. the
   exit-grab recentre and MC's own warps), the bridge `meowGrabReset` (ArkTS grab
   re-centre) and `glfwSetCursorPos` all **do nothing**: they do not write the
-  cursor slot and do not send motion. Each prints a rate-limited `MeowSDL: WARP
-  ignored (platform cannot move OS pointer) …` (at most one line per second,
-  independent of the target, so even a per-frame warper cannot flood it) so a
-  device log proves the no-op was taken. Pretending to move made MC believe the
+  cursor slot and do not send motion. Pretending to move made MC believe the
   pointer sat at the warp
   target (the surface centre) while the real pointer stayed where the user left
   it, so UI hover jumped to the centre and a following click lifted the view
@@ -229,7 +226,13 @@ git -C ref/SDL-3.4.22 checkout -- .     # worktree back to pristine release-3.4.
 
 ## 4. Verified builds
 
-> **Current artifact (2026-12-24):** sha256 `bd11ae31b0618b31c27653bf1766c3a25f32dda33f4b1d56f368a9d204470c28`, 2,054,016 B,
+> **Current artifact (2026-12-28):** sha256 `892db1b6a3272d32ea407f1e4678517a6f1555a524a971ff4624d2a39ff3be1f`, 2,049,920 B,
+> built from SDL `release-3.4.22` + the current OHOS driver; identical to the 2026-12-24
+> build except the always-on per-event motion diagnostics were removed (behavior unchanged).
+> **2× clean rebuild + `cmp` byte-identical.** Installed as `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so`.
+> See §4f.
+>
+> **Previous artifact (2026-12-24):** sha256 `bd11ae31b0618b31c27653bf1766c3a25f32dda33f4b1d56f368a9d204470c28`, 2,054,016 B,
 > built from SDL `release-3.4.22` + the current OHOS driver (including the 3.4.22
 > `SetWindowBordered`/`SetWindowResizable`/`SetWindowAlwaysOnTop` compatibility
 > hooks). Installed as `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so`; user device
@@ -366,6 +369,27 @@ only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
   `guard: first texture-upload sync executed (flush)`. 26.4.1 explicit GL4ES only
   prints the warning and is unchanged (playable but loses some textures).
 
+## 4f. Current artifact (2026-12-28) — remove motion diagnostics
+
+- **Changes.** The `ohos` input pump no longer emits the always-on per-event
+  `MeowSDL: BUTTON / MOTION / WARP ignored / GRABMODE` trace lines, and the
+  `OHOS_Trace*` helpers are removed from `SDL_ohosevents.{c,h}` and
+  `SDL_ohosmouse.c`. Input behavior is unchanged (grab mode, the exit-grab
+  absolute report and the no-op warp all work as before).
+- **Build/static check.** Patcher applied to the 3.4.22 tree; clean CMake/Ninja
+  build; 1270 `SDL_*` exports; `DT_NEEDED` unchanged (`libnative_window.so`,
+  `libc.so`); `ohos` driver present; none of the removed trace strings remain.
+  **2× clean rebuild + `cmp` byte-identical** (each round removed the build dir,
+  same absolute `--src`/`--out` paths); logs in
+  `stuffs/research/sdl/build-ohos.log` and `/tmp/meow-sdl-build*.log`.
+- **Artifact.** `stuffs/research/sdl/out/libSDL3.so`, sha256
+  `892db1b6a3272d32ea407f1e4678517a6f1555a524a971ff4624d2a39ff3be1f`, 2,049,920 B;
+  installed via `tools/lwjgl/install_natives.sh --sdl` into
+  `libs/meowlwjgls/libs/arm64-v8a/libSDL3.so` (manifest digest updated).
+- **Device verification.** Owner-authorized smoke passed on 26.4.1 OpenGLv4 and
+  Vulkan (incl. BSL), 1.16.5 GLv4+BSL and 1.7.10 GL4ES: world entry, input and
+  clean close; the removed trace lines no longer appear in the device log.
+
 ## 5. Install into the app
 ```sh
 sh Harmomeow-Craft-Launcher/tools/lwjgl/install_natives.sh --sdl stuffs/research/sdl/out/libSDL3.so
@@ -422,21 +446,10 @@ devecocli build --modules entry meowjre meowjrelegacy
   a log file, even at `WARN` — while stderr provably arrives in the exported log, and
   linking hilog would add a `DT_NEEDED` entry that `build_sdl_meow.sh` deliberately
   rejects. Look for `[jre_stderr] MeowSDL: …`.
-- **Motion diagnostics (always on as of 2026-09-23, still in the current build)**: the `ohos` input pump also
-  emits rate-limited `MeowSDL: BUTTON …`, `MeowSDL: MOTION src=… grabbing=…`
-  and `MeowSDL: GRABMODE src=…` lines on stderr (same `[jre_stderr] MeowSDL:` channel;
-  `SDL_Log` stays invisible on this platform) to pin down the menu→game warp jump (since
-  located in MC's own `MouseHandler.accumulatedDX/DY` and accepted).
-  Reading: a `BUTTON down` immediately followed by `MOTION` from the same `src` marks that
-  `src` as the suspect. A game-initiated warp no longer logs a `MOTION src=warp` (nothing
-  moved): it prints a rate-limited (at most one per second, target-independent)
-  `MeowSDL: WARP ignored (platform cannot move OS pointer) …` instead, so a device log
-  proves the no-op was taken. The forced absolute report on the
-  `grabbing` 1→0 edge is `MOTION src=exitgrab` (present even with `dx=dy=0`); the non-grab
-  absolute pass-through stays `MOTION src=pumpabs`. These lines remain in the current build:
-  the `WARP ignored` line is kept deliberately as the bounded proof the pointer no-op was
-  taken (call sites `src/video/ohos/SDL_ohosevents.{h,c}` and the bridge
-  `libs/meowcraftlib/src/main/cpp/meowcraftbridge/input_bridge.c`).
+- **Motion diagnostics.** The per-event `MeowSDL: BUTTON/MOTION/WARP/GRABMODE` trace
+  lines that pinned down the menu→game warp jump (since located in MC's own
+  `MouseHandler.accumulatedDX/DY` and accepted) were removed together with the
+  bridge-side `meow_trace_*` helpers after that investigation closed.
 - Window `Show/Hide/Raise/Focusable/Minimize` are not implemented (external
   window owned by ArkTS).
 

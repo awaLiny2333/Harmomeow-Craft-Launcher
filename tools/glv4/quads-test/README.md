@@ -5,7 +5,13 @@
 
 ## 宿主回归测试
 
-在已配置 Clang 和 C 运行库的 x64 主机上，从仓库根目录执行：
+在已配置 Clang（或可用 `CC` 覆盖）和 C 运行库的宿主上，从仓库根目录执行：
+
+```sh
+sh tools/glv4/quads-test/run.sh
+```
+
+Windows / PowerShell：
 
 ```powershell
 pwsh -NoProfile -File tools/glv4/quads-test/run.ps1
@@ -90,5 +96,5 @@ Sodium 的 `glMultiDrawArrays`（Oneshot）与 `glMultiDrawArraysIndirect`（Mul
   （Multidraw，支持着色器，经 `glMultiDrawElementsIndirect` 派发）；这条既有多绘制/MDI 路径不受
   `MEOW_GL_QUADS_PROG` 控制（Sodium 依赖它）。MDI 依赖上传影子：无影子（如尚未上传、经 map/未跟踪入口写入）
   或状态不满足时回退原始调用，并打一行 `multiDrawArraysIndirect(QUADS) fallback to original (<reason>)`。
-- 在仓库根目录运行 `pwsh -NoProfile -File tools/glv4/quads-test/run.ps1` 做[本地桩测试](#宿主回归测试)。
+- 在仓库根目录运行 `sh tools/glv4/quads-test/run.sh`（Windows 用 `pwsh -NoProfile -File tools/glv4/quads-test/run.ps1`）做[本地桩测试](#宿主回归测试)。
   实机复核需分别检查标题字样、世界遮挡以及同视角的稳定帧率；桩测试不验证 GPU 输出。

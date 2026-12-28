@@ -89,13 +89,13 @@ tar（`OpenJDK8U-jdk_aarch64_linux_hotspot_8u504b01.tar.gz`，sha256 `57b7ed8af9
 
 ## 测试与验证入口（宿主回归 / 设备辅助）
 
-本目录的测试均为**手工触发的宿主回归**：仓库内**无 CI、无 `ohosTest`**/设备测试工程。宿主回归不替代实机验收；设备侧 UI / 日志 / 行为测试须取得拥有者授权。**共 8 个宿主套件**（在 `Harmomeow-Craft-Launcher/` 根执行；需 `clang` + 宿主 C 运行库——多数套件支持 `CC` 覆盖，但 `glsl-opt` 的 `run.sh` 与 `quads` 的 `run.ps1` 硬编码 `clang`；各套件覆盖细节见各自 README）：
+本目录的测试均为**手工触发的宿主回归**：仓库内**无 CI、无 `ohosTest`**/设备测试工程。宿主回归不替代实机验收；设备侧 UI / 日志 / 行为测试须取得拥有者授权。**共 8 个宿主套件**（在 `Harmomeow-Craft-Launcher/` 根执行；需 `clang` + 宿主 C 运行库——多数套件支持 `CC` 覆盖，但 `glsl-opt` 的 `run.sh` 硬编码 `clang`（`quads` 的 `run.sh` 支持 `CC`，Windows 另有 `run.ps1`）；各套件覆盖细节见各自 README）：
 
 | 套件 | 命令 | 覆盖 / 备注 |
 |---|---|---|
 | [`glv4/shader-rewrite-test/`](glv4/shader-rewrite-test/README.md) | `sh tools/glv4/shader-rewrite-test/run.sh` | GLv4 shader 改写（650 checks） |
-| [`glv4/quads-test/`](glv4/quads-test/README.md) | `pwsh -NoProfile -File tools/glv4/quads-test/run.ps1` | QUADS 兼容 + perf 桩；**仅 PowerShell（无 `run.sh`）** |
-| [`glv4/snorm-rt-test/`](glv4/snorm-rt-test/README.md) | `sh tools/glv4/snorm-rt-test/run.sh` | SNORM RT 策略（57 checks） |
+| [`glv4/quads-test/`](glv4/quads-test/README.md) | `sh tools/glv4/quads-test/run.sh`（Windows 另有 `run.ps1`） | QUADS 兼容 + perf 桩（4 平台宏 + `-DMEOW_PERF_HOOKS`） |
+| [`glv4/snorm-rt-test/`](glv4/snorm-rt-test/README.md) | `sh tools/glv4/snorm-rt-test/run.sh` | SNORM RT 策略（35 checks） |
 | [`glv4/snorm-guard-test/`](glv4/snorm-guard-test/README.md) | `sh tools/glv4/snorm-guard-test/run.sh` | SNORM guard 集成（35 checks） |
 | [`glv4/glsl-opt-test/`](glv4/glsl-opt-test/README.md) | `sh tools/glv4/glsl-opt-test/run.sh`（可加 `--sanitize`；Windows 另有 `run.ps1`） | 零权重 mix 早退分析（182 checks） |
 | [`glv4/perf-test/`](glv4/perf-test/README.md) | `sh tools/glv4/perf-test/run.sh`（可加 `--sanitize`） | 清屏 / 延迟清屏状态机（6141 checks/构建；默认 O2 + UBSan 两轮） |
@@ -125,9 +125,9 @@ WS="$(pwd)"                                                 # workspace root (Me
 sh tools/lwjgl/build_libffi.sh --src stuffs/research/libffi/libffi-3.8.3 \
     --sdk-native $SDK --out stuffs/research/libffi/out-ohos            # ① libffi 3.8.3（3.4.x natives 用）
 git -C ref/lwjgl3 worktree add --detach "$WS/ref/lwjgl3-3.4.3" 3.4.3          # ② 3.4.3 源码树（$WS = 工作区根；绝对路径见 §4）
-sh tools/lwjgl/build_lwjgl_jar.sh --version 3.4.3 --work "$WS/stuffs/research/lwjgl_build-3.4.3-v6" \
+sh tools/lwjgl/build_lwjgl_jar.sh --version 3.4.3 --work "$WS/stuffs/research/lwjgl_build-3.4.3-v7" \
     --overlay tools/lwjgl/deltas/overlay --overlay tools/lwjgl/deltas/overlay-3.4.3   # ③ 3.4.3 jar（人跑 javac）；≥3.4.x 自动补 sdl/vma/spvc/shaderc 模块（MC 26.3）
-    #   当前随包 jar 即 `lwjgl_build-3.4.3-v6/out/lwjgl.jar` 产物（见 tools/lwjgl/README.md §3）；旧 `lwjgl_build-3.4.3/` 为 campaign 前构建
+    #   当前随包 jar 即 `lwjgl_build-3.4.3-v7/out/lwjgl.jar` 产物（见 tools/lwjgl/README.md §3）；`lwjgl_build-3.4.3-v6/`（`970dbec8…`）与 `lwjgl_build-3.4.3/` 为历史构建
 sh tools/lwjgl/rebuild_for_meowcraft.sh 3.4.3                                # ④ 3.4.3 natives → liblwjgl_343{,_opengl,_stb}.so（自动带 libffi）
 # （natives 由 install_natives.sh 统一命名 + 维护 libs/meowlwjgls/libs/natives.manifest；勿手工拷/改名）
 
@@ -218,7 +218,7 @@ python3 tools/jre8/pack_jre_data.py --home stuffs/research/jdk8/out/home \
   否则 HSP 不重打（设备报 `… not found`）。见记忆 `meowcraft_hvigor_libs_delete_stale`。
 - **natives 必须随包**：平台只对随包 native 打 fs-verity；运行时写入数据区的文件 `dlopen` 一律 EINVAL。
   故多版本 natives 同放一个随包目录、**世代号紧跟基名**区分（见 `tools/lwjgl/README.md`）。
-- **确定性**：`pack_jar.py`（固定时间戳 + 排序）、`pack_extras.py`（gzip mtime=0 + 排序）→ 逐字节可复现。
+- **确定性**：`pack_jar.py`（固定时间戳 + 排序）、`pack_extras.py`（gzip mtime=0 + 排序）→ 逐字节可复现。2026-12-28 清理后重打的 `lwjgl-3.4.3.jar` 同 `--work` 2× 构建 `cmp` 一致，extras 2× 打包一致。
 - **jar 的 MANIFEST 必须自洽（2026-09-16 事故）**：凡**剥掉 `META-INF/**`** 的打包（我们全部打包器都这么做），
   **必须同时去掉 MANIFEST 的 `Multi-Release: true`** —— 否则产出「声称多版本 jar 却没有 `META-INF/versions/**`」
   的坏件；bootstraplauncher 1.1.2（NeoForge 1.20.2 用）会因此在 `SecureJar.from` 里 `Files.walk` 该目录抛异常、启动即崩。
@@ -227,7 +227,7 @@ python3 tools/jre8/pack_jre_data.py --home stuffs/research/jdk8/out/home \
   `python3 tools/lwjgl/pack_extras.py --base-tar <base.tar.gz> --jar lwjgl-3.4.3.jar=<built> --require lwjgl-3.4.3.jar --out <final>`
   → 覆盖 `entry/.../rawfile/meowcraft_extras.tar.gz` 并**升 `EXTRAS_VERSION`**。
   **2026-10-01**：`launcher.jar` / `gson-for-launcher.jar` 已从 tar 摘除（同时 `--drop-prefix launcher.jar --drop-prefix gson-for-launcher.jar`），
-  当前成员 = `lwjgl-3.4.3.jar`（平铺）+ `asm9/*.jar`（子目录）；最新 tar = **12,403,320 B**，sha256 `7c8aa392…`，`EXTRAS_VERSION = 20261001-drop-meow-launcher`。
+  当前成员 = `lwjgl-3.4.3.jar`（平铺）+ `asm9/*.jar`（子目录）；最新 tar = **12,402,534 B**，sha256 `00c16356…`，`EXTRAS_VERSION = 20261228-overlay-cleanup`。
 - **随包 ASM 9.9.1（5 件，`asm9/` 子目录；v45 2026-09-30）**：`asm9/<artifact>-9.9.1.jar` 从 Maven Central 官方取
   （`https://repo1.maven.org/maven2/org/ow2/asm/<artifact>/9.9.1/<artifact>-9.9.1.jar`，**逐件下 `.sha1` 校验**），
   经 `pack_extras.py --jar asm9/<name>=<path> --drop-prefix asm9` 组进 tar（**必须子目录**：平铺形态的 `-cp "<dir>/*"` 通配**不递归**，
@@ -237,12 +237,12 @@ python3 tools/jre8/pack_jre_data.py --home stuffs/research/jdk8/out/home \
 - **★ `git -C <repo> …` 里的路径基准是 `<repo>`，不是你的 cwd（2026-09-19 事故）**：`git -C ref/SDL worktree add --detach ref/SDL-3.4.14 …`
   会在 `ref/SDL/` **里面**建出 `ref/SDL/ref/SDL-3.4.14`（文档里多处曾这么写，已改）。⇒ **建/删 worktree 一律用绝对路径**（或相对该 repo 的 `../…`）；
   删错建的树也用绝对路径 + `worktree prune`，并顺手清掉留下的**空父目录**。自证：`git -C <repo> worktree list`。
-- **SDL3 当前件（2026-12-24）**：`libSDL3.so` 源 pin 升到 SDL `release-3.4.22`（ABI 保持与 LWJGL 3.4.3 官方 3.4.14 件兼容），含 3.4.22 的 `SetWindowBordered`/`SetWindowResizable`/`SetWindowAlwaysOnTop` 兼容钩子，以及 26.4 OpenGLv4 的 GL proc 走 guard 路由（`SDL_GL_LoadLibrary(NULL)` 时仍经 `libmeowglguard.so`）；sha256 `bd11ae31…`，2,054,016 B；**2× 干净重建 `cmp` 一致**；完整 CMake/Ninja 构建通过，已装入两个 JRE HSP 并重做 entry HAP；当前 review-fix 件已由用户确认 26.4.1/26.4 OpenGLv4、26.3 OpenGLv4、26.4.1 Vulkan；显式 GL4ES 仅告警。详见 [`tools/sdl/README.md`](sdl/README.md) §4e；`0a06065a…`（2026-12-16）为上一件，`5fe4d5d4…` 三连验证属 2026-09-23 历史件。
+- **SDL3 当前件（2026-12-28）**：`libSDL3.so` 源 pin 为 SDL `release-3.4.22`（ABI 保持与 LWJGL 3.4.3 官方 3.4.14 件兼容），含 3.4.22 的 `SetWindowBordered`/`SetWindowResizable`/`SetWindowAlwaysOnTop` 兼容钩子、26.4 OpenGLv4 的 GL proc 走 guard 路由（`SDL_GL_LoadLibrary(NULL)` 时仍经 `libmeowglguard.so`）；本件移除了常开输入追踪（`MeowSDL` BUTTON/MOTION/WARP/GRABMODE，行为不变）；sha256 `892db1b6…`，2,049,920 B；**2× 干净重建 `cmp` 一致**；完整 CMake/Ninja 构建通过。上一件 `bd11ae31…`（2026-12-24，2,054,016 B）已由用户确认 26.4.1/26.4 OpenGLv4、26.3 OpenGLv4、26.4.1 Vulkan；显式 GL4ES 仅告警。详见 [`tools/sdl/README.md`](sdl/README.md) §4f；`0a06065a…`（2026-12-16）为更早件，`5fe4d5d4…` 三连验证属 2026-09-23 历史件。
 - **安全批次当前件（2026-12-24）**：`libfreetype.so` 升到 FreeType 2.15.0（`2bf3b634…`，741,872 B；原版源码、zlib only；修复 TTF `Ins_SHZ` 路径）；`liblwjgl_343.so` 以 libffi 3.8.3 重链（`e0e321b2…`，467,152 B；`libffi.a` = `af2e61cf…`，120,022 B）；`libopenal.so` 仍 1.24.3 但修复 OpenSL dynload IID 符号（`a404ed86…`，1,201,920 B，加载 `SL_IID_OH_BUFFERQUEUE`）。三件均 **2× clean rebuild + `cmp` 一致**，已装入两个 JRE HSP 并重载 entry HAP；当前 26.4.1/26.4/26.3 常规启动已由用户确认；含 TTF 资源包字体、JNA/LWJGL 回调、26.x 音频与 OpenSL 回退未单列验收。FreeType/OpenAL 1.25.2 暂不升级（后者被 Clang 15/libc++15 工具链阻塞）。
 - **native 可复现（同环境口径）**：同 tag + 同 SDK + **同 `--src`/`--out` 绝对路径** → 逐字节一致（链接器把输出路径写进 `.dynstr`；换路径同功能、哈希不同）。完整历史与验证记录见各工具 README：
-  - **有当前件验证**：`libSDL3.so` `bd11ae31…`、`libgl4es.so` `46a921f5…`、`libjnidispatch.so` `b8f4c4e8…`、`libfreetype.so` `2bf3b634…`、`libopenal.so` `a404ed86…`、`liblwjgl_343.so` F2 `e0e321b2…` 均 **2× 干净重建 + `cmp`**；`libshaderc.so` `38f301ba…` 与 `libspirv-cross.so` `93ad9907…` **3×**（`libspirv-cross` 需 `SOURCE_DATE_EPOCH`，`tools/shaderc/build_shaderc_meow.sh` 已内置）；`liblwjgl_vma.so` release `479a619f…`（默认 `WORK=stuffs/research/vulkan/vma_build`）与随包件 `cmp` 一致，诊断版 `64cba35f…` 不随包。
+  - **有当前件验证**：`libSDL3.so` `892db1b6…`、`libgl4es.so` `46a921f5…`、`libjnidispatch.so` `b8f4c4e8…`、`libfreetype.so` `2bf3b634…`、`libopenal.so` `a404ed86…`、`liblwjgl_343.so` F2 `e0e321b2…` 均 **2× 干净重建 + `cmp`**；`libshaderc.so` `38f301ba…` 与 `libspirv-cross.so` `93ad9907…` **3×**（`libspirv-cross` 需 `SOURCE_DATE_EPOCH`，`tools/shaderc/build_shaderc_meow.sh` 已内置）；`liblwjgl_vma.so` release `479a619f…`（默认 `WORK=stuffs/research/vulkan/vma_build`）与随包件 `cmp` 一致，诊断版 `64cba35f…` 不随包。
   - **未做当前件 3× / 不可称“可复现”**：`liblwjgl.so` 当前件 `be9e894b…`（323,352 B；2026-12-27 legacy 初始客户区尺寸修复后重编）**未重跑 3× 可复现校验**；旧件 `73ac4aa8…`（323,336 B，2026-09-29）、`b6f9106c…`（323,368 B）、`df886466…`（322,600 B，2026-09-11 3×）均为历史，勿当当前件。
-  - **历史件（勿当当前）**：`libSDL3.so` `0a06065a…`（2026-12-16）/ `5fe4d5d4…`（2026-09-23 3×）；`libgl4es.so` r16 `f96d54a5…`、`5c01567d…`、`ea15f779…`、`1cbcdd3d…`（glbool2）等；详见 `tools/{sdl,gl4es,jna,lwjgl2}/README.md`。
+  - **历史件（勿当当前）**：`libSDL3.so` `bd11ae31…`（2026-12-24）/ `0a06065a…`（2026-12-16）/ `5fe4d5d4…`（2026-09-23 3×）；`libgl4es.so` r16 `f96d54a5…`、`5c01567d…`、`ea15f779…`、`1cbcdd3d…`（glbool2）等；详见 `tools/{sdl,gl4es,jna,lwjgl2}/README.md`。
 - **构建期断言（缺件在发包时拦下，运行期不加防护）**：`pack_extras.py --require <member>`（断言 tar 成员齐，如 `lwjgl-3.4.3.jar`）；
   `install_natives.sh --verify`（断言 `natives.manifest` 每项在盘且 sha 匹配）。缺件属"我们发包可掌控"→ 只在构建期拦，不在运行时查（省开销）。
 - **javac**：任何需要编译 Java 源码的 `.jar` 步骤沙箱内不可跑，须人在有 JDK 的 shell 执行（纯 Python 重打/覆盖 jar 如 `pack_jar.py` / `pack_overlay_jar.py` 不受此限）。

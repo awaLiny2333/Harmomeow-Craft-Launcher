@@ -7,9 +7,8 @@
 #   official LWJGL modules (12)  +  clean-room GLFW overlay (~20 java files)
 #   -> one merged jar, META-INF/cacio stripped, overlay wins on collisions.
 #
-# The overlay lives in tools/lwjgl/deltas/overlay; its RendererInit class matches
-# our own bridge export Java_org_lwjgl_opengl_RendererInit_nativeInitGl4esInternals
-# (see libs/meowcraftlib/src/main/cpp/meowcraftbridge/input_bridge.c).
+# The overlay lives in tools/lwjgl/deltas/overlay; its RendererInit class holds the
+# advertised-vs-resolvable capability helpers used by the generated GLCapabilities.
 #
 # Standalone: every path is passed in, nothing is derived from the caller layout.
 #

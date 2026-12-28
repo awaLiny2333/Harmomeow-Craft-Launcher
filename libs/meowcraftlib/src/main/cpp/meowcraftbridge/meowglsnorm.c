@@ -1,4 +1,4 @@
-/* meowglsnorm.c - implementation of the A12 SNORM RT policy/tracker. */
+/* meowglsnorm.c - implementation of the A12 SNORM RT policy. */
 #include "meowglsnorm.h"
 
 #include <stdlib.h>
@@ -133,71 +133,4 @@ int meow_snorm_record_probe(MeowSnormState *st, unsigned int internalformat, int
     st->cap[slot] = supported ? MEOW_SNORM_CAP_SUPPORTED : MEOW_SNORM_CAP_UNSUPPORTED;
     st->probe_count++;
     return 1;
-}
-
-int meow_snorm_track_set(MeowSnormState *st, unsigned int texture, unsigned int target,
-                         unsigned int requested_format, unsigned int mapped_format)
-{
-    int i, free_slot = -1;
-    if (st == NULL || texture == 0) return 0;
-    for (i = 0; i < MEOW_SNORM_TRACK_MAX; i++) {
-        if (st->track[i].texture == texture) {
-            st->track[i].target = target;
-            st->track[i].requested_format = requested_format;
-            st->track[i].mapped_format = mapped_format;
-            return 1;
-        }
-        if (free_slot < 0 && st->track[i].texture == 0) free_slot = i;
-    }
-    if (free_slot < 0) return 0; /* full: caller logs once, still behaves correctly */
-    st->track[free_slot].texture = texture;
-    st->track[free_slot].target = target;
-    st->track[free_slot].requested_format = requested_format;
-    st->track[free_slot].mapped_format = mapped_format;
-    if (mapped_format != requested_format) st->map_count++;
-    st->alloc_count++;
-    return 1;
-}
-
-int meow_snorm_track_note_alloc(MeowSnormState *st, unsigned int texture, unsigned int target,
-                                unsigned int requested_format, unsigned int mapped_format)
-{
-    if (mapped_format != requested_format) {
-        return meow_snorm_track_set(st, texture, target, requested_format, mapped_format);
-    }
-    meow_snorm_track_remove(st, texture);
-    return 0;
-}
-
-void meow_snorm_track_remove(MeowSnormState *st, unsigned int texture)
-{
-    int i;
-    if (st == NULL || texture == 0) return;
-    for (i = 0; i < MEOW_SNORM_TRACK_MAX; i++) {
-        if (st->track[i].texture == texture) {
-            memset(&st->track[i], 0, sizeof(st->track[i]));
-            return;
-        }
-    }
-}
-
-const MeowSnormTex *meow_snorm_track_find(const MeowSnormState *st, unsigned int texture)
-{
-    int i;
-    if (st == NULL || texture == 0) return NULL;
-    for (i = 0; i < MEOW_SNORM_TRACK_MAX; i++) {
-        if (st->track[i].texture == texture) return &st->track[i];
-    }
-    return NULL;
-}
-
-unsigned int meow_snorm_track_count(const MeowSnormState *st)
-{
-    unsigned int n = 0;
-    int i;
-    if (st == NULL) return 0;
-    for (i = 0; i < MEOW_SNORM_TRACK_MAX; i++) {
-        if (st->track[i].texture != 0) n++;
-    }
-    return n;
 }

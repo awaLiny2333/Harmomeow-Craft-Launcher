@@ -66,16 +66,6 @@
 //   MEOW_VK_VERBOSE                    per-call / detail logs (high volume, perturbs timing); also
 //                                      makes the F72b push totals line print on every push (F104).
 //   MEOW_VK_WD=<seconds>               hang watchdog: SIGQUIT for a thread dump when Vulkan goes quiet.
-//   MEOW_VK_FIX_EXTENT=current         force imageExtent = caps.currentExtent (not needed here yet).
-//   MEOW_VK_FIX_COPY_BUFFER_TO_IMAGE=1 F53 CopyBufferToImage rewrite (default OFF since F61).
-//   MEOW_VK_NO_DIVISOR_FEATURE=1       skip the divisor feature lie (would make MC refuse Vulkan).
-//   MEOW_VK_DROP_DRAW=1                drop all draws, to bisect a failing frame.
-//   MEOW_VK_DROP_PUSH_DESCRIPTOR=1     drop all push descriptors, to bisect a failing frame.
-//   MEOW_VK_F72_RING=1                 F92/F99 descriptor-set reuse -- STUDY ONLY, default OFF (F100).
-//                                      Reuse REPLACES vkResetDescriptorPool, so a pool's maxSets budget
-//                                      is never returned: allocs reach pools*maxSets, then
-//                                      OUT_OF_POOL_MEMORY -> native push fallback -> DEVICE_LOST.
-//                                      F99's coverage gate (I5) is kept; reuse is not a default.
 //   MEOW_VK_VP_GUARD_MODE=strict|semantic|strict_reads  diagnostic mode for the VP guard
 //                                      (default strict: writes/atomics + VUID-06341 NonWritable;
 //                                      semantic = writes/atomics only; strict_reads = also reject
@@ -265,647 +255,6 @@ static unsigned long g_meow_wait_qidle;
 // here because the per-command wrappers above use it to gate their high-volume CALLED/detail logs.
 static int meow_vk_verbose(void);
 
-// =====================================================================================
-// F53 (shim build .33): redirect vkCmdCopyBufferToImage.
-//
-// WHY: on this ICD every vkCmdCopyBufferToImage RECORDS fine but the submit that contains
-// it is rejected as rc=-1 (VK_ERROR_OUT_OF_HOST_MEMORY). The two commands the ICD does
-// execute correctly are vkCmdCopyBuffer (buffer->buffer) and vkCmdCopyImage
-// (image->image, measured byte-identical). So a buffer->image upload is rewritten as:
-//   1. a per-target LINEAR intermediate image, with a TRANSFER_DST buffer aliased onto the
-//      SAME VkDeviceMemory (memory aliasing, both "linear" resources);
-//   2. vkCmdCopyBuffer(src -> alias)          [GPU, verified good]
-//   3. vkCmdCopyImage(linear -> dst, dstLayout) [GPU, verified good]
-// The whole rewrite happens INSIDE the recording call; nothing is deferred to submit time
-// and no CPU readback is involved. (A CPU "map staging -> copy" design cannot work here:
-// command buffers are already ended at submit time, and a CPU cannot observe a
-// vkCmdCopyBuffer recorded into an unsubmitted command buffer, so it would read stale
-// data. The GPU route above handles device-local and host-visible sources identically.)
-//
-// MEOW_VK_FIX_COPY_BUFFER_TO_IMAGE=0 disables it (A/B control); default follows hooks.
-// Any unknown image, unsupported format, or oversized region list forwards the original
-// call unchanged, so the shim degrades to today's behaviour instead of guessing.
-// =====================================================================================
-
-/* All Vulkan constants below expand to the official SDK enums (vulkan_core.h) -- none is hand-typed. */
-#define MEOW_F53_ST_IMAGE_CREATE_INFO      VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO
-#define MEOW_F53_ST_BUFFER_CREATE_INFO     VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
-#define MEOW_F53_ST_MEMORY_ALLOCATE_INFO   VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO
-#define MEOW_F53_ST_IMAGE_MEMORY_BARRIER   VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
-#define MEOW_F53_ST_MEMORY_BARRIER         VK_STRUCTURE_TYPE_MEMORY_BARRIER
-#define MEOW_F53_TILING_OPTIMAL            VK_IMAGE_TILING_OPTIMAL
-#define MEOW_F53_TILING_LINEAR             VK_IMAGE_TILING_LINEAR
-#define MEOW_F53_SHARING_EXCLUSIVE         VK_SHARING_MODE_EXCLUSIVE
-#define MEOW_F53_LAYOUT_UNDEFINED          VK_IMAGE_LAYOUT_UNDEFINED
-#define MEOW_F53_LAYOUT_GENERAL            VK_IMAGE_LAYOUT_GENERAL
-#define MEOW_F53_IMAGE_USAGE_TRANSFER_SRC  VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-#define MEOW_F53_IMAGE_USAGE_TRANSFER_DST  VK_IMAGE_USAGE_TRANSFER_DST_BIT
-#define MEOW_F53_BUFFER_USAGE_TRANSFER_DST VK_BUFFER_USAGE_TRANSFER_DST_BIT
-#define MEOW_F53_ASPECT_COLOR              VK_IMAGE_ASPECT_COLOR_BIT
-#define MEOW_F53_STAGE_TOP_OF_PIPE         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
-#define MEOW_F53_STAGE_TRANSFER            VK_PIPELINE_STAGE_TRANSFER_BIT
-#define MEOW_F53_ACCESS_TRANSFER_READ      VK_ACCESS_TRANSFER_READ_BIT
-#define MEOW_F53_ACCESS_TRANSFER_WRITE     VK_ACCESS_TRANSFER_WRITE_BIT
-#define MEOW_F53_QF_IGNORED                VK_QUEUE_FAMILY_IGNORED
-#define MEOW_F53_MAX_BUFFER_COPIES 131072u
-#define MEOW_F53_IMG_CACHE_MAX 512
-// F57 (shim build .37): O(1) slot lookup. A fixed 1024-bucket separate-chaining table (load factor
-// 0.5 at 512 entries) plus an intrusive free list turns a saturated cache from a 512-entry scan into
-// an O(1) early exit. Semantics are unchanged: at most the same 512 live images tracked by exact
-// pointer, same hit/miss decisions.
-#define MEOW_F53_IMG_HASH_SIZE 1024
-
-/* F53 mirrors are now aliases to the official SDK types (vulkan_core.h): no handwritten layout
-   remains, so any header field/offset change propagates automatically. Field accesses below use the
-   official spellings (extent.width/height/depth, imageSubresource, imageOffset, imageExtent,
-   srcSubresource/dstSubresource, subresourceRange). */
-typedef VkImageCreateInfo          MeowF53ImageCreateInfoL;
-typedef VkBufferCreateInfo         MeowF53BufferCreateInfoL;
-typedef VkMemoryAllocateInfo       MeowF53MemoryAllocateInfoL;
-typedef VkMemoryRequirements       MeowF53MemoryRequirementsL;
-typedef VkImageSubresource         MeowF53ImageSubresourceL;
-typedef VkSubresourceLayout        MeowF53SubresourceLayoutL;
-typedef VkBufferCopy               MeowF53BufferCopyL;
-typedef VkImageSubresourceLayers   MeowF53SubresourceLayersL;
-typedef VkBufferImageCopy          MeowF53BufferImageCopyL;
-typedef VkImageCopy                MeowF53ImageCopyL;
-typedef VkImageMemoryBarrier       MeowF53ImageBarrierL;
-typedef VkMemoryBarrier            MeowF53MemoryBarrierL;
-
-typedef int (*MeowF53PFN_createImage)(void*, const void*, const void*, void**);
-typedef void (*MeowF53PFN_destroyImage)(void*, void*, const void*);
-typedef void (*MeowF53PFN_getImageMemReq)(void*, void*, void*);
-typedef int (*MeowF53PFN_bindImageMemory)(void*, void*, void*, uint64_t);
-typedef void (*MeowF53PFN_getImageLayout)(void*, void*, const void*, void*);
-typedef int (*MeowF53PFN_createBuffer)(void*, const void*, const void*, void**);
-typedef void (*MeowF53PFN_destroyBuffer)(void*, void*, const void*);
-typedef void (*MeowF53PFN_getBufferMemReq)(void*, void*, void*);
-typedef int (*MeowF53PFN_bindBufferMemory)(void*, void*, void*, uint64_t);
-typedef int (*MeowF53PFN_allocateMemory)(void*, const void*, const void*, void**);
-typedef void (*MeowF53PFN_freeMemory)(void*, void*, const void*);
-typedef void (*MeowF53PFN_cmdCopyBuffer)(void*, void*, void*, uint32_t, const void*);
-typedef void (*MeowF53PFN_cmdCopyImage)(void*, void*, uint32_t, void*, uint32_t, uint32_t, const void*);
-typedef void (*MeowF53PFN_cmdPipelineBarrier)(void*, uint32_t, uint32_t, uint32_t, uint32_t,
-                                              const void*, uint32_t, const void*, uint32_t, const void*);
-
-static PFN_vkVoidFunctionLocal meow_f53_sym(const char* n) {
-    return g_gdpa ? g_gdpa(g_dev_seen, n) : NULL;
-}
-
-static int meow_f53_decide(const char** why) {
-    const char* s = getenv("MEOW_VK_FIX_COPY_BUFFER_TO_IMAGE");
-    if (s != NULL && strcmp(s, "0") == 0) {
-        if (why != NULL) *why = "explicit OFF (MEOW_VK_FIX_COPY_BUFFER_TO_IMAGE=0)";
-        return 0;
-    }
-    if (s != NULL && s[0] == '1') {
-        if (why != NULL) *why = "explicit ON (MEOW_VK_FIX_COPY_BUFFER_TO_IMAGE=1)";
-        return 1;
-    }
-    // F61 (shim build .41): DEFAULT OFF, independent of hooks. A11 proved F53 cannot cure the rc=-4 /
-    // rc=-1 submit failures (it was an "avoid the upload" attempt and LOG-B still failed with every
-    // upload redirected), while each redirected upload pays calloc + a double GPU copy. Keep the code
-    // path for A/B reuse, but never enable it implicitly; MEOW_VK_FIX_COPY_BUFFER_TO_IMAGE=1 opts in.
-    if (why != NULL) *why = "default OFF (F61; MEOW_VK_FIX_COPY_BUFFER_TO_IMAGE=1 to enable)";
-    return 0;
-}
-
-// Bytes per texel for the UNCOMPRESSED color formats (vulkan_core.h:1855-1984). Returns 0
-// for depth/stencil, block-compressed and multi-planar formats, which are refused (LINEAR
-// tiling is not even legal for most of those).
-static uint32_t meow_f53_format_bpp(uint32_t f) {
-    if (f == 1u) return 1u;
-    if (f >= 2u && f <= 8u) return 2u;
-    if (f >= 9u && f <= 15u) return 1u;
-    if (f >= 16u && f <= 22u) return 2u;
-    if (f >= 23u && f <= 36u) return 3u;
-    if (f >= 37u && f <= 57u) return 4u;
-    if (f >= 58u && f <= 69u) return 4u;
-    if (f >= 70u && f <= 76u) return 2u;
-    if (f >= 77u && f <= 83u) return 4u;
-    if (f >= 84u && f <= 90u) return 6u;
-    if (f >= 91u && f <= 97u) return 8u;
-    if (f >= 98u && f <= 100u) return 4u;
-    if (f >= 101u && f <= 103u) return 8u;
-    if (f >= 104u && f <= 106u) return 12u;
-    if (f >= 107u && f <= 109u) return 16u;
-    if (f >= 110u && f <= 112u) return 8u;
-    if (f >= 113u && f <= 115u) return 16u;
-    if (f >= 116u && f <= 118u) return 24u;
-    if (f >= 119u && f <= 121u) return 32u;
-    if (f == 122u || f == 123u) return 4u;
-    return 0u;
-}
-
-typedef struct {
-    void* image;
-    uint32_t format, imageType, samples, mipLevels, arrayLayers, usage, tiling;
-    uint32_t width, height, depth;
-    int used;
-    int interState;      /* 0 = none, 1 = ready, 2 = failed */
-    int interGeneral;    /* linear image has been moved UNDEFINED -> GENERAL */
-    void* linImage;
-    void* aliasBuffer;
-    void* linMem;
-    uint32_t interMip, interLayers;
-    int32_t link;        /* F57: bucket-chain next slot, or free-list next slot */
-} MeowF53ImgEntry;
-
-static MeowF53ImgEntry g_meow_f53_imgs[MEOW_F53_IMG_CACHE_MAX];
-static pthread_mutex_t g_meow_f53_img_lock = PTHREAD_MUTEX_INITIALIZER;
-static unsigned long g_meow_f53_redirects;
-static unsigned long g_meow_f53_fallbacks;
-
-// F61 (shim build .41): create-info STAGING, separate from the redirect cache above. vkCreateImage
-// only stashes the VkImageCreateInfo here -- one direct-mapped write, no chains, no free list, no
-// "full" state, no per-image log. An image is promoted into the redirect cache ONLY when it actually
-// becomes a vkCmdCopyBufferToImage destination ("lazy registration"). The staging table is keyed by
-// the same F57 pointer hash, so a create can never saturate the cache the way .40 did; a collision
-// just overwrites a stale entry. Semantics change: F53 no longer silently stops redirecting merely
-// because the app created more than MEOW_F53_IMG_CACHE_MAX images (the .40 "越跑越卡" regression).
-#define MEOW_F53_INFO_SIZE MEOW_F53_IMG_HASH_SIZE
-typedef struct {
-    void* image;
-    uint32_t format, imageType, samples, mipLevels, arrayLayers, usage, tiling;
-    uint32_t width, height, depth;
-    int used;
-} MeowF53ImgInfo;
-static MeowF53ImgInfo g_meow_f53_info[MEOW_F53_INFO_SIZE];
-
-// F57 (shim build .37): O(1) index over g_meow_f53_imgs. g_meow_f53_buckets[h] is a slot index or -1;
-// each entry's `link` is either the next slot in its bucket chain or the next free slot. All of this
-// (like g_meow_f53_imgs itself) is guarded by g_meow_f53_img_lock.
-static int32_t g_meow_f53_buckets[MEOW_F53_IMG_HASH_SIZE];
-static int32_t g_meow_f53_free_head;
-static int g_meow_f53_fast_ready;
-
-static uint32_t meow_f53_hash_ptr(const void* p) {
-    uint64_t x = (uint64_t)(uintptr_t)p;
-    x ^= x >> 33;
-    x *= 0xff51afd7ed558ccdULL;
-    x ^= x >> 33;
-    return (uint32_t)(x & (uint64_t)(MEOW_F53_IMG_HASH_SIZE - 1));
-}
-
-/* F61: staging is direct-mapped on the same hash -> exactly one slot, so a create is O(1) and can
-   never report "full". Caller holds g_meow_f53_img_lock. */
-static void meow_f53_info_drop_locked(void* img) {
-    MeowF53ImgInfo* s = &g_meow_f53_info[meow_f53_hash_ptr(img)];
-    if (s->used && s->image == img) s->used = 0;
-}
-
-/* Caller holds g_meow_f53_img_lock. */
-static void meow_f53_fast_init_locked(void) {
-    if (g_meow_f53_fast_ready) return;
-    for (int i = 0; i < MEOW_F53_IMG_HASH_SIZE; i++) g_meow_f53_buckets[i] = -1;
-    for (int i = 0; i < MEOW_F53_IMG_CACHE_MAX; i++) {
-        g_meow_f53_imgs[i].used = 0;
-        g_meow_f53_imgs[i].link = (i + 1 < MEOW_F53_IMG_CACHE_MAX) ? (int32_t)(i + 1) : -1;
-    }
-    g_meow_f53_free_head = 0;
-    g_meow_f53_fast_ready = 1;
-}
-
-/* Caller holds g_meow_f53_img_lock. */
-static int meow_f53_lookup_locked(void* img) {
-    if (!g_meow_f53_fast_ready) return -1;
-    for (int32_t i = g_meow_f53_buckets[meow_f53_hash_ptr(img)]; i >= 0; i = g_meow_f53_imgs[i].link) {
-        if (g_meow_f53_imgs[i].used && g_meow_f53_imgs[i].image == img) return (int)i;
-    }
-    return -1;
-}
-
-/* Caller holds g_meow_f53_img_lock. -1 on a full cache: O(1), no traversal. */
-static int meow_f53_claim_locked(void) {
-    if (g_meow_f53_free_head < 0) return -1;
-    int32_t slot = g_meow_f53_free_head;
-    g_meow_f53_free_head = g_meow_f53_imgs[slot].link;
-    return (int)slot;
-}
-
-/* Caller holds g_meow_f53_img_lock; sets the entry's bucket link (link was cleared by memset). */
-static void meow_f53_link_locked(int idx, void* img) {
-    uint32_t h = meow_f53_hash_ptr(img);
-    g_meow_f53_imgs[idx].link = g_meow_f53_buckets[h];
-    g_meow_f53_buckets[h] = (int32_t)idx;
-}
-
-/* Caller holds g_meow_f53_img_lock; unlinks from its bucket chain and returns the slot to free list. */
-static void meow_f53_release_locked(int idx) {
-    uint32_t h = meow_f53_hash_ptr(g_meow_f53_imgs[idx].image);
-    int32_t prev = -1;
-    for (int32_t i = g_meow_f53_buckets[h]; i >= 0; i = g_meow_f53_imgs[i].link) {
-        if (i == (int32_t)idx) {
-            if (prev < 0) g_meow_f53_buckets[h] = g_meow_f53_imgs[i].link;
-            else g_meow_f53_imgs[prev].link = g_meow_f53_imgs[i].link;
-            break;
-        }
-        prev = i;
-    }
-    g_meow_f53_imgs[idx].used = 0;
-    g_meow_f53_imgs[idx].link = g_meow_f53_free_head;
-    g_meow_f53_free_head = (int32_t)idx;
-}
-
-// F61 (shim build .41): the create path no longer registers into the redirect cache. It only stashes
-// the create-info (one O(1) direct-mapped write); NO slot is held, NO counter is bumped, NO log is
-// emitted. This is the "lazy registration" fix for the .40 "越跑越卡": with .40 all 3500 created
-// images were registered, so once the 512 slots filled every new image walked the full path and
-// g_meow_f53_cache_full grew monotonically. Here, only real upload targets ever enter the cache.
-static void meow_f53_stage_created(void* img, const void* ci) {
-    if (!g_hooks || img == NULL || ci == NULL) return;
-    const MeowF53ImageCreateInfoL* c = (const MeowF53ImageCreateInfoL*)ci;
-    pthread_mutex_lock(&g_meow_f53_img_lock);
-    MeowF53ImgInfo* s = &g_meow_f53_info[meow_f53_hash_ptr(img)];
-    s->used = 1;
-    s->image = img;
-    s->format = c->format;
-    s->imageType = c->imageType;
-    s->samples = c->samples;
-    s->mipLevels = c->mipLevels ? c->mipLevels : 1u;
-    s->arrayLayers = c->arrayLayers ? c->arrayLayers : 1u;
-    s->usage = c->usage;
-    s->tiling = c->tiling;
-    s->width = c->extent.width;
-    s->height = c->extent.height;
-    s->depth = c->extent.depth ? c->extent.depth : 1u;
-    pthread_mutex_unlock(&g_meow_f53_img_lock);
-}
-
-// F61: promote a staged image into the redirect cache the first time it is the destination of a
-// vkCmdCopyBufferToImage. Returns the slot, or -1 when the image was never staged (or its staging
-// slot was overwritten by a collision) or when the redirect cache is full. Full is a silent O(1)
-// early exit: the fast path is a single free-list pop, so zero traversal, zero allocation, zero
-// counter increment and zero per-call log. Only ONE one-time notice marks the first saturation.
-static int meow_f53_register_target(void* img) {
-    if (img == NULL) return -1;
-    int slot = -1;
-    pthread_mutex_lock(&g_meow_f53_img_lock);
-    MeowF53ImgInfo* s = &g_meow_f53_info[meow_f53_hash_ptr(img)];
-    if (!s->used || s->image != img) {
-        pthread_mutex_unlock(&g_meow_f53_img_lock);
-        return -1;
-    }
-    MeowF53ImgInfo info = *s;
-    s->used = 0;                 /* consumed on promotion: one staged entry per tracked target */
-    if (!g_meow_f53_fast_ready) meow_f53_fast_init_locked();
-    slot = meow_f53_claim_locked();
-    if (slot < 0) {
-        static int s_f53_full_noted;
-        if (!s_f53_full_noted) {
-            s_f53_full_noted = 1;
-            MEOWLOGW("meowvulkan: F53 target cache full (%{public}d); further upload targets forwarded",
-                     MEOW_F53_IMG_CACHE_MAX);
-        }
-        pthread_mutex_unlock(&g_meow_f53_img_lock);
-        return -1;
-    }
-    MeowF53ImgEntry* e = &g_meow_f53_imgs[slot];
-    memset(e, 0, sizeof(*e));
-    e->used = 1;
-    e->image = img;
-    e->format = info.format;
-    e->imageType = info.imageType;
-    e->samples = info.samples;
-    e->mipLevels = info.mipLevels;
-    e->arrayLayers = info.arrayLayers;
-    e->usage = info.usage;
-    e->tiling = info.tiling;
-    e->width = info.width;
-    e->height = info.height;
-    e->depth = info.depth;
-    meow_f53_link_locked(slot, img);
-    pthread_mutex_unlock(&g_meow_f53_img_lock);
-    return slot;
-}
-
-static int meow_f53_find(void* img) {
-    if (img == NULL) return -1;
-    int found = -1;
-    pthread_mutex_lock(&g_meow_f53_img_lock);
-    found = meow_f53_lookup_locked(img);
-    pthread_mutex_unlock(&g_meow_f53_img_lock);
-    return found;
-}
-
-static void meow_f53_destroy_partial(void* lin, void* ab, void* mem) {
-    MeowF53PFN_destroyBuffer db = (MeowF53PFN_destroyBuffer)meow_f53_sym("vkDestroyBuffer");
-    MeowF53PFN_destroyImage di = (MeowF53PFN_destroyImage)meow_f53_sym("vkDestroyImage");
-    MeowF53PFN_freeMemory fm = (MeowF53PFN_freeMemory)meow_f53_sym("vkFreeMemory");
-    if (ab != NULL && db != NULL) db(g_dev_seen, ab, NULL);
-    if (lin != NULL && di != NULL) di(g_dev_seen, lin, NULL);
-    if (mem != NULL && fm != NULL) fm(g_dev_seen, mem, NULL);
-}
-
-static int meow_f53_ensure_intermediate(MeowF53ImgEntry* e) {
-    if (e->interState == 1) return 1;
-    if (e->interState == 2) return 0;
-    e->interState = 2;   /* pessimistic: stays 2 unless the whole set-up succeeds */
-    MeowF53PFN_createImage realCreateImage = (MeowF53PFN_createImage)meow_f53_sym("vkCreateImage");
-    MeowF53PFN_getImageMemReq realGetImageMemReq = (MeowF53PFN_getImageMemReq)meow_f53_sym("vkGetImageMemoryRequirements");
-    MeowF53PFN_createBuffer realCreateBuffer = (MeowF53PFN_createBuffer)meow_f53_sym("vkCreateBuffer");
-    MeowF53PFN_getBufferMemReq realGetBufferMemReq = (MeowF53PFN_getBufferMemReq)meow_f53_sym("vkGetBufferMemoryRequirements");
-    MeowF53PFN_allocateMemory realAllocateMemory = (MeowF53PFN_allocateMemory)meow_f53_sym("vkAllocateMemory");
-    MeowF53PFN_bindImageMemory realBindImageMemory = (MeowF53PFN_bindImageMemory)meow_f53_sym("vkBindImageMemory");
-    MeowF53PFN_bindBufferMemory realBindBufferMemory = (MeowF53PFN_bindBufferMemory)meow_f53_sym("vkBindBufferMemory");
-    if (realCreateImage == NULL || realGetImageMemReq == NULL || realCreateBuffer == NULL ||
-        realGetBufferMemReq == NULL || realAllocateMemory == NULL || realBindImageMemory == NULL ||
-        realBindBufferMemory == NULL) {
-        MEOWLOGE("meowvulkan: F53 intermediate: a required entry point is unresolved; forwarding original");
-        return 0;
-    }
-    void* lin = NULL;
-    void* ab = NULL;
-    void* mem = NULL;
-    MeowF53ImageCreateInfoL ci;
-    memset(&ci, 0, sizeof(ci));
-    ci.sType = MEOW_F53_ST_IMAGE_CREATE_INFO;
-    ci.imageType = e->imageType;
-    ci.format = e->format;
-    ci.extent.width = e->width;
-    ci.extent.height = e->height;
-    ci.extent.depth = e->depth;
-    ci.mipLevels = e->mipLevels;
-    ci.arrayLayers = e->arrayLayers;
-    ci.samples = e->samples;
-    ci.tiling = MEOW_F53_TILING_LINEAR;
-    ci.usage = MEOW_F53_IMAGE_USAGE_TRANSFER_SRC | MEOW_F53_IMAGE_USAGE_TRANSFER_DST;
-    ci.sharingMode = MEOW_F53_SHARING_EXCLUSIVE;
-    ci.initialLayout = MEOW_F53_LAYOUT_UNDEFINED;
-    int rc = realCreateImage(g_dev_seen, &ci, NULL, &lin);
-    if (rc != 0 || lin == NULL) {
-        MEOWLOGE("meowvulkan: F53 intermediate: vkCreateImage(LINEAR) rc=%{public}d; forwarding original", rc);
-        return 0;
-    }
-    MeowF53MemoryRequirementsL imgReq;
-    memset(&imgReq, 0, sizeof(imgReq));
-    realGetImageMemReq(g_dev_seen, lin, &imgReq);
-    MeowF53BufferCreateInfoL bci;
-    memset(&bci, 0, sizeof(bci));
-    bci.sType = MEOW_F53_ST_BUFFER_CREATE_INFO;
-    bci.size = imgReq.size;
-    bci.usage = MEOW_F53_BUFFER_USAGE_TRANSFER_DST;
-    bci.sharingMode = MEOW_F53_SHARING_EXCLUSIVE;
-    rc = realCreateBuffer(g_dev_seen, &bci, NULL, &ab);
-    if (rc != 0 || ab == NULL) {
-        MEOWLOGE("meowvulkan: F53 intermediate: vkCreateBuffer(alias) rc=%{public}d; forwarding original", rc);
-        meow_f53_destroy_partial(lin, NULL, NULL);
-        return 0;
-    }
-    MeowF53MemoryRequirementsL bufReq;
-    memset(&bufReq, 0, sizeof(bufReq));
-    realGetBufferMemReq(g_dev_seen, ab, &bufReq);
-    uint32_t bits = imgReq.memoryTypeBits & bufReq.memoryTypeBits;
-    int mt = -1;
-    for (int k = 0; k < 32; k++) {
-        if ((bits & (1u << k)) != 0u) { mt = k; break; }
-    }
-    if (mt < 0) {
-        MEOWLOGE("meowvulkan: F53 intermediate: no memory type usable by both image and alias buffer; forwarding original");
-        meow_f53_destroy_partial(lin, ab, NULL);
-        return 0;
-    }
-    uint64_t bytes = (imgReq.size > bufReq.size) ? imgReq.size : bufReq.size;
-    MeowF53MemoryAllocateInfoL mai;
-    memset(&mai, 0, sizeof(mai));
-    mai.sType = MEOW_F53_ST_MEMORY_ALLOCATE_INFO;
-    mai.allocationSize = bytes;
-    mai.memoryTypeIndex = (uint32_t)mt;
-    rc = realAllocateMemory(g_dev_seen, &mai, NULL, &mem);
-    if (rc != 0 || mem == NULL) {
-        MEOWLOGE("meowvulkan: F53 intermediate: vkAllocateMemory rc=%{public}d; forwarding original", rc);
-        meow_f53_destroy_partial(lin, ab, NULL);
-        return 0;
-    }
-    rc = realBindImageMemory(g_dev_seen, lin, mem, 0);
-    if (rc != 0) {
-        MEOWLOGE("meowvulkan: F53 intermediate: vkBindImageMemory rc=%{public}d; forwarding original", rc);
-        meow_f53_destroy_partial(lin, ab, mem);
-        return 0;
-    }
-    rc = realBindBufferMemory(g_dev_seen, ab, mem, 0);
-    if (rc != 0) {
-        MEOWLOGE("meowvulkan: F53 intermediate: vkBindBufferMemory(alias) rc=%{public}d; forwarding original", rc);
-        meow_f53_destroy_partial(lin, ab, mem);
-        return 0;
-    }
-    e->linImage = lin;
-    e->aliasBuffer = ab;
-    e->linMem = mem;
-    e->interMip = e->mipLevels;
-    e->interLayers = e->arrayLayers;
-    e->interGeneral = 0;
-    e->interState = 1;
-    // F55 (shim build .35): per-image success line -> rate-limit. First 8 individually (path proof),
-    // then one summary every 500; MEOW_VK_VERBOSE=1 restores every line. static = single-thread
-    // assumption for the render thread (noted in F55). F53 failure paths are MEOWLOGE above and stay.
-    {
-        static unsigned long s_f53_inter_ready = 0;
-        ++s_f53_inter_ready;
-        if (meow_vk_verbose() || s_f53_inter_ready <= 8ul) {
-            MEOWLOGI("meowvulkan: F53 intermediate ready target=%{public}p lin=%{public}p alias=%{public}p "
-                     "mem=%{public}p format=%{public}u extent=%{public}ux%{public}ux%{public}u mips=%{public}u "
-                     "layers=%{public}u samples=%{public}u memType=%{public}d bytes=%{public}llu",
-                     e->image, lin, ab, mem, e->format, e->width, e->height, e->depth, e->mipLevels,
-                     e->arrayLayers, e->samples, mt, (unsigned long long)bytes);
-        } else if ((s_f53_inter_ready % 20000ul) == 0ul) {
-            MEOWLOGI("meowvulkan: F53 intermediate ready summary: total=%{public}lu format=%{public}u "
-                     "extent=%{public}ux%{public}ux%{public}u memType=%{public}d bytes=%{public}llu",
-                     s_f53_inter_ready, e->format, e->width, e->height, e->depth, mt,
-                     (unsigned long long)bytes);
-        }
-    }
-    return 1;
-}
-
-static void meow_f53_record_destroyed(void* img) {
-    if (img == NULL) return;
-    void* lin = NULL;
-    void* ab = NULL;
-    void* mem = NULL;
-    pthread_mutex_lock(&g_meow_f53_img_lock);
-    meow_f53_info_drop_locked(img);   /* F61: drop the staged create-info if it was never promoted */
-    int idx = meow_f53_lookup_locked(img);
-    if (idx >= 0) {
-        lin = g_meow_f53_imgs[idx].linImage;
-        ab = g_meow_f53_imgs[idx].aliasBuffer;
-        mem = g_meow_f53_imgs[idx].linMem;
-        meow_f53_release_locked(idx);   /* keeps the free-list link intact (no memset) */
-    }
-    pthread_mutex_unlock(&g_meow_f53_img_lock);
-    if (lin != NULL || ab != NULL || mem != NULL) {
-        meow_f53_destroy_partial(lin, ab, mem);
-    }
-}
-
-// Returns 1 when the call was fully translated (the caller must NOT forward the original),
-// 0 when it must forward unchanged.
-static int meow_f53_redirect_copy(void* cmd, void* src, void* dst, uint32_t dstLayout,
-                                  uint32_t regionCount, const void* pRegions) {
-    const char* why = NULL;
-    if (!meow_f53_decide(&why)) return 0;
-    if (cmd == NULL || src == NULL || dst == NULL || pRegions == NULL) return 0;
-    if (regionCount == 0 || regionCount > 4096) return 0;
-    int idx = meow_f53_find(dst);
-    if (idx < 0) idx = meow_f53_register_target(dst);   /* F61: lazy registration on first use */
-    if (idx < 0) {
-        if (++g_meow_f53_fallbacks <= 16ul)
-            MEOWLOGI("meowvulkan: F53 forward dst=%{public}p (not a staged upload target)", dst);
-        return 0;
-    }
-    MeowF53ImgEntry* e = &g_meow_f53_imgs[idx];
-    if (e->tiling != MEOW_F53_TILING_OPTIMAL) return 0;
-    if (e->samples != 1u) return 0;
-    uint32_t bpp = meow_f53_format_bpp(e->format);
-    if (bpp == 0) {
-        if (++g_meow_f53_fallbacks <= 16ul)
-            MEOWLOGI("meowvulkan: F53 forward dst=%{public}p (format=%{public}u not LINEAR-capable uncompressed)",
-                     dst, e->format);
-        return 0;
-    }
-    const MeowF53BufferImageCopyL* r = (const MeowF53BufferImageCopyL*)pRegions;
-    uint64_t total = 0;
-    for (uint32_t i = 0; i < regionCount; i++) {
-        if ((r[i].imageSubresource.aspectMask & MEOW_F53_ASPECT_COLOR) == 0u) return 0;
-        if (r[i].imageSubresource.layerCount == 0u || r[i].imageExtent.width == 0u ||
-            r[i].imageExtent.height == 0u) return 0;
-        uint64_t d = r[i].imageExtent.depth ? r[i].imageExtent.depth : 1u;
-        total += (uint64_t)r[i].imageSubresource.layerCount * d * r[i].imageExtent.height;
-        if (total > MEOW_F53_MAX_BUFFER_COPIES) {
-            if (++g_meow_f53_fallbacks <= 16ul)
-                MEOWLOGI("meowvulkan: F53 forward dst=%{public}p (row count %{public}llu > cap)",
-                         dst, (unsigned long long)total);
-            return 0;
-        }
-    }
-    if (total == 0) return 0;
-    if (!meow_f53_ensure_intermediate(e)) return 0;
-    MeowF53PFN_getImageLayout realGetLayout =
-        (MeowF53PFN_getImageLayout)meow_f53_sym("vkGetImageSubresourceLayout");
-    MeowF53PFN_cmdCopyBuffer realCopyBuffer = (MeowF53PFN_cmdCopyBuffer)meow_f53_sym("vkCmdCopyBuffer");
-    MeowF53PFN_cmdCopyImage realCopyImage = (MeowF53PFN_cmdCopyImage)meow_f53_sym("vkCmdCopyImage");
-    MeowF53PFN_cmdPipelineBarrier realBarrier =
-        (MeowF53PFN_cmdPipelineBarrier)meow_f53_sym("vkCmdPipelineBarrier");
-    if (realGetLayout == NULL || realCopyBuffer == NULL || realCopyImage == NULL || realBarrier == NULL) {
-        MEOWLOGE("meowvulkan: F53 a transfer entry point is unresolved; forwarding original");
-        meow_f53_destroy_partial(e->linImage, e->aliasBuffer, e->linMem);
-        e->linImage = e->aliasBuffer = e->linMem = NULL;
-        e->interState = 2;
-        return 0;
-    }
-    MeowF53BufferCopyL* bcs = (MeowF53BufferCopyL*)calloc((size_t)total, sizeof(MeowF53BufferCopyL));
-    MeowF53ImageCopyL* ics = (MeowF53ImageCopyL*)calloc(regionCount, sizeof(MeowF53ImageCopyL));
-    if (bcs == NULL || ics == NULL) {
-        free(bcs);
-        free(ics);
-        MEOWLOGE("meowvulkan: F53 out of memory building copy lists; forwarding original");
-        return 0;
-    }
-    uint64_t n = 0;
-    for (uint32_t i = 0; i < regionCount; i++) {
-        const MeowF53BufferImageCopyL* q = &r[i];
-        uint32_t extW = q->imageExtent.width;
-        uint32_t extH = q->imageExtent.height;
-        uint32_t extD = q->imageExtent.depth ? q->imageExtent.depth : 1u;
-        uint64_t srcRowStride = (uint64_t)(q->bufferRowLength ? q->bufferRowLength : extW) * bpp;
-        uint64_t srcPlaneStride = (uint64_t)(q->bufferImageHeight ? q->bufferImageHeight : extH) * srcRowStride;
-        for (uint32_t L = 0; L < q->imageSubresource.layerCount; L++) {
-            MeowF53ImageSubresourceL sub;
-            MeowF53SubresourceLayoutL lay;
-            memset(&lay, 0, sizeof(lay));
-            sub.aspectMask = q->imageSubresource.aspectMask;
-            sub.mipLevel = q->imageSubresource.mipLevel;
-            sub.arrayLayer = q->imageSubresource.baseArrayLayer + L;
-            realGetLayout(g_dev_seen, e->linImage, &sub, &lay);
-            for (uint32_t z = 0; z < extD; z++) {
-                uint64_t planeIndex = (uint64_t)L * extD + z;
-                uint64_t srcPlane = planeIndex * srcPlaneStride;
-                for (uint32_t y = 0; y < extH; y++) {
-                    bcs[n].srcOffset = q->bufferOffset + srcPlane + (uint64_t)y * srcRowStride;
-                    bcs[n].dstOffset = lay.offset
-                        + ((uint64_t)(q->imageOffset.y + (int32_t)y)) * lay.rowPitch
-                        + (uint64_t)q->imageOffset.x * bpp
-                        + (uint64_t)(q->imageOffset.z + (int32_t)z) * lay.depthPitch;
-                    bcs[n].size = (uint64_t)extW * bpp;
-                    n++;
-                }
-            }
-        }
-        MeowF53ImageCopyL* ic = &ics[i];
-        memset(ic, 0, sizeof(*ic));
-        ic->srcSubresource.aspectMask = q->imageSubresource.aspectMask;
-        ic->srcSubresource.mipLevel = q->imageSubresource.mipLevel;
-        ic->srcSubresource.baseArrayLayer = q->imageSubresource.baseArrayLayer;
-        ic->srcSubresource.layerCount = q->imageSubresource.layerCount;
-        ic->dstSubresource.aspectMask = q->imageSubresource.aspectMask;
-        ic->dstSubresource.mipLevel = q->imageSubresource.mipLevel;
-        ic->dstSubresource.baseArrayLayer = q->imageSubresource.baseArrayLayer;
-        ic->dstSubresource.layerCount = q->imageSubresource.layerCount;
-        ic->dstOffset.x = q->imageOffset.x;
-        ic->dstOffset.y = q->imageOffset.y;
-        ic->dstOffset.z = q->imageOffset.z;
-        ic->extent.width = extW;
-        ic->extent.height = extH;
-        ic->extent.depth = extD;
-    }
-    if (!e->interGeneral) {
-        MeowF53ImageBarrierL ib;
-        memset(&ib, 0, sizeof(ib));
-        ib.sType = MEOW_F53_ST_IMAGE_MEMORY_BARRIER;
-        ib.srcAccessMask = 0u;
-        ib.dstAccessMask = MEOW_F53_ACCESS_TRANSFER_READ | MEOW_F53_ACCESS_TRANSFER_WRITE;
-        ib.oldLayout = MEOW_F53_LAYOUT_UNDEFINED;
-        ib.newLayout = MEOW_F53_LAYOUT_GENERAL;
-        ib.srcQueueFamilyIndex = MEOW_F53_QF_IGNORED;
-        ib.dstQueueFamilyIndex = MEOW_F53_QF_IGNORED;
-        ib.image = e->linImage;
-        ib.subresourceRange.aspectMask = MEOW_F53_ASPECT_COLOR;
-        ib.subresourceRange.baseMipLevel = 0u;
-        ib.subresourceRange.levelCount = e->interMip;
-        ib.subresourceRange.baseArrayLayer = 0u;
-        ib.subresourceRange.layerCount = e->interLayers;
-        realBarrier(cmd, MEOW_F53_STAGE_TOP_OF_PIPE, MEOW_F53_STAGE_TRANSFER, 0u,
-                    0u, NULL, 0u, NULL, 1u, &ib);
-        e->interGeneral = 1;
-    } else {
-        MeowF53MemoryBarrierL mb;
-        memset(&mb, 0, sizeof(mb));
-        mb.sType = MEOW_F53_ST_MEMORY_BARRIER;
-        mb.srcAccessMask = MEOW_F53_ACCESS_TRANSFER_READ;
-        mb.dstAccessMask = MEOW_F53_ACCESS_TRANSFER_WRITE;
-        realBarrier(cmd, MEOW_F53_STAGE_TRANSFER, MEOW_F53_STAGE_TRANSFER, 0u,
-                    1u, &mb, 0u, NULL, 0u, NULL);
-    }
-    realCopyBuffer(cmd, src, e->aliasBuffer, (uint32_t)n, bcs);
-    {
-        MeowF53MemoryBarrierL mb;
-        memset(&mb, 0, sizeof(mb));
-        mb.sType = MEOW_F53_ST_MEMORY_BARRIER;
-        mb.srcAccessMask = MEOW_F53_ACCESS_TRANSFER_WRITE;
-        mb.dstAccessMask = MEOW_F53_ACCESS_TRANSFER_READ;
-        realBarrier(cmd, MEOW_F53_STAGE_TRANSFER, MEOW_F53_STAGE_TRANSFER, 0u,
-                    1u, &mb, 0u, NULL, 0u, NULL);
-    }
-    realCopyImage(cmd, e->linImage, MEOW_F53_LAYOUT_GENERAL, dst, dstLayout, regionCount, ics);
-    free(bcs);
-    free(ics);
-    ++g_meow_f53_redirects;
-    // F55 (shim build .35): per-upload success line (measured thousands/run, several per frame) ->
-    // rate-limit. First 8 individually, then one summary every 500; MEOW_VK_VERBOSE=1 restores all.
-    // F53 forward/fallback lines (<=16) stay unconditional; the cache-full WARN is rate-limited since
-    // F56 (.36) because it was the 91% flood.
-    if (meow_vk_verbose() || g_meow_f53_redirects <= 8ul) {
-        MEOWLOGI("meowvulkan: F53 redirect vkCmdCopyBufferToImage dst=%{public}p regions=%{public}u "
-                 "bufRegions=%{public}llu bpp=%{public}u lin=%{public}p alias=%{public}p ok=1",
-                 dst, regionCount, (unsigned long long)n, bpp, e->linImage, e->aliasBuffer);
-    } else if ((g_meow_f53_redirects % 20000ul) == 0ul) {
-        MEOWLOGI("meowvulkan: F53 redirect summary: total=%{public}lu dst=%{public}p regions=%{public}u "
-                 "bufRegions=%{public}llu bpp=%{public}u",
-                 g_meow_f53_redirects, dst, regionCount, (unsigned long long)n, bpp);
-    }
-    return 1;
-}
-
 // ★ BUGFIX 2026-09-17 (shim build .7) -- root cause of the "wandering @0xc" campaign.
 // This wrapper used to declare SEVEN parameters: an extra `srcLayout` that does NOT exist in the API
 // (v1.0's vkCmdCopyBufferToImage carries no source layout -- that is vkCmdCopyBufferToImage2's job via
@@ -943,14 +292,6 @@ static void log_CmdCopyBufferToImage(void* cmd, void* src, void* dst, uint32_t d
                      cmd, regionCount);
         }
     }
-    // F53: when enabled, the buffer->image upload is rewritten as
-    // vkCmdCopyBuffer(src -> alias) + vkCmdCopyImage(linear -> dst) and the original is NOT
-    // recorded (it is the call whose submit the ICD rejects).
-    if (meow_f53_redirect_copy(cmd, src, dst, dstLayout, regionCount, pRegions)) {
-        if (meow_vk_verbose())
-            MEOWLOGI("meowvulkan: vkCmdCopyBufferToImage NOT recorded (F53 redirect active)");
-        return;
-    }
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkCmdCopyBufferToImage, &meow_d_vkCmdCopyBufferToImage, "vkCmdCopyBufferToImage");
     if (real != NULL) {
         ((PFN_cmdCopyBufferToImage)real)(cmd, src, dst, dstLayout, regionCount, pRegions);
@@ -976,94 +317,10 @@ static void meow_f72_bind_submit(VkFence submitFence, int ownsFence, int ok);
 // F91: returns the fence to hand to this submit and sets *ownsFence when the shim had to create it
 // (no caller fence and no F69 fence) so the frame's pools can be reclaimed. Defined with the pool code.
 static VkFence meow_f72_fence_for_submit(VkFence submitFence, int* ownsFence);
-// F68 (shim build .44): causal test switch for the push-descriptor defect.
-// WHY: the first successful MC Vulkan frame (shim .43, F66 merge) had its ONE merged submit accepted
-// (submitsIn=3 -> submits=1, cmdBufs=4, rc=0) and then the driver's queue recovery fired
-// ("Gpu is reset when wait idle" / "RecoverCqError clear qid=19/20" / "return device lost"), i.e. the
-// GPU faulted on that submit's CONTENT. The log shows the frame was tiny (1 begin-rendering, 4 draws,
-// 8 barriers, 1 copyImage) and its only "never truly tested" content is vkCmdPushDescriptorSet: the
-// probe always pushed without a graphics pipeline to CONSUME the descriptors (A8 §3.2: no pipeline, no
-// draw, no SPIR-V), while MC pushes into a real pipeline. The campaign's third known blocker is exactly
-// "vkCmdPushDescriptorSet consumed by a pipeline => device lost". Dropping the pushes makes the picture
-// wrong but removes the suspect: if the device NO LONGER gets lost, the push path is confirmed as the
-// trigger and the designed remedy (emulate the push with an ordinary descriptor set) is the fix.
-// MEOW_VK_DROP_PUSH_DESCRIPTOR=1 opts in; unset = forward exactly as before.
-// F87 (.65): the env is read lazily ONCE and cached (same policy as g_hooks: first use wins). The
-// decision itself is unchanged; only the number of getenv() calls changed (was once per push).
-static int meow_vk_drop_push(void) {
-    static int s_drop = -1;
-    if (s_drop < 0) {
-        const char* s = getenv("MEOW_VK_DROP_PUSH_DESCRIPTOR");
-        s_drop = (s != NULL && s[0] == '1') ? 1 : 0;
-    }
-    return s_drop;
-}
-
-// F70 (shim build .46): causal test switch for the REAL graphics-pipeline path.
-// WHY: with F66 (merge) + F69 (timeline->fence) MC's Vulkan frame is now accepted and its completion
-// is a real GPU fence wait, and the whole system no longer janks (no fake host-side advances) -- but
-// the driver still runs its queue recovery ("Gpu is reset when wait idle" / "RecoverCqError clear
-// qid=19/20" / "return device lost") on MC's real first frame. That frame is tiny (1 begin-rendering,
-// 4 draws, 8 translated barriers, 1 copyImage; the two push-descriptor calls were already cleared by
-// F68, which failed the same way). What has NEVER been exercised on this ICD is real graphics-pipeline
-// execution: the probe had no graphics pipeline, no SPIR-V and no draws (A8 3.2), and the campaign's
-// "render-to-image works" result used a clear, not a pipeline. Dropping the draws removes exactly that
-// (a render pass with zero draws is legal), so if the queue error disappears the pipeline/draw path is
-// convicted. MEOW_VK_DROP_DRAW=1 opts in; unset = forward exactly as before.
-// NOTE: MC draws with vkCmdDrawIndirect/vkCmdDrawIndexedIndirect (A8 3.1), which this shim did NOT
-// wrap until now -- the indirect wrappers below exist so the gate can actually cover MC's draws.
-static int meow_vk_drop_draw(void) {
-    // F92 (.70): called once per draw (indirect draws included). The env read was one getenv() per
-    // call; cache it once per process exactly like meow_vk_drop_push (F87). Same decision logic.
-    static int s_drop = -1;
-    if (s_drop < 0) {
-        const char* s = getenv("MEOW_VK_DROP_DRAW");
-        s_drop = (s != NULL && s[0] == '1') ? 1 : 0;
-    }
-    return s_drop;
-}
-
-// F71b (.48): rate-limited reporter for the causal-test drop gates. A per-call line on a hot path is
-// exactly the mistake the project already banned (F55/F56): the F70 build logged every dropped draw
-// and produced a 33,923-line export of which 30,145 lines were ours, which pushed the F71 divisor
-// evidence (and even the shim's own build tag) out of the log. First 4 calls are named (path proof),
-// then one running-total line every 4000; MEOW_VK_VERBOSE=1 restores every call.
-static void meow_log_drop(const char* what) {
-    static unsigned long total = 0;
-    ++total;
-    if (meow_vk_verbose() || total <= 4ul) {
-        MEOWLOGW("meowvulkan: %{public}s DROPPED (causal test, not forwarded) -- #%{public}lu",
-                 what, total);
-    } else if ((total % 20000ul) == 0ul) {
-        MEOWLOGW("meowvulkan: causal-test drops so far: %{public}lu (rate-limited; "
-                 "MEOW_VK_VERBOSE=1 shows every call)", total);
-    }
-}
-
-// F91 (.69): thread-identity proof, reusing the EXISTING MEOW_VK_VERBOSE gate (no new env). Each
-// selected hot wrapper calls this with its own one-shot flag on its FIRST invocation; under verbose it
-// prints gettid() exactly once per wrapper (a handful of lines in total, never per call). If a single
-// run shows one tid for all wrappers, the shim's "single render thread" contract (A10 G5) holds and
-// the F87/M1 races are theoretical; more than one tid promotes them. `seen` is the caller's static.
-static void meow_log_thread_once(unsigned char* seen, const char* what) {
-    if (*seen || !meow_vk_verbose()) return;
-    *seen = 1;
-    MEOWLOGI("meowvulkan: F91 thread probe %{public}s gettid=%{public}ld (first call; one line per wrapper)",
-             what, (long)gettid());
-}
-
 static void log_CmdPushDescriptorSet(void* cmd, uint32_t bindPoint, void* layout, uint32_t set,
                                      uint32_t n, const void* writes) {
-    static unsigned char s_tp_push;
-    meow_log_thread_once(&s_tp_push, "vkCmdPushDescriptorSet");
-    if (meow_vk_drop_push()) {
-        // F68: never forwarded -- the causal test. Logged once per call (bounded: the causal run is short).
-        meow_log_drop("vkCmdPushDescriptorSet");   // F71b: rate-limited
-        return;
-    }
-    // F72 (build .49): DROP has priority over AS_SET. When the emulation succeeds the real push is
-    // never recorded; every failure path falls through to the original forward below (the emulator
-    // emits a rate-limited WARN saying why).
+    // F72 (build .49): when the emulation succeeds the real push is never recorded; every failure path
+    // falls through to the original forward below (the emulator emits a rate-limited WARN saying why).
     if (meow_f72_on() && meow_f72_emulate_push(cmd, bindPoint, layout, set, n, writes)) {
         if (meow_vk_verbose())
             MEOWLOGI("meowvulkan: vkCmdPushDescriptorSet EMULATED as an ordinary descriptor set (F72)");
@@ -1317,28 +574,10 @@ static int log_CreateImage(void* dev, const void* ci, const void* alloc, void** 
     PFN_vkVoidFunctionLocal real = g_gdpa ? g_gdpa(g_dev_seen, "vkCreateImage") : NULL;
     if (real == NULL) return -3;
     int rc = ((PFN_createImage)real)(dev, ci, alloc, img);
-    // F55 (shim build .35): per-object result line (measured 3758/run during texture upload) -> verbose
-    // gate. The F53 record below still runs regardless: only the LOG line is gated.
+    // Per-object result line (measured 3758/run during texture upload) -> verbose gate.
     if (meow_vk_verbose())
         MEOWLOGI("meowvulkan: vkCreateImage rc=%{public}d img=%{public}p", rc, (img != NULL) ? *img : NULL);
-    if (rc == VK_SUCCESS && img != NULL && *img != NULL) {
-        meow_f53_stage_created(*img, ci);   /* F61: stash only; promoted lazily if uploaded */
-    }
     return rc;
-}
-
-// F53: drop the per-image cache slot and free the LINEAR intermediate (image + alias buffer +
-// memory) that may have been created for it. The app's own image destroy still forwards.
-typedef void (*PFN_destroyImage)(void*, void*, const void*);
-static void log_DestroyImage(void* dev, void* img, const void* alloc) {
-    wd_note("vkDestroyImage");
-    meow_f53_record_destroyed(img);
-    PFN_vkVoidFunctionLocal real = g_gdpa ? g_gdpa(g_dev_seen, "vkDestroyImage") : NULL;
-    if (real != NULL) {
-        ((PFN_destroyImage)real)(dev, img, alloc);
-    } else {
-        MEOWLOGE("meowvulkan: cannot resolve the real vkDestroyImage");
-    }
 }
 
 typedef int (*PFN_flushMapped)(void*, uint32_t, const void*);
@@ -1355,8 +594,6 @@ static int log_FlushMappedMemoryRanges(void* dev, uint32_t count, const void* ra
 
 typedef int (*PFN_queueSubmit)(void*, uint32_t, const void*, void*);
 static int log_QueueSubmit(void* queue, uint32_t count, const void* submits, void* fence) {
-    static unsigned char s_tp_submit;
-    meow_log_thread_once(&s_tp_submit, "vkQueueSubmit");
     wd_note("vkQueueSubmit");
     g_meow_last_queue = queue;   /* F60: write-only cache for the real wait */
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkQueueSubmit, &meow_d_vkQueueSubmit, "vkQueueSubmit");
@@ -1658,7 +895,7 @@ typedef struct {
 // on: meowvulkan.c:2304). Nothing in this file stores any of these pointers after the call, and no
 // wrapper is re-entered by the driver call (the real entry points are the ICD's, not ours), so a
 // single static buffer per role is safe under the documented single-render-thread contract
-// (A10 G5 / F91 thread probe). Anything larger than the scratch capacity keeps the original
+// (A10 G5). Anything larger than the scratch capacity keeps the original
 // calloc/free path -- the scratch is never a truncation point.
 // =====================================================================================
 #define MEOW_F97_MAX_ENTRIES 64   /* == the submitCount cap enforced in meow_translate_queue_submit2 */
@@ -2149,54 +1386,7 @@ static int meow_f72_decide(const char** why) {
 }
 static int meow_f72_on(void) { return meow_f72_decide(NULL); }
 
-// =====================================================================================
-// F92 (.70) F72 ring reuse -- TIER B, DEFAULT OFF (MEOW_VK_F72_RING=1 opts in).
-//
-// WHY: in the default (`.65`-proven) path every push costs a real vkAllocateDescriptorSets. With
-// MEOW_VK_F72_RING=1 a push may instead reuse a descriptor set that was returned to a per-pool free
-// table at a PROVEN completion boundary. This is exactly the class of change the project has crashed
-// on twice, so it is opt-in and honour the following invariants (see the F92 report):
-//   I2  free table empty  => STILL vkAllocateDescriptorSets from the CURRENT pool; a pool is left
-//       only on capacity exhaustion (nsets >= MAXSETS) or VK_ERROR_OUT_OF_POOL_MEMORY. (The `.67`
-//       bug -- rotate the pool the instant the free table was empty -- is NOT reintroduced.)
-//   I3  a set enters the free table ONLY inside meow_f72_pool_recycle(), which is reachable only from
-//       meow_f72_reset_pool(), i.e. only after the pool's fence has SIGNALED (pool_free) or a
-//       successful vkQueueWaitIdle (quiesce). The generation that produced the set is then provably
-//       complete.
-//   I4  a set is in `ring` XOR `issued`, never both; it is issued at most once between recycle
-//       boundaries, and every reissue is separated from its previous use by a proven completion.
-//   I5  (F99, .77) a set is only ever REUSED after a push that provably overwrote EVERY binding of its
-//       layout (meow_f72_push_covers); a layout that cannot be verified is never reused.
-// Default: the ring is OFF again since F100 (.78). F99's gate fixes set content, but reuse also
-// replaces the pool reset that returns descriptor memory -> pools saturate -> DEVICE_LOST; see F100.
-// =====================================================================================
-typedef struct { VkDescriptorSet set; VkDescriptorSetLayout layout; } MeowF72SetRef;
-
-static int meow_f72_ring_decide(const char** why) {
-    static int s_decided = -1;
-    static const char* s_why = NULL;
-    if (s_decided < 0) {
-        const char* s = getenv("MEOW_VK_F72_RING");
-        // F100 (.78): BACK TO OPT-IN. F99's coverage gate fixed set CONTENT, but reuse also REPLACES
-        // vkResetDescriptorPool -- and a pool's maxSets is the allocation budget BETWEEN resets, so
-        // without a reset the descriptor memory is never returned: allocs reach pools*maxSets, then
-        // vkAllocateDescriptorSets returns OUT_OF_POOL_MEMORY, the push falls back to the native
-        // vkCmdPushDescriptorSet (broken here) and the ICD loses the device (flicker + very low FPS).
-        // Reuse must not be the default. =1 re-enables the (gate-protected) path for study only.
-        if (s != NULL && s[0] == '1') {
-            s_decided = 1;
-            s_why = "explicit ON (MEOW_VK_F72_RING=1; study only, NOT a supported default -- see F100)";
-        } else {
-            s_decided = 0;
-            s_why = "default OFF (F100; MEOW_VK_F72_RING=1 to enable, study only)";
-        }
-    }
-    if (why != NULL) *why = s_why;
-    return s_decided;
-}
-static int meow_f72_ring_on(void) { return meow_f72_ring_decide(NULL); }
-
-// Rate-limited reporter (same policy as meow_log_drop, F55/F56 project rule): the first 4 failures
+// Rate-limited reporter (same policy as the F84/F85 submit/wait logs): the first 4 failures
 // are named, then one running total every 4000; MEOW_VK_VERBOSE=1 restores every call.
 static unsigned long g_f72_fallbacks;
 // F72c (.53): `a`/`b` are SIGNED. `a` is a VkResult or a value; `b` is the set index or the pool
@@ -2267,12 +1457,6 @@ static void meow_f72_capture_layout(const void* ci, void* layout) {
     g_f72_layouts[slot].count = n;
     g_f72_layouts[slot].sets = copy;
     pthread_mutex_unlock(&g_f72_tbl_lock);
-    // F103 (build 2026-09-23.82 quiet-vk-probes): capture is per DISTINCT pipeline layout, which MC
-    // creates per pipeline (measured 200 lines/run) -- a research probe, so default QUIET. The capture
-    // itself is unchanged; MEOW_VK_VERBOSE=1 restores the line.
-    if (meow_vk_verbose())
-        MEOWLOGI("meowvulkan: F72 pipelineLayout captured layout=0x%{public}llx setLayouts=%{public}u slot=%{public}d",
-                 (unsigned long long)key, n, slot);
 }
 
 // F106b: drop a destroyed pipeline layout so its handle can never alias a later capture.
@@ -2332,8 +1516,6 @@ static VkDescriptorSetLayout meow_f72_lookup_dsl(void* layout, uint32_t set) {
 // F106b: Iris creates its descriptor set layouts from several compiler threads; the table is
 // locked and never evicts live mirrors (a mirror may still back allocated descriptor sets).
 #define MEOW_F72_DSL_MAX 4096
-// F99 (.77): the largest binding number a layout may use and still be verifiable for safe set reuse.
-#define MEOW_F72_MAX_BINDINGS 64
 typedef struct {
     uint64_t orig;
     VkDescriptorSetLayout mirror;   // == orig when the push bit is absent; 0 = not simulatable
@@ -2341,12 +1523,6 @@ typedef struct {
     uint32_t bindings;
     int ownsMirror;
     int pushBit;
-    // F99 (.77): the layout's binding set, captured so a push can be PROVEN to overwrite all of it
-    // before its set is ever reused (see meow_f72_push_covers). covmask = bitmask of binding numbers;
-    // bdesc[b] = that binding's descriptorCount (0 = binding absent); unverifiable = never reuse.
-    uint64_t covmask;
-    int unverifiable;
-    uint16_t bdesc[MEOW_F72_MAX_BINDINGS];
 } MeowF72DslSlot;
 static MeowF72DslSlot g_f72_dsl[MEOW_F72_DSL_MAX];
 static unsigned long g_f72_dsl_logged;
@@ -2369,19 +1545,6 @@ static MeowF72DslSlot* meow_f72_dsl_find_locked(uint64_t key) {
         }
     }
     return NULL;
-}
-
-// F106b: snapshot for callers that need the binding coverage fields outside the table lock.
-static int meow_f72_dsl_snapshot(uint64_t key, MeowF72DslSlot* out) {
-    int found = 0;
-    pthread_mutex_lock(&g_f72_tbl_lock);
-    MeowF72DslSlot* s = meow_f72_dsl_find_locked(key);
-    if (s != NULL) {
-        *out = *s;
-        found = 1;
-    }
-    pthread_mutex_unlock(&g_f72_tbl_lock);
-    return found;
 }
 
 static void meow_f72_dsl_log(const MeowF72DslSlot* s, int slot) {
@@ -2419,25 +1582,6 @@ static void meow_f72_capture_dsl(const void* ci, void* orig) {
     s->orig = key;
     s->flags = pci->flags;
     s->bindings = pci->bindingCount;
-    // F99 (.77): capture the binding set (numbers + per-binding descriptorCount) so a push can be
-    // PROVEN to overwrite the whole layout before its set is ever reused. Anything unverifiable
-    // (binding >= MEOW_F72_MAX_BINDINGS, descriptorCount 0, empty set) is marked and never reused.
-    s->covmask = 0;
-    s->unverifiable = 0;
-    memset(s->bdesc, 0, sizeof(s->bdesc));
-    if (pci->pBindings != NULL) {
-        for (uint32_t j = 0; j < pci->bindingCount; j++) {
-            uint32_t b = pci->pBindings[j].binding;
-            uint32_t dc = pci->pBindings[j].descriptorCount;
-            if (b >= MEOW_F72_MAX_BINDINGS || dc == 0 || dc > 0xffffu) {
-                s->unverifiable = 1;
-                continue;
-            }
-            s->covmask |= (1ull << b);
-            s->bdesc[b] = (uint16_t)dc;
-        }
-    }
-    if (s->covmask == 0) s->unverifiable = 1;
     s->pushBit = (pci->flags & (uint32_t)VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR) ? 1 : 0;
     s->mirror = 0;
     s->ownsMirror = 0;
@@ -2493,26 +1637,6 @@ static void meow_f72_forget_dsl(uint64_t key) {
     }
 }
 
-// F99 (.77, invariant I5): may a set carrying this layout be REUSED for the given push? A reused set
-// must be fully overwritten by the push that takes it, otherwise the bindings it does NOT write would
-// still point at the previous generation's (possibly destroyed) buffers/images. Requires every layout
-// binding to appear exactly once, at array element 0, with the layout's descriptorCount. Returns 0
-// (= do not reuse; caller allocates fresh, exactly like the ring-off path) whenever it cannot verify.
-static int meow_f72_push_covers(const MeowF72DslSlot* s, uint32_t n, const void* writes) {
-    if (s == NULL || s->unverifiable || s->covmask == 0) return 0;
-    const VkWriteDescriptorSet* w = (const VkWriteDescriptorSet*)writes;
-    uint64_t seen = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        uint32_t b = w[i].dstBinding;
-        if (b >= MEOW_F72_MAX_BINDINGS) return 0;
-        if (s->bdesc[b] == 0) return 0;                              // binding not in this layout
-        if (w[i].dstArrayElement != 0) return 0;                     // partial array write
-        if (w[i].descriptorCount != (uint32_t)s->bdesc[b]) return 0;  // count must match the layout
-        seen |= (1ull << b);
-    }
-    return (seen == s->covmask) ? 1 : 0;
-}
-
 // ------------------------------------------------------------------ rotating descriptor pools
 // F90 (.68 f72-drop-reuse): the F89 free-list layer is REMOVED. This is the `.65` acquire path again,
 // which the device proved bounded (14.52M pushes -> pools=27, resets=66048):
@@ -2535,12 +1659,6 @@ typedef struct {
     // from a real vkGetFenceStatus success; cleared whenever the pool gets a new fence (pool_release)
     // so a reused pool can never carry a stale completion bit.
     int fenceSignaled;
-    // F92 (.70, MEOW_VK_F72_RING=1 only): free table + current-generation issue list. Untouched
-    // (and never read/written) when the ring is off.
-    MeowF72SetRef ring[MEOW_F72_MAXSETS];      // reuse candidates, valid only at a proven boundary
-    int ringCount;
-    MeowF72SetRef issued[MEOW_F72_MAXSETS];    // sets issued since the last recycle boundary
-    int issuedCount;
 } MeowF72Pool;
 static MeowF72Pool g_f72_pools[MEOW_F72_NPOOLS];   // MEOW_F72_NPOOLS == hard cap
 static int g_f72_npools;                           // pools created so far (grow-on-demand)
@@ -2552,13 +1670,6 @@ static int g_f72_active = -1;                 // pool used for the frame being r
 // the old F89 acceptance table invited misreads.
 static unsigned long g_f72_emulated, g_f72_forwarded, g_f72_resets, g_f72_grows;
 static unsigned long g_f72_allocs;
-// F92 (.70): ring-reuse counters (printed on the existing F72b totals line). Both stay 0 unless
-// MEOW_VK_F72_RING=1. ring_misses counts a real vkAllocateDescriptorSets caused by an empty/mismatched
-// free table (I2: that alone never rotates the pool).
-static unsigned long g_f72_ring_hits, g_f72_ring_misses;
-// F99 (.77): pushes whose writes did NOT provably cover their layout -> reuse refused (the set is
-// allocated fresh and never recorded as reusable). Stays 0 for a well-behaved caller.
-static unsigned long g_f72_ring_gate_reject;
 // F101 (.79 wait-counters): W1-P0 wait accounting (W1 verdict: F69's wait is already the narrowest;
 // the open question is whether the F60 whole-queue drain fires every frame -- never counted before).
 // Counters only: no branch, no wait duration and no env changes. Incremented in log_WaitSemaphores /
@@ -2698,53 +1809,11 @@ static void meow_f72_pool_release(int i) {
     g_f72_grow_streak = 0;
 }
 
-// F92 (.70, ring ON only): the reclaim path. Reached ONLY where reset_pool is legal (=> pool fence
-// SIGNALED, or a successful queue-idle), so I3 holds: the generation that produced every `issued`
-// set is provably complete. Instead of invalidating them with vkResetDescriptorPool we return them
-// to the free table. `nsets` is deliberately NOT cleared: it counts distinct driver allocations and
-// keeps the pool bounded at MEOW_F72_MAXSETS exactly as before.
-static int meow_f72_pool_recycle(int i) {
-    MeowF72Pool* p = &g_f72_pools[i];
-    for (int k = 0; k < p->issuedCount; k++) {
-        if (p->ringCount < MEOW_F72_MAXSETS) p->ring[p->ringCount++] = p->issued[k];
-    }
-    p->issuedCount = 0;
-    meow_f72_pool_release(i);
-    return 0;
-}
-
-// F92: pop a reusable set carrying the EXACT mirror layout this push needs (0 = hit). A layout
-// mismatch is a miss: a set allocated for another layout can never be bound for this push.
-static int meow_f72_ring_take(int i, VkDescriptorSetLayout dsl, VkDescriptorSet* out) {
-    MeowF72Pool* p = &g_f72_pools[i];
-    for (int k = 0; k < p->ringCount; k++) {
-        if (p->ring[k].layout != dsl) continue;
-        *out = p->ring[k].set;
-        p->ring[k] = p->ring[--p->ringCount];
-        return 0;
-    }
-    return -1;
-}
-
-// F92 (I4): record a set as issued for the current generation. Called exactly once per successful
-// acquire (ring hit OR fresh allocation), so a set is never in `ring` and `issued` at once.
-static void meow_f72_ring_record_issued(int i, VkDescriptorSet set, VkDescriptorSetLayout dsl) {
-    MeowF72Pool* p = &g_f72_pools[i];
-    if (p->issuedCount < MEOW_F72_MAXSETS) {
-        p->issued[p->issuedCount].set = set;
-        p->issued[p->issuedCount].layout = dsl;
-        ++p->issuedCount;
-    }
-}
-
 // .65 reset path (F90: this IS the reclaim path again). A whole-pool vkResetDescriptorPool invalidates
 // every set allocated from the pool, so it may only run once the fence of the pool's last submit has
 // SIGNALED -- exactly the guard in meow_f72_pool_free(). `resets` counts these; it is the cadence the
 // `.65` device run showed bounded (resets=66048 over 14.52M pushes, ~1 per frame).
 static int meow_f72_reset_pool(int i) {
-    // F92: ring ON shifts the same proven boundary from "reset" to "recycle"; ring OFF is byte-for-byte
-    // the old function.
-    if (meow_f72_ring_on()) return meow_f72_pool_recycle(i);
     int (*reset)(void*, void*, uint32_t) =
         (int (*)(void*, void*, uint32_t))meow_cached_proc(
             &meow_p_vkResetDescriptorPool, &meow_d_vkResetDescriptorPool, "vkResetDescriptorPool");
@@ -2877,9 +1946,6 @@ static int meow_f72_ensure_active(void) {
         if (g_f72_pools[i].pool == VK_NULL_HANDLE) {
             g_f72_pools[i].pool = meow_f72_create_pool();
             if (g_f72_pools[i].pool == VK_NULL_HANDLE) { meow_f72_warn("create-pool", (long)i, 0); return -1; }
-            // F92: a freshly created pool starts with empty ring/issue tables (no stale reuse state).
-            g_f72_pools[i].ringCount = 0;
-            g_f72_pools[i].issuedCount = 0;
             g_f72_pools[i].fenceSignaled = 0;
             ++g_f72_grows;
             ++g_f72_grow_streak;   // F93 (B): count grows since the last successful reclaim
@@ -2922,8 +1988,6 @@ static int meow_f72_ensure_active(void) {
         g_f72_pools[i].pool = meow_f72_create_pool();
         if (g_f72_pools[i].pool != VK_NULL_HANDLE) {
             g_f72_npools = i + 1;
-            g_f72_pools[i].ringCount = 0;
-            g_f72_pools[i].issuedCount = 0;
             g_f72_pools[i].fenceSignaled = 0;
             ++g_f72_grows;
             ++g_f72_grow_streak;   // F93 (B): count grows since the last successful reclaim
@@ -3012,9 +2076,6 @@ static void meow_f72_bind_submit(VkFence submitFence, int ownsFence, int ok) {
         // frame; the pool (not pending) stays selected for the next frame and is reset only after a
         // later submit's fence signals -- its nsets carries on toward the cap in the meantime.
         for (int i = 0; i < g_f72_npools; i++) {
-            // F92 (ring ON): a rejected submit is a trivially-proven completion (the GPU never saw
-            // these sets), so return them to the free table now instead of letting `issued` accumulate.
-            if (meow_f72_ring_on() && g_f72_pools[i].used) (void)meow_f72_pool_recycle(i);
             g_f72_pools[i].used = 0;
         }
         g_f72_active = -1;
@@ -3074,40 +2135,18 @@ static int meow_f72_emulate_push_inner(void* cmd, uint32_t bindPoint, void* layo
         meow_f72_warn("missing-forward", 0, 0);
         return -1;
     }
-    // F90/.65 acquire, F92 (.70) ring, F99 (.77) default ON + coverage gate. I5: a set may only be
-    // reused when THIS push provably overwrites the whole layout (meow_f72_push_covers); otherwise
-    // reuse is refused and the code below is exactly the ring-off (fresh allocation) path.
-    MeowF72DslSlot covslot;
-    int covered = meow_f72_dsl_snapshot((uint64_t)(uintptr_t)dsl, &covslot) &&
-                  meow_f72_push_covers(&covslot, n, writes);
-    int reuse_ok = meow_f72_ring_on() && covered;
-    if (meow_f72_ring_on() && !covered) ++g_f72_ring_gate_reject;
-    // Reuse (reuse_ok): first try the pool's free table for a set with the SAME mirror layout
-    // (ring_hits); otherwise a real vkAllocateDescriptorSets (ring_misses). A pool is left ONLY on
-    // capacity exhaustion / OUT_OF_POOL_MEMORY (I2) -- an empty free table never rotates a pool.
+    // F90/.65 acquire: a real vkAllocateDescriptorSets from the current pool. A pool is left ONLY on
+    // capacity exhaustion / OUT_OF_POOL_MEMORY -- an empty pool never rotates.
     VkDescriptorSet ds = VK_NULL_HANDLE;
     int arc = 0;
-    int t = -1;
-    if (reuse_ok && meow_f72_ring_take(pi, allocDsl, &ds) == 0) {
-        ++g_f72_ring_hits;
-        t = 0;
-    } else {
-        if (reuse_ok) ++g_f72_ring_misses;
-        t = meow_f72_pool_take_set(pi, allocDsl, alloc, &ds, &arc);
-        if (t == 1 || arc == VK_ERROR_OUT_OF_POOL_MEMORY) {
-            g_f72_active = -1;
-            int npi = meow_f72_ensure_active();
-            if (npi >= 0 && npi != pi) {
-                pi = npi;
-                arc = 0;
-                if (reuse_ok && meow_f72_ring_take(pi, allocDsl, &ds) == 0) {
-                    ++g_f72_ring_hits;
-                    t = 0;
-                } else {
-                    if (reuse_ok) ++g_f72_ring_misses;
-                    t = meow_f72_pool_take_set(pi, allocDsl, alloc, &ds, &arc);
-                }
-            }
+    int t = meow_f72_pool_take_set(pi, allocDsl, alloc, &ds, &arc);
+    if (t == 1 || arc == VK_ERROR_OUT_OF_POOL_MEMORY) {
+        g_f72_active = -1;
+        int npi = meow_f72_ensure_active();
+        if (npi >= 0 && npi != pi) {
+            pi = npi;
+            arc = 0;
+            t = meow_f72_pool_take_set(pi, allocDsl, alloc, &ds, &arc);
         }
     }
     if (t != 0) {
@@ -3116,9 +2155,6 @@ static int meow_f72_emulate_push_inner(void* cmd, uint32_t bindPoint, void* layo
         meow_f72_warn("allocate-set-failed", (long)arc, (long)set);
         return -1;
     }
-    // F92 (I4) + F99 (I5): record the acquired set exactly once so meow_f72_pool_recycle() can return
-    // it -- but ONLY when this push proved full coverage, so an unverified set is never handed back.
-    if (reuse_ok) meow_f72_ring_record_issued(pi, ds, allocDsl);
     // R1 (kept from F88): reuse the file-scope scratch; only an over-capacity call falls back to malloc. The push
     // ignores dstSet, but vkUpdateDescriptorSets requires it -> copy and point every write at the set
     // just acquired. The pointed-to image/buffer arrays are consumed synchronously by the update call,
@@ -3183,8 +2219,7 @@ static int meow_f72_emulate_push(void* cmd, uint32_t bindPoint, void* layout, ui
     }
     if (f98_print) {
         MEOWLOGI("meowvulkan: F72b push totals: emulated=%{public}lu forwarded=%{public}lu pools=%{public}d "
-                 "resets=%{public}lu allocs=%{public}lu grow=%{public}lu ring_hits=%{public}lu ring_misses=%{public}lu "
-                 "ring_gate_reject=%{public}lu "
+                 "resets=%{public}lu allocs=%{public}lu grow=%{public}lu "
                  "reclaim_fail_nofence=%{public}lu reclaim_fail_noquery=%{public}lu reclaim_fail_notsignaled=%{public}lu "
                  "reclaim_status_notready=%{public}lu reclaim_status_error=%{public}lu reclaim_status_proven=%{public}lu "
                  "bind_pools=%{public}lu "
@@ -3204,7 +2239,7 @@ static int meow_f72_emulate_push(void* cmd, uint32_t bindPoint, void* layout, ui
                  "wait_calls=%{public}lu wait_f69=%{public}lu wait_drain=%{public}lu wait_fwd=%{public}lu "
                  "wait_fence_ms=%{public}lu wait_drain_ms=%{public}lu gscv=%{public}lu",
                  g_f72_emulated, g_f72_forwarded, g_f72_npools, g_f72_resets, g_f72_allocs,
-                 g_f72_grows, g_f72_ring_hits, g_f72_ring_misses, g_f72_ring_gate_reject,
+                 g_f72_grows,
                  g_f72_reclaim_fail_nofence, g_f72_reclaim_fail_noquery, g_f72_reclaim_fail_notsignaled,
                  g_f72_reclaim_status_notready, g_f72_reclaim_status_error, g_f72_reclaim_status_proven,
                  g_f72_bind_pools,
@@ -3234,10 +2269,6 @@ static void meow_f72_shutdown(void) {
         g_f72_pools[i].pending = 0;
         g_f72_pools[i].used = 0;
         g_f72_pools[i].nsets = 0;   // F90: the pool handle is gone; drop the allocation counter
-        // F92: the pool handle is gone -> its ring/issue tables are meaningless. Clear them so a later
-        // pool in this slot can never observe stale set handles.
-        g_f72_pools[i].ringCount = 0;
-        g_f72_pools[i].issuedCount = 0;
         g_f72_pools[i].fenceSignaled = 0;
     }
     // F72c: the shim-owned fence is shared, so destroy it exactly once.
@@ -3732,8 +2763,8 @@ static int meow_translate_cmd_pipeline_barrier2(void* cmd, const void* di);
 // and perturbs timing. They are DEFAULT SILENT: MEOW_VK_VERBOSE=1 prints them individually, and a real
 // failure (rc < 0) is ALWAYS printed regardless of verbose (the debugging lifeline). On top of that,
 // one slow heartbeat every 20000 calls (F85: was 600) is emitted regardless of verbose, so a quiet run
-// still shows liveness, the rough frame pace and the latest error. Same policy as meow_log_drop
-// (F55/F56 project rule).
+// still shows liveness, the rough frame pace and the latest error. Same rate-limit policy as the
+// other diagnostic logs (F55/F56 project rule).
 // F85 WAIT RULE: a wait/poll result is only an error when rc < 0. VK_TIMEOUT(2) / VK_NOT_READY(1)
 // from a timeout=0 poll are the NORMAL "not done yet" answer and are NEVER logged (not even at
 // verbose for the zero-timeout case is desirable, but they are verbose-gated too). See the
@@ -4245,62 +3276,6 @@ typedef int (*PFN_createGraphicsPipelines)(void*, void*, uint32_t, const void*, 
 static int log_CreateGraphicsPipelines(void* dev, void* cache, uint32_t count, const void* cis,
                                        const void* alloc, void* pipes) {
     wd_note("vkCreateGraphicsPipelines");
-    // F71 (shim build .47): divisor diagnostics.
-    // WHY: on-device (F70/F71) MC's Vulkan backend HARD-REQUIRES VK_EXT_vertex_attribute_divisor --
-    // with the shim's feature-query lie removed (MEOW_VK_NO_DIVISOR_FEATURE=1) MC logs
-    // "Render thread ERROR Failed to create backend Vulkan" and falls back to OpenGL 4.2. So the lie
-    // is mandatory. This ICD however genuinely lacks the extension (maxVertexAttribDivisor==1), so a
-    // divisor > 1 binding would ask the GPU for state it does not have -- the standing hypothesis for
-    // "only real draws fault" (F70: dropping the draws makes MC reach the main menu with no crash).
-    // Logging the divisor state here answers "does MC ever ask for divisor>1?" from a SAFE run
-    // (draws dropped), because pipelines are created at load time regardless of the draws.
-    // Uses the official structs (the shim includes <vulkan/vulkan.h> with VK_NO_PROTOTYPES since F62).
-    // F103 (build 2026-09-23.82 quiet-vk-probes): this whole divisor block is a research probe from the
-    // F70/F71 campaign. MC creates pipelines lazily, so the per-create summary printed 233 lines/run.
-    // Gated behind MEOW_VK_VERBOSE=1 (the existing diagnostics switch); the feature lie itself is
-    // unaffected (it lives in the device-feature/createDevice path, not here).
-    uint32_t pipesWithDiv = 0, pipesTotal = 0, maxDivSeen = 0;
-    if (meow_vk_verbose() && count > 0 && cis != NULL) {
-        const VkGraphicsPipelineCreateInfo* gci = (const VkGraphicsPipelineCreateInfo*)cis;
-        for (uint32_t i = 0; i < count; i++) {
-            ++pipesTotal;
-            const VkPipelineVertexInputStateCreateInfo* vi = gci[i].pVertexInputState;
-            uint32_t nDiv = 0, nBind = 0;
-            if (vi != NULL) {
-                nBind = vi->vertexBindingDescriptionCount;
-                for (const VkBaseInStructure* p = (const VkBaseInStructure*)vi->pNext; p != NULL; p = p->pNext) {
-                    if (p->sType == VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT) {
-                        const VkPipelineVertexInputDivisorStateCreateInfoEXT* d =
-                            (const VkPipelineVertexInputDivisorStateCreateInfoEXT*)p;
-                        nDiv = d->vertexBindingDivisorCount;
-                        if (++pipesWithDiv == 1 || meow_vk_verbose()) {
-                            for (uint32_t k = 0; k < nDiv && k < 16; k++) {
-                                uint32_t binding = d->pVertexBindingDivisors[k].binding;
-                                uint32_t div = d->pVertexBindingDivisors[k].divisor;
-                                if (div > maxDivSeen) maxDivSeen = div;
-                                MEOWLOGI("meowvulkan: F71 pipeline[%{public}u] DIVISOR_STATE binding=%{public}u "
-                                         "divisor=%{public}u%s", i, binding, div,
-                                         div > 1u ? "  <-- >1, the ICD has maxVertexAttribDivisor=1" : "");
-                            }
-                        } else {
-                            for (uint32_t k = 0; k < nDiv && k < 16; k++) {
-                                if (d->pVertexBindingDivisors[k].divisor > maxDivSeen)
-                                    maxDivSeen = d->pVertexBindingDivisors[k].divisor;
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-            if (meow_vk_verbose())
-                MEOWLOGI("meowvulkan: F71 pipeline[%{public}u] vertexBindings=%{public}u divisorEntries=%{public}u",
-                         i, nBind, nDiv);
-        }
-        // F103: was one line per create call; now only reachable under MEOW_VK_VERBOSE=1 (the answer to
-        // "does MC ever use divisor>1?" is a research finding, not a per-run invariant).
-        MEOWLOGI("meowvulkan: F71 divisor summary: pipelines=%{public}u withDivisorState=%{public}u maxDivisor=%{public}u",
-                 pipesTotal, pipesWithDiv, maxDivSeen);
-    }
     PFN_createGraphicsPipelines real =
         (PFN_createGraphicsPipelines)meow_vk_real_device_fn((VkDevice)dev, "vkCreateGraphicsPipelines");
     if (real == NULL) return -3;
@@ -4616,10 +3591,6 @@ typedef void (*PFN_cmdDraw)(void*, uint32_t, uint32_t, uint32_t, uint32_t);
 static void log_CmdDraw(void* cmd, uint32_t vertexCount, uint32_t instanceCount,
                         uint32_t firstVertex, uint32_t firstInstance) {
     wd_note("vkCmdDraw");
-    if (meow_vk_drop_draw()) {   // F70: causal test, see meow_vk_drop_draw
-        meow_log_drop("vkCmdDraw");   // F71b: rate-limited
-        return;
-    }
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkCmdDraw, &meow_d_vkCmdDraw, "vkCmdDraw");
     if (real == NULL) {
         MEOWLOGE("meowvulkan: cannot resolve the real vkCmdDraw");
@@ -4636,13 +3607,7 @@ static void log_CmdDraw(void* cmd, uint32_t vertexCount, uint32_t instanceCount,
 typedef void (*PFN_cmdDrawIndexed)(void*, uint32_t, uint32_t, uint32_t, int32_t, uint32_t);
 static void log_CmdDrawIndexed(void* cmd, uint32_t indexCount, uint32_t instanceCount,
                                uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance) {
-    static unsigned char s_tp_drawidx;
-    meow_log_thread_once(&s_tp_drawidx, "vkCmdDrawIndexed");
     wd_note("vkCmdDrawIndexed");
-    if (meow_vk_drop_draw()) {   // F70: causal test, see meow_vk_drop_draw
-        meow_log_drop("vkCmdDrawIndexed");   // F71b: rate-limited
-        return;
-    }
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkCmdDrawIndexed, &meow_d_vkCmdDrawIndexed, "vkCmdDrawIndexed");
     if (real == NULL) {
         MEOWLOGE("meowvulkan: cannot resolve the real vkCmdDrawIndexed");
@@ -4655,17 +3620,12 @@ static void log_CmdDrawIndexed(void* cmd, uint32_t indexCount, uint32_t instance
     ((PFN_cmdDrawIndexed)real)(cmd, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
 }
 
-// F70: vkCmdDrawIndirect / vkCmdDrawIndexedIndirect -- header :4685 / :4694. A8 3.1 says MC uses
-// these, but this shim had never wrapped them, so MEOW_VK_DROP_DRAW could not have covered MC's real
-// draws. Signature: (cmdBuf, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride).
+// vkCmdDrawIndirect / vkCmdDrawIndexedIndirect -- header :4685 / :4694.
+// Signature: (cmdBuf, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride).
 typedef void (*PFN_cmdDrawIndirect)(void*, void*, uint64_t, uint32_t, uint32_t);
 static void log_CmdDrawIndirect(void* cmd, void* buffer, uint64_t offset, uint32_t drawCount,
                                 uint32_t stride) {
     wd_note("vkCmdDrawIndirect");
-    if (meow_vk_drop_draw()) {   // F70: causal test
-        meow_log_drop("vkCmdDrawIndirect");   // F71b: rate-limited
-        return;
-    }
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkCmdDrawIndirect, &meow_d_vkCmdDrawIndirect, "vkCmdDrawIndirect");
     if (real == NULL) {
         MEOWLOGE("meowvulkan: cannot resolve the real vkCmdDrawIndirect");
@@ -4681,10 +3641,6 @@ static void log_CmdDrawIndirect(void* cmd, void* buffer, uint64_t offset, uint32
 static void log_CmdDrawIndexedIndirect(void* cmd, void* buffer, uint64_t offset, uint32_t drawCount,
                                        uint32_t stride) {
     wd_note("vkCmdDrawIndexedIndirect");
-    if (meow_vk_drop_draw()) {   // F70: causal test
-        meow_log_drop("vkCmdDrawIndexedIndirect");   // F71b: rate-limited
-        return;
-    }
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkCmdDrawIndexedIndirect, &meow_d_vkCmdDrawIndexedIndirect, "vkCmdDrawIndexedIndirect");
     if (real == NULL) {
         MEOWLOGE("meowvulkan: cannot resolve the real vkCmdDrawIndexedIndirect");
@@ -4785,8 +3741,6 @@ typedef void (*PFN_cmdBindDescriptorSets)(void*, uint32_t, void*, uint32_t, uint
 static void log_CmdBindDescriptorSets(void* cmd, uint32_t bindPoint, void* layout, uint32_t firstSet,
                                       uint32_t setCount, const void* pDescriptorSets,
                                       uint32_t dynamicOffsetCount, const void* pDynamicOffsets) {
-    static unsigned char s_tp_bind;
-    meow_log_thread_once(&s_tp_bind, "vkCmdBindDescriptorSets");
     wd_note("vkCmdBindDescriptorSets");
     PFN_vkVoidFunctionLocal real = meow_cached_proc(&meow_p_vkCmdBindDescriptorSets, &meow_d_vkCmdBindDescriptorSets, "vkCmdBindDescriptorSets");
     if (real == NULL) {
@@ -6141,8 +5095,6 @@ static VkSwapchainCIKHRL* meow_swapchain_mut(const VkSwapchainCIKHRL* c, VkSwapc
      * ALWAYS lands the picture on its side. F74 therefore makes the transform override DEFAULT-ON:
      *   MEOW_VK_FIX_SURFACE_TRANSFORM unset/""/identity -> force preTransform = IDENTITY (default)
      *   MEOW_VK_FIX_SURFACE_TRANSFORM=requested (or 0)  -> keep the caller's value (A/B escape hatch)
-     * The extent override stays opt-in:
-     *   MEOW_VK_FIX_EXTENT=current -> force imageExtent = cached caps.currentExtent
      */
     {
         const char* ts = meow_vk_fix_surface_transform_source();
@@ -6152,19 +5104,6 @@ static VkSwapchainCIKHRL* meow_swapchain_mut(const VkSwapchainCIKHRL* c, VkSwapc
                          "(MEOW_VK_FIX_SURFACE_TRANSFORM source=%{public}s)",
                          (unsigned)copy->preTransform, ts);
                 copy->preTransform = (int32_t)MEOW_VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-            }
-        }
-        const char* e = getenv("MEOW_VK_FIX_EXTENT");
-        if (e != NULL && strcmp(e, "current") == 0 && g_meow_caps_valid) {
-            uint32_t cw = g_meow_caps.currentExtent.width;
-            uint32_t ch = g_meow_caps.currentExtent.height;
-            if (cw != 0xFFFFFFFFu && cw != 0u &&
-                (copy->imageExtent.width != cw || copy->imageExtent.height != ch)) {
-                MEOWLOGI("meowvulkan: F73 forcing imageExtent %{public}ux%{public}u -> %{public}ux%{public}u "
-                         "(MEOW_VK_FIX_EXTENT=current)",
-                         copy->imageExtent.width, copy->imageExtent.height, cw, ch);
-                copy->imageExtent.width = cw;
-                copy->imageExtent.height = ch;
             }
         }
     }
@@ -6321,11 +5260,10 @@ static int log_vkCreateSwapchainKHR(void* dev, const void* ci, const void* alloc
     if (c != NULL) {
         VkSwapchainCIKHRL* mPre = meow_swapchain_mut(c, &ciCopy, &fwdCi);
         const char* srcPre = meow_vk_fix_surface_transform_source();
-        const char* ePre = getenv("MEOW_VK_FIX_EXTENT");
-        MEOWLOGI("meowvulkan: F73 receipt: FIX_SURFACE_TRANSFORM source=%{public}s FIX_EXTENT=%{public}s | "
+        MEOWLOGI("meowvulkan: F73 receipt: FIX_SURFACE_TRANSFORM source=%{public}s | "
                  "requested preTransform=0x%{public}x extent=%{public}ux%{public}u -> forwarded "
                  "preTransform=0x%{public}x extent=%{public}ux%{public}u",
-                 srcPre, ePre != NULL ? ePre : "(unset)",
+                 srcPre,
                  (unsigned)c->preTransform, c->imageExtent.width, c->imageExtent.height,
                  (unsigned)mPre->preTransform, mPre->imageExtent.width, mPre->imageExtent.height);
     }
@@ -6637,22 +5575,6 @@ static VkResult hook_EnumerateDeviceExtensionProperties(VkPhysicalDevice pdev, c
     return r;
 }
 
-// Diagnostic bisect switch (2026-09-17, shim build .9). "THE ONE LIE" is the unconditional
-// VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT.vertexAttributeInstanceRateDivisor = 1 write
-// below (the official SDK field name; the old local mirror mislabelled it `rateDivisor`). The other two
-// forged feature bits (dynamic_rendering / push_descriptor) are proven real implementations, so
-// this single-variable switch isolates the divisor lie: MEOW_VK_NO_DIVISOR_FEATURE=1 skips ONLY
-// that write and changes nothing else. maxVertexAttribDivisor property reads are untouched.
-// Env read once, default off. (F75 removed the sibling MEOW_VK_NO_VK13_WRITE bisect.)
-static int meow_vk_skip_divisor_feature(void) {
-    static int v = -1;
-    if (v < 0) {
-        const char* s = getenv("MEOW_VK_NO_DIVISOR_FEATURE");
-        v = (s != NULL && s[0] == '1') ? 1 : 0;
-    }
-    return v;
-}
-
 // ------------------------------------------------- F35 (.23): strip feature bits
 // The mirror image of the three writes in hook_GetPhysicalDeviceFeatures2 below. The shim already
 // strips EXTENSION names the ICD rejects (hook_CreateDevice, hook 3) but never touched the FEATURE
@@ -6804,12 +5726,6 @@ static void hook_GetPhysicalDeviceFeatures2(VkPhysicalDevice pdev, void* pFeatur
             case ST_DIVISOR_FEATURES_EXT:
                 // THE ONE LIE: maxVertexAttribDivisor is 1. Safe for vanilla (never uses != 1),
                 // wrong for mods. Flagged in the UI/docs and revertible.
-                // MEOW_VK_NO_DIVISOR_FEATURE=1 (build .9) skips just this write so the lie can be
-                // bisected on its own; everything else is unchanged.
-                if (meow_vk_skip_divisor_feature()) {
-                    MEOWLOGI("meowvulkan: DIAG: skipping VertexAttributeDivisorFeaturesEXT.vertexAttributeInstanceRateDivisor write");
-                    break;
-                }
                 ((VkDivisorFeaturesExt*)p)->vertexAttributeInstanceRateDivisor = 1;
                 MEOWLOGI("meowvulkan: set VertexAttributeDivisorFeaturesEXT.vertexAttributeInstanceRateDivisor=1 (this one is a lie)");
                 break;
@@ -7108,11 +6024,6 @@ PFN_vkVoidFunctionLocal vkGetDeviceProcAddr(VkDevice dev, const char* name) {
     if (g_hooks && !strcmp(mapped, "vkCreateImage")) {
         return (PFN_vkVoidFunctionLocal)log_CreateImage;
     }
-    // F53: the destroy side, so the per-image cache slot (and any LINEAR intermediate) is
-    // released with the image instead of leaking for the process lifetime.
-    if (g_hooks && !strcmp(mapped, "vkDestroyImage")) {
-        return (PFN_vkVoidFunctionLocal)log_DestroyImage;
-    }
     if (g_hooks && !strcmp(mapped, "vkFlushMappedMemoryRanges")) {
         return (PFN_vkVoidFunctionLocal)log_FlushMappedMemoryRanges;
     }
@@ -7171,8 +6082,7 @@ PFN_vkVoidFunctionLocal vkGetDeviceProcAddr(VkDevice dev, const char* name) {
     if (g_hooks && !strcmp(mapped, "vkCmdBindPipeline")) return (PFN_vkVoidFunctionLocal)log_CmdBindPipeline;
     if (g_hooks && !strcmp(mapped, "vkCmdDraw")) return (PFN_vkVoidFunctionLocal)log_CmdDraw;
     if (g_hooks && !strcmp(mapped, "vkCmdDrawIndexed")) return (PFN_vkVoidFunctionLocal)log_CmdDrawIndexed;
-    // F70 (.46): the indirect draw family was NOT wrapped before; it exists so MEOW_VK_DROP_DRAW can
-    // reach MC's actual draws (A8 3.1: MC uses vkCmdDrawIndirect / vkCmdDrawIndexedIndirect).
+    // MC draws through the indirect family (A8 3.1: vkCmdDrawIndirect / vkCmdDrawIndexedIndirect).
     if (g_hooks && !strcmp(mapped, "vkCmdDrawIndirect")) return (PFN_vkVoidFunctionLocal)log_CmdDrawIndirect;
     if (g_hooks && !strcmp(mapped, "vkCmdDrawIndexedIndirect")) return (PFN_vkVoidFunctionLocal)log_CmdDrawIndexedIndirect;
     if (g_hooks && (!strcmp(mapped, "vkCmdEndRendering") ||

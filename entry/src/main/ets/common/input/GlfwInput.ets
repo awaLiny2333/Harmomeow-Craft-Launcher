@@ -45,15 +45,6 @@ const HM_KP_0: number = 2103;
 const HM_KP_9: number = 2112;
 
 /**
- * 可打印字符判断。unicode 仅在可打印时由 ArkUI 给出（基本拉丁），见规格 §3。
- * @param cp unicode 码点。
- * @returns 是否属于 0x21..0x7E 可打印区间。
- */
-export function isPrintableChar(cp: number): boolean {
-  return cp >= 0x21 && cp <= 0x7e;
-}
-
-/**
  * 返回该键是否是修饰键以及对应的 GLFW mod 位（非修饰键返回 0）。
  * 用于 GameWindow 自维护 mods。
  */

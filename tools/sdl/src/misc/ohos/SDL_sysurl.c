@@ -43,8 +43,7 @@
  * Request file: $HOME/meow-open-url.txt, written via a temp file + rename so the reader
  * never sees a half-written URL. HOME is the app files dir: the bridge sets it
  * (meowjrebridge.cpp) before the JVM starts, and the ArkTS side computes the same path
- * from its UIAbilityContext. MEOWCRAFT_HOME is only a JVM -D property (never an
- * environment variable), so it is not used here.
+ * from its UIAbilityContext.
  */
 
 #define OHOS_URL_FILE "meow-open-url.txt"

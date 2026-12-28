@@ -31,7 +31,6 @@
 
 #include "meowlog.h"
 #include "meowcraftbridge_environ.h"
-#include "meowqos.h"
 #include "meowbt.h"
 
 /* GLFW window hints that this bridge understands. */
@@ -938,8 +937,7 @@ void *meowCreateContext(void *share) {
  * make-current into a SIGSEGV inside gl4es (see the registry comment above).
  */
 int meowMakeCurrentFor(void *window, void *handle) {
-    /* 渲染线程首次进入时：按 MEOW_QOS 提升线程 QoS；按 MEOW_BT 装 crash 抓栈。 */
-    meow_qos_apply_current_thread();
+    /* 渲染线程首次进入时：按 MEOW_BT 装 crash 抓栈。 */
     meow_bt_install_once();
     g_boundWindow = window;
     if (window == NULL) {
@@ -1389,8 +1387,7 @@ static void meow_vk_prepare_surface_window(void *nativeWindow) {
 }
 
 void meowSwapBuffers(void) {
-    /* 渲染线程兜底：即便 MakeCurrent 走了别的路径，也保证 QoS 提升一次 + 抓栈已装。 */
-    meow_qos_apply_current_thread();
+    /* 渲染线程兜底：即便 MakeCurrent 走了别的路径，也保证抓栈已装。 */
     meow_bt_install_once();
     /* A secondary (shared) context never presents: swapping the primary's surface from a
      * thread whose current context is a secondary one is an EGL error, and the splash's

@@ -1,4 +1,4 @@
-/* test_snorm_rt.c - host unit tests for the A12 SNORM RT policy/tracker. */
+/* test_snorm_rt.c - host unit tests for the A12 SNORM RT policy. */
 #include "meowglsnorm.h"
 
 #include <stdio.h>
@@ -130,56 +130,12 @@ static void test_force_modes(void)
     meow_snorm_state_destroy(st);
 }
 
-static void test_tracker(void)
-{
-    MeowSnormState *st = meow_snorm_state_create("1");
-    const MeowSnormTex *e;
-    unsigned int i;
-    char name[64];
-
-    printf("== tracker: add/find/replace/delete/reuse/full ==\n");
-    CHECK(meow_snorm_track_set(st, 7, GL_TEXTURE_2D, GL_RGBA8_SNORM, GL_RGBA16F), "track tex 7");
-    e = meow_snorm_track_find(st, 7);
-    CHECK(e && e->requested_format == GL_RGBA8_SNORM && e->mapped_format == GL_RGBA16F && e->target == GL_TEXTURE_2D, "find tex 7");
-    CHECK(st->alloc_count == 1 && st->map_count == 1, "counters after mapped alloc");
-    CHECK(meow_snorm_track_set(st, 7, GL_TEXTURE_2D, GL_RGBA8_SNORM, GL_RGBA8_SNORM), "replace entry");
-    e = meow_snorm_track_find(st, 7);
-    CHECK(e && e->mapped_format == GL_RGBA8_SNORM && e->requested_format == GL_RGBA8_SNORM, "replace data-bearing re-spec -> native");
-    CHECK(st->alloc_count == 1 && st->map_count == 1, "replace does not bump diagnostics counters");
-    CHECK(meow_snorm_track_set(st, 8, GL_TEXTURE_2D, GL_RGB8_SNORM, GL_RGB16F), "track tex 8");
-    CHECK(meow_snorm_track_count(st) == 2, "two live entries");
-    meow_snorm_track_remove(st, 7);
-    CHECK(meow_snorm_track_find(st, 7) == NULL && meow_snorm_track_count(st) == 1, "delete tex 7");
-    /* Reuse the freed name for a different format after delete. */
-    CHECK(meow_snorm_track_set(st, 7, GL_TEXTURE_2D, GL_RGB16_SNORM, GL_RGB32F), "reuse name 7");
-    e = meow_snorm_track_find(st, 7);
-    CHECK(e && e->requested_format == GL_RGB16_SNORM && e->mapped_format == GL_RGB32F, "reused name has new entry");
-    CHECK(!meow_snorm_track_set(st, 0, GL_TEXTURE_2D, GL_RGBA8_SNORM, GL_RGBA16F), "texture 0 ignored");
-    /* ALL re-spec paths go through note_alloc so no stale row survives. */
-    CHECK(meow_snorm_track_note_alloc(st, 9, GL_TEXTURE_2D, GL_RGBA8_SNORM, GL_RGBA16F) == 1, "note_alloc mapped -> tracked");
-    CHECK(meow_snorm_track_find(st, 9) != NULL, "note_alloc mapped row present");
-    CHECK(meow_snorm_track_note_alloc(st, 9, GL_TEXTURE_2D, GL_RGBA16F, GL_RGBA16F) == 0, "note_alloc non-SNORM re-spec -> untracked");
-    CHECK(meow_snorm_track_find(st, 9) == NULL, "stale row removed after non-SNORM re-spec");
-    CHECK(meow_snorm_track_note_alloc(st, 9, GL_TEXTURE_2D, GL_RGB8_SNORM, GL_RGB8_SNORM) == 0, "note_alloc native-SNORM re-spec -> untracked");
-    CHECK(meow_snorm_track_find(st, 9) == NULL, "no row for native SNORM");
-    CHECK(meow_snorm_track_note_alloc(st, 9, GL_TEXTURE_2D, GL_RGB8_SNORM, GL_RGB16F) == 1, "note_alloc mapped again -> tracked");
-    CHECK(meow_snorm_track_find(st, 9) != NULL, "row present again");
-    meow_snorm_track_remove(st, 9);
-    /* Fill the table; the 65th distinct name is rejected, not corrupting old ones. */
-    for (i = 0; i < 200; i++) (void)meow_snorm_track_set(st, 100 + i, GL_TEXTURE_2D, GL_RGBA8_SNORM, GL_RGBA16F);
-    snprintf(name, sizeof(name), "count after overflow = %u", meow_snorm_track_count(st));
-    CHECK(meow_snorm_track_count(st) == MEOW_SNORM_TRACK_MAX, name);
-    CHECK(meow_snorm_track_find(st, 8) != NULL, "old entry survives overflow");
-    meow_snorm_state_destroy(st);
-}
-
 int main(void)
 {
     test_mapping_table();
     test_mode_parse();
     test_auto_policy();
     test_force_modes();
-    test_tracker();
     printf("\nunit tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

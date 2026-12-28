@@ -33,8 +33,6 @@
 
 #include <window_manager/oh_window.h>
 
-#include "../meowcraftbridge/meowqos.h"
-
 #include <arkui/native_interface.h>
 #include <arkui/native_node.h>
 #include <arkui/native_node_napi.h>
@@ -249,15 +247,6 @@ napi_value LaunchJvm(napi_env env, napi_callback_info info) {
         // ---- 渲染环境（必须在 JLI 前设置）----
         // meowcraftbridge 读取这些变量选择渲染后端；缺失时 meowInitOpenGL
         // 会拿到空函数表并在 Render thread 上 NULL 调用崩溃（SIGSEGV@0xc）。
-        // el2 cache 路径由 filesDir（.../files）同级推导为 .../cache。
-        std::string cacheDir = filesDir;
-        {
-            std::string marker = "/files";
-            size_t pos = cacheDir.rfind(marker);
-            if (pos != std::string::npos) {
-                cacheDir = cacheDir.substr(0, pos) + "/cache";
-            }
-        }
         setenv("HOME", filesDir.c_str(), 1);
         // 进程 CWD：能力进程的 CWD 通常是 "/"，而 MC（log4j 的 logs/latest.log、部分库）用**相对路径**。
         // 官方启动器/HMCL 都以「游戏运行目录」为 CWD ⇒ 这里按 argv 的 -Duser.dir=<gameDir> 切过去
@@ -283,7 +272,6 @@ napi_value LaunchJvm(napi_env env, napi_callback_info info) {
             setenv("MEOWCRAFT_RENDERER", rendererEnv.c_str(), 1);
             setenv("MEOWCRAFT_GL_PROFILE", glProfile.c_str(), 1);
             setenv("MEOWCRAFT_NATIVEDIR", libsDir.c_str(), 1);
-            setenv("NGG_DIR_PATH", (cacheDir + "/").c_str(), 1);
         }
         // gl4es 专用环境（仅 ≤1.16 后端消费；桌面 GL 路径忽略这些 LIBGL_*）：
         // ES2 后端、声称 GL 2.1（gl4es 能力上限，勿谎报 3.x）、规避已知驱动坑。
@@ -344,8 +332,8 @@ napi_value LaunchJvm(napi_env env, napi_callback_info info) {
             }
         }
         OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                     "env set: MEOWCRAFT_RENDERER=%{public}s so=%{public}s NGG=%{public}s",
-                     rendererEnv.c_str(), rendererSo.c_str(), (cacheDir + "/").c_str());
+                     "env set: MEOWCRAFT_RENDERER=%{public}s so=%{public}s",
+                     rendererEnv.c_str(), rendererSo.c_str());
 
         // Crash backtraces on the Vulkan path: meowbt is installed only from the bridge's GL paths
         // (meowMakeCurrent / meowSwapBuffers), which a Vulkan backend never walks -- so a Vulkan
@@ -369,12 +357,6 @@ napi_value LaunchJvm(napi_env env, napi_callback_info info) {
                 }
             }
         }
-
-        // 线程调度（实验，env 驱动，均可降级）：在 JVM 起线程之前，对**启动线程**做
-        // 绑核（MEOW_AFFINITY，如 "8-19"；JVM 线程/渲染线程继承该 mask）与 QoS
-        // （MEOW_QOS=1）。失败/未配置只是 no-op，见 meowqos.c。
-        meow_affinity_apply_current_thread();
-        meow_qos_apply_current_thread();
 
         // ---- 预 dlopen 渲染器（历史件行为：dl_open 在 JVM 前）----
         // RTLD_GLOBAL 使 meowcraftbridge 随后能 dlsym 到渲染器的 GL/EGL 符号。

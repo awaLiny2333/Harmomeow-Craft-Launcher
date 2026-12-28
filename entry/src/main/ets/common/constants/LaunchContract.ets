@@ -47,8 +47,7 @@ export const REAL_CLASSPATH_MAIN_CLASSES: string[] = [
  * - MC 版本 json 宏名：auth_player_name / auth_uuid / auth_access_token / auth_xuid /
  *   user_type / clientid / version_name / version_type / game_directory / assets_root /
  *   assets_index_name / classpath / natives_directory / launcher_name / launcher_version
- * - Java 系统属性键（-D）：MEOWCRAFT_HOME / MEOWCRAFT_GAME_DIR / meowcraft.path.* / glfwstub.* /
- *   Server_Ip / os.name / os.version / cpu.name / user.* /
- *   org.lwjgl.* / jna.* / oshi.* / log4j2.formatMsgNoLookups 等
+ * - Java 系统属性键（-D）：os.name / os.version / user.* / meow.* /
+ *   org.lwjgl.* / jna.* / oshi.* / fml.* / loader.* / sodium.* / jdk.* / log4j2.* 等
  * - 随包 extras 成员名：lwjgl-<gen>.jar（平铺）/ asm9/*.jar（子目录）——见 LaunchDefaults
  */

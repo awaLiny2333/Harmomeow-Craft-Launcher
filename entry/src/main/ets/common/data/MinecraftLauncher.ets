@@ -2,11 +2,11 @@ import { fileIo } from '@kit.CoreFileKit';
 import { display } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
-import { RENDERER_LIB, VULKAN_LIB_SHIM, VULKAN_LIB_DISABLED, WINDOW_DEFAULT_W, WINDOW_DEFAULT_H,
-  SPOOF_OS_NAME, SPOOF_OS_VERSION, SPOOF_CPU_NAME,
+import { RENDERER_LIB, VULKAN_LIB_SHIM, VULKAN_LIB_DISABLED,
+  SPOOF_OS_NAME, SPOOF_OS_VERSION,
   LOCALE_LANGUAGE, LOCALE_COUNTRY, LOCALE_TIMEZONE, JVM_ENCODING_ARGS, RULE_OS_NAME, RULE_OS_ARCH,
   OFFLINE_USERNAME, OFFLINE_TOKEN, LAUNCHER_NAME, LAUNCHER_VERSION,
-  CLIENT_MOD_NAME, LWJGL_GEN_343, LWJGL_JAR_PREFIX,
+  LWJGL_GEN_343, LWJGL_JAR_PREFIX,
   LWJGL_NAME_MAPPER,
   ASM_BUNDLED_VERSION, ASM_STAGE_SUBDIR, EXPECTED_ASM_JARS } from '../constants/LaunchDefaults';
 import { REAL_CLASSPATH_MAIN_CLASSES } from '../constants/LaunchContract';
@@ -123,17 +123,9 @@ export interface LaunchOptions {
   /** 自研桥 so 所在目录（当前与 nativeLibsDir 同：meowjre HSP libs）——JVM 侧
    *  System.loadLibrary 也需能在该目录找到 libmeowcraftbridge.so。 */
   craftLibsDir?: string;
-  /** 窗口尺寸（glfwstub 用）。 */
-  width?: number;
-  height?: number;
   /** 实例身份（versions 目录名，见 VersionScanner.GameVersion.id）；空 = 退回 json 的 id。
    *  `${version_name}` 用它，保证与目录名一致。 */
   versionId?: string;
-  /** 启动器 home 目录（meow-home）：运行数据所在。默认 gameRoot 父目录；
-   *  建议传 filesDir 下沙箱目录，避免外部目录写权限问题（账户自立门户）。
-   *  注：目录已 meow 化（原 launcher-home）；`-DMEOWCRAFT_HOME` 属性同步它（历史 launcher 的键名，
-   *  保留以不改动手册/夹具）。 */
-  meowHomeDir?: string;
   /** CPU 线程数覆盖（-XX:ActiveProcessorCount）；0/未设 = 自动（不传，JVM 探测）。 */
   activeProcessorCount?: number;
   /** 最大堆 MB（-Xmx）；0/未设 = 自动（不传，JVM 默认）。 */
@@ -371,7 +363,7 @@ export function buildLaunchArgv(opts: LaunchOptions): string[] {
   // Vulkan，GL 侧按设备选（2in1/tablet 桌面 GL；无桌面 GL 设备仅在 GL4ES 支持面内回退 gl4es core，
   // 26.2+ 无可用 GL 回退）；1.17–26.1 自动档按设备选桌面 GL / gl4es core；26.2 有桌面 GL 走桌面 GL；
   // ≤1.16 → gl4es(libgl4es.so，GLES 上的固定管线翻译)。必须与 startJvm 传的 rendererLib 一致；
-  // glfwstub 不自建 EGL，交给渲染后端（桥按 MEOWCRAFT_RENDERER 决定 GL/GLES）。
+  // GLFW stub 不自建 EGL，交给渲染后端（桥按 MEOWCRAFT_RENDERER 决定 GL/GLES）。
   const rendererLib = (opts.rendererLib !== undefined && opts.rendererLib.length > 0)
     ? opts.rendererLib : RENDERER_LIB;
   argv.push(`-Dorg.lwjgl.opengl.libname=${rendererLib}`);
@@ -391,26 +383,10 @@ export function buildLaunchArgv(opts: LaunchOptions): string[] {
   const vulkanLibName = (opts.graphicsBackend !== undefined && opts.graphicsBackend.length > 0)
     ? VULKAN_LIB_SHIM : VULKAN_LIB_DISABLED;
   argv.push(`-Dorg.lwjgl.vulkan.libname=${vulkanLibName}`);
-  argv.push('-DDEBUG=true');
-  argv.push(`-Dcpu.name=${SPOOF_CPU_NAME}`);
-  argv.push(`-Dnet.minecraft.clientmodname=${CLIENT_MOD_NAME}`);
   argv.push('-Dfml.earlyprogresswindow=false');
   argv.push('-Dloader.disable_forked_guis=true');
   argv.push('-Dsodium.checks.issue2561=false');
   argv.push('-Djdk.lang.Process.launchMechanism=FORK');
-  argv.push('-Dglfwstub.initEgl=false');
-  const w = opts.width ?? WINDOW_DEFAULT_W;
-  const h = opts.height ?? WINDOW_DEFAULT_H;
-  argv.push(`-Dglfwstub.windowWidth=${w}`);
-  argv.push(`-Dglfwstub.windowHeight=${h}`);
-  argv.push(`-Dmeowcraft.path.minecraft=${opts.gameRoot}`);
-  // 目录模型：MEOWCRAFT_HOME=homeDir（运行数据 home），MEOWCRAFT_GAME_DIR=.minecraft。
-  // 传 filesDir 下沙箱目录最稳（外部目录可能不可写）；缺省时退回游戏根。
-  const homeDir = opts.meowHomeDir !== undefined && opts.meowHomeDir.length > 0
-    ? opts.meowHomeDir
-    : opts.gameRoot;
-  argv.push(`-DMEOWCRAFT_HOME=${homeDir}`);
-  argv.push(`-DMEOWCRAFT_GAME_DIR=${opts.gameRoot}`);
   argv.push('-Djna.nosys=false');
   argv.push('-Doshi.util.disable.cpufrequency=true');
   argv.push('-Doshi.util.disable.powersource=true');
@@ -435,9 +411,6 @@ export function buildLaunchArgv(opts: LaunchOptions): string[] {
   // 默认字符集 / 控制台 / 日志编码（详见 LaunchDefaults.JVM_ENCODING_ARGS；不改变 sun.jnu.encoding 文件名编码）。
   argv.push(...JVM_ENCODING_ARGS);
   argv.push('-Dlog4j2.formatMsgNoLookups=true');
-  // Tools.getMinecraftArgs 会读 Server_Ip 属性并 isBlank() 判空（历史启动器 JVMLauncher 同款）；
-  // 缺属性则 getProperty 返回 null → NPE。空值可安全走"无服务器直连"分支。
-  argv.push('-DServer_Ip=');
   // LWJGL 调试开关：**默认不设（= 关）**。`org.lwjgl.util.Debug=true` 会开启 LWJGL 的
   // "额外运行期检查（部分很贵）"并刷诊断输出（LWJGL 源码 Configuration.DEBUG 原文）；
   // `DebugLoader` 依附于它；`org.lwjgl.opengl.Debug` 根本不是 LWJGL 属性（core/opengl 源码零命中，

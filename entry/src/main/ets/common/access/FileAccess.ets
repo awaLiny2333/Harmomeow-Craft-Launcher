@@ -144,21 +144,6 @@ export async function revokeDirectory(uri: string): Promise<void> {
   }
 }
 
-/** 查询某目录是否已持久化授权（API 17+；诊断用）。 */
-export async function isDirectoryPersisted(uri: string): Promise<boolean> {
-  if (!folderAuthorizationSupported() || uri.length === 0) {
-    return false;
-  }
-  try {
-    const res = await fileShare.checkPersistentPermission([rwPolicy(uri)]);
-    return res.length > 0 ? res[0] : false;
-  } catch (error) {
-    logPolicyError('checkPersistentPermission fail',
-      error as BusinessError<Array<fileShare.PolicyErrorResult>>);
-    return false;
-  }
-}
-
 // ---- 在系统文件管理器中打开目录 ----
 
 /**

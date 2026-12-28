@@ -100,7 +100,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 ## 平台（开发机 == 运行机）
 
 - **设备**：HUAWEI MateBook Fold（2-in-1 PC，ARM aarch64，CPU **Kirin X90**）
-- **系统**：**7.0.0.130 (SP18C00E100R12P5logpatch07)**
+- **系统**：**7.0.0.136 (SP8C00E100R12P5log)**
 - **备注**：hiShell 内的 DevEco Code / dsh web **尚不能正常使用 JVM** → 所有 `javac` 由人在有 JDK 的 shell 中手动执行。
 
 ## 依赖
@@ -141,7 +141,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 > 非构建测试辅助（不随包）：8 个宿主回归套件、运行命令与边界见 [`tools/README.md`](tools/README.md) 的「测试与验证入口」；设备侧 UI 测试使用 [`tools/devecocli/`](tools/devecocli/)（`gameview.py`），须取得拥有者授权。
 
 - 总索引：[`tools/README.md`](tools/README.md)
-- 约定：**`javac` 必须由人在有 JDK 的 shell 执行**（hiShell 中的 DevEco Code 在 HarmonyOS 7.0.0.130 上尚不能正常使用 JVM）；native（CMake / 交叉编译）与 python 打包可脚本化。
+- 约定：**`javac` 必须由人在有 JDK 的 shell 执行**（hiShell 中的 DevEco Code 在 HarmonyOS 7.0.0.136 上尚不能正常使用 JVM）；native（CMake / 交叉编译）与 python 打包可脚本化。
 - **可复现性**：默认口径 = **同环境**（同源码 + 工具链/路径/环境指纹，详见 [`tools/README.md`](tools/README.md) 的「native 可复现」一节）→ **逐字节可复现**；仅同 tag/SDK/路径不足以保证，跨机、换 SDK/路径不承诺。
 - **部署顺序（3 个包）**：用 `devecocli build --modules entry meowjre meowjrelegacy` 构建；先装两个 JRE HSP（`meowjre`、`meowjrelegacy`），再装 `entry` HAP。`meowcraftlib` / `meowlwjgls` 是 HAR，编译期并入 HSP，不单独上机。不要只装 HAP：26.4 下可能留下旧 JRE HSP / 旧 JNA native，出现 `Loading JNA` 失败。**改 native 后需清模块 build 再重建 HSP**。同版本重装先 HSP 后 HAP；`versionCode` 递增时先 HAP 后 HSP。
 

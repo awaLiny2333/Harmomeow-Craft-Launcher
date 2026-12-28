@@ -13,6 +13,5 @@ sh tools/glv4/snorm-rt-test/run.sh
 - `auto` 先探测、真实 FBO 失败才映射；已支持格式保持原生；
 - `force`/`off` 路径；
 - `pixels != NULL`（带数据上传）不映射；
-- tracker 的 add/replace/delete/reuse/overflow（guard 最小集不使用 tracker；保留为可选诊断/未来查询别名）。
 
 真实 FBO 探测与映射入口在 `meowglguard.c`（`glTexImage2D`/`glTexStorage2D`/`glRenderbufferStorage*`）；宿主模拟不替代实机。实机验收见 A12 报告/运行日志：`guard: SNORM FBO probe ...`、`guard: SNORM RT ...`、`MEOW_FIX_SNORM_RT=0` 回到原 36061。

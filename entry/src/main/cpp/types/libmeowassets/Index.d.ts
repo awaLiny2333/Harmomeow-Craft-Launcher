@@ -10,7 +10,7 @@
 
 /**
  * Install the bundled JRE data for `jreId` (rawfile "<jreId>.tar.gz") into
- * <filesDir>/meow-jres/<jreId> (meow-jres = JRE data root, sibling of meow-home).
+ * <filesDir>/meow-jres/<jreId> (meow-jres = JRE data root).
  * @param resourceManager context.resourceManager.
  * @param filesDir context.filesDir.
  * @param jreId JRE id / install dir name / rawfile prefix (e.g. "meow_jre").
@@ -32,4 +32,3 @@ export const extractRawTar: (resourceManager: object, assetName: string, destDir
  * 供高级选项显示，并作为 CPU 线程数手动值的参考。
  */
 export const getCpuCount: () => number;
-

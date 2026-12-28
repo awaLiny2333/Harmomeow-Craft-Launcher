@@ -17,7 +17,6 @@ export const WINDOW_MAX_H: number = 2400;
 // ---- JVM 默认 / 平台伪装 ----
 export const SPOOF_OS_NAME: string = 'Linux';
 export const SPOOF_OS_VERSION: string = '6.6';
-export const SPOOF_CPU_NAME: string = 'harmonyos';
 export const LOCALE_LANGUAGE: string = 'zh';
 export const LOCALE_COUNTRY: string = 'CN';
 export const LOCALE_TIMEZONE: string = 'Asia/Shanghai';
@@ -144,12 +143,12 @@ export const VULKAN_LIB_SHIM: string = 'libmeowvulkan.so';
 // ---- 启动器标识（品牌：Harmomeow Craft Launcher，HarmonyOS + meow）----
 export const LAUNCHER_NAME: string = 'Harmomeow Craft';
 export const LAUNCHER_VERSION: string = '1.0.0';
-export const CLIENT_MOD_NAME: string = 'Harmomeow Craft';
 
 // ---- staging（启动支持 jar 载体）----
 /** 内容令牌：meowcraft_extras.tar.gz 内容变更（换 jar / 打补丁）时递增，强制重抽缓存。
- *  2026-10-01：tar 摘除 `launcher.jar` 与 `gson-for-launcher.jar`（MeowLauncher 退役）⇒ 升令牌。 */
-export const EXTRAS_VERSION: string = '20261001-drop-meow-launcher';
+ *  2026-10-01：tar 摘除 `launcher.jar` 与 `gson-for-launcher.jar`（MeowLauncher 退役）⇒ 升令牌。
+ *  2026-12-28：overlay 清理死代码后重打 jar ⇒ 升令牌。 */
+export const EXTRAS_VERSION: string = '20261228-overlay-cleanup';
 // ---- 随包 ASM（方案 A「随包」）----
 // Forge 1.19.4 声明的 ASM 9.7.1 读不懂 JDK 26 的类文件（major 70）⇒ modlauncher 10.0.8 的
 // `ClassTransformer.transform → computeHierarchyFromFile` 抛 `Unsupported class file major version 70`。

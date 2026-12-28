@@ -80,8 +80,6 @@ function sameDir(a: number[], b: number[]): boolean {
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'TouchControls';
 
-/** 排除区自证日志开关（仅用于人工核对 display px 换算；默认关，需要排查时临时置 true）。 */
-const TOUCH_EXCLUDE_DEBUG: boolean = false;
 /** 布局/偏移变化后合并上报的防抖（ms）。 */
 const TOUCH_EXCLUDE_REPORT_MS: number = 50;
 
@@ -484,9 +482,6 @@ export struct TouchControlsView {
         this.scheduleReport();
       }
     }
-    if (TOUCH_EXCLUDE_DEBUG && event.type === TouchType.Down) {
-      this.debugLogTouch(t);
-    }
   }
 
   /** 记录某个触摸区的布局矩形并触发上报（与上一版相同则跳过，避免重复）。 */
@@ -579,30 +574,6 @@ export struct TouchControlsView {
       parts.push(excludeRectCsv(x, y, r.w * d, r.h * d));
     }
     return parts.join(';');
-  }
-
-  /** 自证日志：把算出的各按钮矩形（display px）与一次真实触摸的 display px 并列打出。 */
-  private debugLogTouch(t: TouchObject): void {
-    const d: number = this.getUIContext().vp2px(1);
-    const tx: number = t.displayX * d;
-    const ty: number = t.displayY * d;
-    let hit: number = -1;
-    for (let i = 0; i < this.regions.length; i++) {
-      const r: RegionRect = this.regions[i];
-      if (!r.valid) {
-        continue;
-      }
-      const rx: number = (r.gx + this.winOffX) * d;
-      const ry: number = (r.gy + this.winOffY) * d;
-      if (tx >= rx && tx < rx + r.w * d && ty >= ry && ty < ry + r.h * d) {
-        hit = i;
-        break;
-      }
-    }
-    hilog.info(LOG_DOMAIN, LOG_TAG,
-      'excl-dbg touch displayPx=(%{public}d,%{public}d) winOffVp=(%{public}d,%{public}d) hitRegion=%{public}d csv=[%{public}s]',
-      Math.round(tx), Math.round(ty), Math.round(this.winOffX), Math.round(this.winOffY), hit,
-      this.buildCsv());
   }
 
   /** 方向格：仅当本格方向正是当前 activeDir 时高亮（整网格一处 onTouch，滑到哪亮到哪；滑出网格保留）。 */

@@ -71,80 +71,6 @@ static int64_t meow_now_ms(void) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* diagnostic motion tracing (DELIBERATELY always-on in this build)          */
-/*                                                                           */
-/* Every writer of the virtual cursor (env->cursorX/Y) that can make the SDL  */
-/* 'ohos' pump emit a relative motion event logs a rate-limited line with a   */
-/* `src=` tag, the mouse/button correlation being the point. stderr is used   */
-/* instead of SDL_Log/hilog for the same reason as the SDL driver: it shows   */
-/* up in the exported log as [jre_stderr] MeowSDL: ...                        */
-/* ------------------------------------------------------------------------- */
-#define MEOW_TRACE_BURST_MS 400
-#define MEOW_TRACE_BURST_SAME_MS 50
-#define MEOW_TRACE_RATE_MS 1000
-
-static int64_t g_mtrace_last_ms;
-static const char *g_mtrace_last_src;
-static int64_t g_mtrace_button_until_ms;
-
-/* Arm the post-button burst window without adding a second BUTTON line (the
- * authoritative one is emitted by the SDL pump when it delivers to MC). */
-static void meow_trace_button_mark(void) {
-    g_mtrace_button_until_ms = meow_now_ms() + MEOW_TRACE_BURST_MS;
-}
-
-static void meow_trace_motion(const char *src, double x, double y, int grabbing) {
-    int64_t now = meow_now_ms();
-    bool burst = (now <= g_mtrace_button_until_ms);
-    bool first = (g_mtrace_last_src == NULL);
-    bool switched = (g_mtrace_last_src != src);
-    int64_t since = now - g_mtrace_last_ms;
-
-    if (burst) {
-        if (!switched && since < MEOW_TRACE_BURST_SAME_MS) {
-            return;
-        }
-    } else if (!(first || switched || since >= MEOW_TRACE_RATE_MS)) {
-        return;
-    }
-
-    g_mtrace_last_ms = now;
-    g_mtrace_last_src = src;
-    fprintf(stderr,
-            "MeowSDL: MOTION src=%s x=%.3f y=%.3f grabbing=%d cursor=(%.3f,%.3f)\n",
-            src, x, y, grabbing,
-            meow_environ ? meow_environ->cursorX : 0.0,
-            meow_environ ? meow_environ->cursorY : 0.0);
-}
-
-/*
- * Ignored game-warp diagnostic. PLATFORM FACT: OHOS gives an application no
- * API to move the user's pointer, so every game-initiated pointer recentre
- * (the ArkTS grab reset -> meowGrabReset, the GLFW glfwSetCursorPos) is a
- * no-op: no cursor-slot write and no motion. This prints a rate-limited line
- * so a device log shows the no-op was taken (and with which target) instead of
- * a phantom motion. Same stderr channel as the MOTION lines, so it also shows
- * up as [jre_stderr] MeowSDL: ...
- */
-static int64_t g_iwarp_last_ms;
-
-static void meow_trace_warp_ignored(const char *src, double x, double y) {
-    int64_t now = meow_now_ms();
-
-    /* Hard ceiling independent of target/source: at most one proof line per
-     * MEOW_TRACE_RATE_MS. The old same-target/same-src dedup alone had no
-     * bound, so a caller recentring every frame with changing coordinates (or
-     * alternating glfwwarp/grabreset) could flood the log. */
-    if (g_iwarp_last_ms != 0 && (now - g_iwarp_last_ms) < MEOW_TRACE_RATE_MS) {
-        return;
-    }
-    g_iwarp_last_ms = now;
-    fprintf(stderr,
-            "MeowSDL: WARP ignored (platform cannot move OS pointer) src=%s x=%.3f y=%.3f\n",
-            src, x, y);
-}
-
-/* ------------------------------------------------------------------------- */
 /* Java GLFW bridge cache (window-size upcall and graceful close)            */
 /* ------------------------------------------------------------------------- */
 
@@ -429,10 +355,6 @@ void critical_send_mouse_button(int button, int action, int mods) {
         return;
     }
 
-    if (button == 0) {
-        meow_trace_button_mark();
-    }
-
     if (env->mouseDownBuffer != NULL && button >= 0 && button < 8) {
         env->mouseDownBuffer[button] = (unsigned char)action;
     }
@@ -708,6 +630,8 @@ JNIEXPORT void JNICALL Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos(JNIEnv *jenv, j
     (void)jenv;
     (void)clazz;
     (void)window;
+    (void)xpos;
+    (void)ypos;
     /*
      * UNCONDITIONAL NO-OP. Game-initiated absolute warp (GLFW glfwSetCursorPos,
      * MC <= 26.2). PLATFORM FACT: OHOS cannot move the user's pointer, so this
@@ -716,7 +640,6 @@ JNIEXPORT void JNICALL Java_org_lwjgl_glfw_GLFW_glfwSetCursorPos(JNIEnv *jenv, j
      * absolute writes (critical_send_cursor_pos) remain the only sink that may
      * move the slot, so MC's pointer tracks real input.
      */
-    meow_trace_warp_ignored("glfwwarp", xpos, ypos);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -840,8 +763,6 @@ JNIEXPORT void JNICALL Java_org_lwjgl_glfw_CallbackBridge_nativeSetGrabbing(
     if (meow_environ != NULL) {
         meow_environ->grabbing = grabbing ? 1 : 0;
         meow_environ->isGrabbing = grabbing ? 1u : 0u;
-        fprintf(stderr, "MeowSDL: GRABFLAG src=nativeSetGrabbing grabbing=%d\n",
-                meow_environ->grabbing);
     }
     MEOWLOGI("nativeSetGrabbing: %{public}d", (int)grabbing);
 }
@@ -990,43 +911,9 @@ JNIEXPORT jfloat JNICALL Java_org_lwjgl_glfw_CallbackBridge_nativeGetAndroidDPI(
     return 160.0f;
 }
 
-JNIEXPORT jboolean JNICALL Java_org_lwjgl_glfw_CallbackBridge_nativeNotifyLauncher(
-    JNIEnv *jenv, jclass clazz, jint type, jintArray action) {
-    (void)jenv;
-    (void)clazz;
-    (void)type;
-    (void)action;
-    return JNI_FALSE;
-}
-
-JNIEXPORT void JNICALL Java_org_lwjgl_glfw_CallbackBridge_nativeSendData(
-    JNIEnv *jenv, jclass clazz, jboolean isAndroid, jint type, jstring data) {
-    (void)jenv;
-    (void)clazz;
-    (void)isAndroid;
-    (void)type;
-    (void)data;
-}
-
 /* ------------------------------------------------------------------------- */
-/* RendererInit / Vulkan stubs                                               */
+/* Vulkan stubs                                                              */
 /* ------------------------------------------------------------------------- */
-
-JNIEXPORT void JNICALL Java_org_lwjgl_opengl_RendererInit_nativeInitGl4esInternals(
-    JNIEnv *jenv, jclass clazz, jobject functionProvider) {
-    (void)jenv;
-    (void)clazz;
-    (void)functionProvider;
-    MEOWLOGI("nativeInitGl4esInternals: no-op (gl4es is initialized by the bridge, not here)");
-}
-
-JNIEXPORT jlong JNICALL Java_org_lwjgl_vulkan_VK_getVulkanDriverHandle(JNIEnv *jenv,
-                                                                       jclass clazz) {
-    (void)jenv;
-    (void)clazz;
-    MEOWLOGI("getVulkanDriverHandle: 0 (no Vulkan loader)");
-    return 0;
-}
 
 /* ------------------------------------------------------------------------- */
 /* JNI entry point                                                           */
@@ -1097,7 +984,6 @@ static bool meow_mouse_filter(Input_MouseEvent *event) {
         y = 0.0;
     }
     critical_send_cursor_pos((float)x, (float)y);
-    meow_trace_motion("mousefilter", x, y, env->grabbing);
     meow_rate_tick();
     return false; /* do not consume: ArkUI still needs the event */
 }
@@ -1547,7 +1433,8 @@ void meowGrabReset(float centerX, float centerY) {
      * (critical_send_cursor_pos absolute writes and genuine grab deltas), which
      * is exactly what the `ohos` pump reflects.
      */
-    meow_trace_warp_ignored("grabreset", centerX, centerY);
+    (void)centerX;
+    (void)centerY;
     if (env == NULL) {
         return;
     }
@@ -1562,7 +1449,6 @@ void meowGrabDelta(float dx, float dy) {
     }
     g_grabCursorX += dx * g_grabSensitivity;
     g_grabCursorY += dy * g_grabSensitivity;
-    meow_trace_motion("bridge", g_grabCursorX, g_grabCursorY, env->grabbing);
     critical_send_cursor_pos(g_grabCursorX, g_grabCursorY);
     meow_rate_tick();
 }
@@ -1769,7 +1655,6 @@ static void meow_touch_grab_delta(double dx, double dy) {
     double k = (double)g_touchSens * (double)g_grabSensitivity;
     g_grabCursorX += (float)(dx / s * k);
     g_grabCursorY += (float)(dy / s * k);
-    meow_trace_motion("touchmap", g_grabCursorX, g_grabCursorY, env->grabbing);
     critical_send_cursor_pos(g_grabCursorX, g_grabCursorY);
     meow_rate_tick();
 }
@@ -1864,7 +1749,6 @@ static bool meow_touch_filter(Input_TouchEvent *event) {
             double lx = 0.0;
             double ly = 0.0;
             meow_touch_local(dx, dy, &lx, &ly);
-            meow_trace_motion("touchmap", lx, ly, env->grabbing);
             critical_send_cursor_pos((float)lx, (float)ly);
             critical_send_mouse_button(0, 1, 0);
             g_tLeftDown = 1;
@@ -1884,7 +1768,6 @@ static bool meow_touch_filter(Input_TouchEvent *event) {
             double lx = 0.0;
             double ly = 0.0;
             meow_touch_local(dx, dy, &lx, &ly);
-            meow_trace_motion("touchmap", lx, ly, env->grabbing);
             critical_send_cursor_pos((float)lx, (float)ly);
             meow_rate_tick(); /* 与鼠标路径一致，供速率浮层统计 */
         }
