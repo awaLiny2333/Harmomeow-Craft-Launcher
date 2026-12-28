@@ -284,6 +284,10 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
   // 仅 legacy GLv4 compat + 桌面 GL + compat 时注入 QUADS；日志用它区分 smart flush 与 per-upload flush。
   const quadsInjected = isLegacyGlv4CompatVersion(mcVersion)
     && renderer.env === RENDERER_ENV && renderer.glProfile === 'compat';
+  // 仅当实例当前真的激活了 Iris 光影包时，才让 guard 默认启用 GLv4 清屏 skip/defer：
+  // 原版/无光影没有可跳过清屏（1.16/1.15 实测 skipped=0），默认开启只会多出上传包装与
+  // 状态机开销。显式 MEOW_SKIP_REDUNDANT_CLEAR=1 仍可在 vanilla 上强制 opt-in。
+  const perfDefault = quadsInjected && hasActiveShaderpack(gameDir);
   // ★能力屏蔽（通用接口，2026-09-16）：**一份策略 → 两个执行点**。
   // 策略是运行时数据：内置默认（见下），或用户在「额外渲染环境变量」里显式给的
   // `MEOW_MASK_EXTENSIONS=GL_A,GL_B`（用户优先；显式写空 = 关闭屏蔽）。
@@ -332,6 +336,7 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     // shader multi/MDI 路径，见 meowglquads.h）。版本范围只由 RendererPolicy 决定；这里传布尔开关，
     // native guard 不再解析版本号。用户可在额外环境变量中用 MEOW_GL_QUADS=0 关闭。
     + (quadsInjected ? '\nMEOW_GL_QUADS=1' : '')
+    + (perfDefault ? '\nMEOW_GL_PERF_DEFAULT=1' : '')
     + (maskEnv.length > 0 ? `\n${maskEnv}` : '')
     + (renderer.extraEnv.length > 0 ? `\n${renderer.extraEnv}` : '')
     // 【F75 env-cleanup】不再注入 MEOW_VK_SHIM：选 Vulkan 由 libname 承载；逃生口仍是用户
@@ -348,13 +353,47 @@ export async function launchGame(ctx: common.UIAbilityContext, gameRoot: string,
     ? (guardSyncNone ? 'none(auto)' : (quadsInjected ? 'flush(smart)' : 'per-call'))
     : '-';
   hilog.info(LOG_DOMAIN, LOG_TAG,
-    'glthread=%{public}s guardSync=%{public}s renderer=%{public}s capMask=%{public}s computeShader=%{public}s',
+    'glthread=%{public}s guardSync=%{public}s renderer=%{public}s capMask=%{public}s computeShader=%{public}s perfDefault=%{public}s',
     glthread ? 'on' : 'off',
     guardSyncLog, renderer.env,
     capMask.length > 0 ? `on(${capMask.join(',')})` : 'off',
-    instance.computeShaderMasked ? 'on(default)' : 'off(user)');
+    instance.computeShaderMasked ? 'on(default)' : 'off(user)',
+    perfDefault ? 'on' : 'off');
   await startJvm(ctx, [java, ...argv], jre.runtime, renderer.lib, renderer.env, renderer.glProfile,
     renderEnv);
+}
+
+/**
+ * 实例当前是否激活了 Iris 光影包：读 `<gameDir>/config/iris.properties`，
+ * 要求 `enableShaders` 未显式关、`shaderPack` 非空且包文件/目录存在于
+ * `<gameDir>/shaderpacks/`（启发式，不验证 Iris 是否真的加载成功）。只读、失败按未激活处理。
+ * 只用于决定是否注入 `MEOW_GL_PERF_DEFAULT=1`；不改变 Iris 自身配置。
+ */
+function hasActiveShaderpack(gameDir: string): boolean {
+  try {
+    const cfgPath = `${gameDir}/config/iris.properties`;
+    if (!fileIo.accessSync(cfgPath)) return false;
+    const text = fileIo.readTextSync(cfgPath);
+    let enabled = true;
+    let pack = '';
+    for (const line of text.split(/\r?\n/)) {
+      const s = line.trim();
+      if (s.length === 0 || s.startsWith('#') || s.startsWith('!')) continue;
+      const eq = s.indexOf('=');
+      if (eq < 0) continue;
+      const key = s.substring(0, eq).trim();
+      const val = s.substring(eq + 1).trim();
+      if (key === 'enableShaders') enabled = val.toLowerCase() !== 'false';
+      else if (key === 'shaderPack') pack = val;
+    }
+    if (!enabled || pack.length === 0) return false;
+    const lower = pack.toLowerCase();
+    if (lower === '(internal)' || lower === 'off' || lower === 'none') return false;
+    const packPath = `${gameDir}/shaderpacks/${pack}`;
+    return fileIo.accessSync(packPath) || fileIo.accessSync(`${packPath}.zip`);
+  } catch (e) {
+    return false;
+  }
 }
 
 /** 用户「额外渲染环境变量」里是否要求 `MEOW_GUARD_SYNC=none`（格式 `K=V`，换行或 `;` 分隔；容忍 `=` 两侧空格）。 */

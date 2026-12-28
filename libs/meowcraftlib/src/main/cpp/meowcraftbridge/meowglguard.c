@@ -96,6 +96,13 @@
  *     set to 0 in the extra render env. A fourth, optional approximate pass
  *     (generic zero-weight mix early-out, MEOW_OPT_ZERO_WEIGHT=1, default off)
  *     lives in meowglslopt.c. GL4ES/Vulkan never load this guard.
+ *   - GLv4 clear/FBO experiments live in meowglperf.h: skip/defer are default-on
+ *     for legacy QUADS only when the launcher signals an active Iris shaderpack
+ *     (MEOW_GL_PERF_DEFAULT=1; vanilla keeps the state machine off; explicit
+ *     MEOW_SKIP_REDUNDANT_CLEAR=0 / MEOW_DEFER_CLEAR=0 opt out). FBO0 invalidation,
+ *     TBDR invalidation, single-draw QUADS program conversion and zero-weight mix
+ *     are opt-in. Display list or GL context switch makes the process-wide perf
+ *     state machine disable itself conservatively.
  *   - Deliberately NOT wrapped by the texture-sync scope (hot per-frame paths,
  *     no evidence yet):
  *     glBufferData / glBufferSubData, glMapBuffer and friends (map/unmap), client

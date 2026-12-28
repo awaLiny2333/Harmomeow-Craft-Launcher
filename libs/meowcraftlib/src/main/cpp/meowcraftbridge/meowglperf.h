@@ -1,7 +1,8 @@
 /*
  * meowglperf.h - GLv4 / Maleoon TBDR 冗余清屏消除、FBO Invalidate 与 GPU 性能剖析模块。
  *
- * 1) MEOW_SKIP_REDUNDANT_CLEAR=1|0（默认 0，opt-in；仅在 QUADS 实际启用时生效）
+ * 1) MEOW_SKIP_REDUNDANT_CLEAR=1|0（legacy QUADS + MEOW_GL_PERF_DEFAULT=1 时默认 1，
+ *    显式 =0 关闭；MEOW_GL_PERF_DEFAULT 由启动器在检测到活跃 Iris 光影包时注入）
  *    「洁净纹理冗余 glClear(GL_COLOR_BUFFER_BIT) 消除」（实验性状态机）：
  *    Iris 1.4.5 每帧开场会逐个绑定所有已分配的 colortex 清屏 FBO 并执行全屏 3K glClear，
  *    其中绝大多数 colortex（尤其轻中量光影）整帧从未被写入。在 TBDR GPU 上每帧白白
@@ -60,6 +61,7 @@ typedef void (*PerfCopyTexSub2DFn)(unsigned, int, int, int, int, int, int, int);
 typedef void (*PerfCopyTex2DFn)(unsigned, int, unsigned, int, int, int, int, int);
 typedef void (*PerfBlitFboFn)(int, int, int, int, int, int, int, int, unsigned, unsigned);
 typedef void (*PerfDeleteTexFn)(int, const unsigned *);
+typedef void (*PerfDeleteRbsFn)(int, const unsigned *);
 typedef void (*PerfBindImageTexFn)(unsigned, unsigned, int, unsigned char, int, unsigned, unsigned);
 typedef void (*PerfActiveTexFn)(unsigned);
 typedef void (*PerfBindTexUnitFn)(unsigned, unsigned);
@@ -124,9 +126,11 @@ static int g_perf_fbo0_inv = 0;    /* 0=关闭, 1=在默认窗口帧缓冲全屏
 static int g_perf_tbdr_mode = 0;   /* 0=关闭, 1=glInvalidateFramebuffer, 2=glClear(COLOR) */
 static int g_perf_profile = 0;     /* 0=关闭, 1=汇总耗时, 2=逐调用热点明细 */
 static int g_perf_display_list_seen = 0; /* 一旦观察到 glNewList，保守停用本进程的清屏/FBO 优化 */
+static int g_logged_perf_ctx_switch = 0; /* 多 context 时一次性告警 */
 
 static PerfBindFboFn g_perf_real_bind_fbo = NULL;
 static PerfDeleteFbosFn g_perf_real_delete_fbos = NULL;
+static PerfDeleteRbsFn g_perf_real_delete_rbs = NULL;
 static PerfFboTex2DFn g_perf_real_fbo_tex2d = NULL;
 static PerfFboTexFn g_perf_real_fbo_tex = NULL;
 static PerfFboRbFn g_perf_real_fbo_rb = NULL;
@@ -319,6 +323,35 @@ static void perf_sync_context(PerfTlsState *s) {
     if (!perf_active()) return;
 #ifdef MEOW_QUADS_CURRENT_CTX
     void *ctx = MEOW_QUADS_CURRENT_CTX();
+    if (s->ctx != NULL && ctx != s->ctx) {
+        /* 多 GL context 下状态机无法在当前线程安全迁移/兑现旧 pending；保守停用
+         * 本进程的清屏/FBO/TBDR/profile 优化并丢弃挂起清屏（极端多 context 场景）。
+         * 正常单 context 路径不会走到这里。 */
+        if (!__atomic_exchange_n(&g_logged_perf_ctx_switch, 1, __ATOMIC_RELAXED)) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                         "guard: perf GL context switch detected; disabling clear/FBO/TBDR/profile "
+                         "optimizations for this process (pending clears dropped=%{public}u)",
+                         s->pending_count);
+        }
+        g_perf_skip_clear = 0;
+        g_perf_defer_clear = 0;
+        g_perf_fbo0_inv = 0;
+        g_perf_tbdr_mode = 0;
+        g_perf_profile = 0;
+        s->pending_count = 0;
+        s->flushing_pending = 0;
+        s->draw_fbo = 0;
+        s->read_fbo = 0;
+        s->fbo_drawn = 0;
+        s->fbo0_seen = 0;
+        s->vp_known = 0;
+        memset(s->texs, 0, sizeof(s->texs));
+        memset(s->fbos, 0, sizeof(s->fbos));
+        memset(s->prog_sampler_valid, 0, sizeof(s->prog_sampler_valid));
+        memset(s->bound_tex2d_known, 0, sizeof(s->bound_tex2d_known));
+        s->ctx = ctx;
+        return;
+    }
     if (ctx != s->ctx) {
         s->ctx = ctx;
         s->draw_fbo = 0;
@@ -441,6 +474,16 @@ static void perf_flush_all_pending(PerfTlsState *s) {
     if (!g_perf_defer_clear || s->flushing_pending || s->pending_count == 0) return;
     for (unsigned t = 1; t < PERF_MAX_TEXS && s->pending_count > 0; ++t) {
         if (s->texs[t].pending_clear) {
+            perf_flush_tex_pending(s, t);
+        }
+    }
+}
+
+/* 仅兑现挂起在指定 FBO 上的清屏（附件变更可能让该 FBO 不完整前先结算）。 */
+static void perf_flush_fbo_pending(PerfTlsState *s, unsigned fbo) {
+    if (fbo == 0 || s->pending_count == 0) return;
+    for (unsigned t = 1; t < PERF_MAX_TEXS && s->pending_count > 0; ++t) {
+        if (s->texs[t].pending_clear && s->texs[t].pending_fbo == fbo) {
             perf_flush_tex_pending(s, t);
         }
     }
@@ -703,10 +746,14 @@ static int perf_env_01(const char *name, const char *value, int dflt) {
 }
 
 static void perf_init(int quads_ok) {
-    /* 清屏/延迟合并/默认帧缓冲失效都是实验性优化，默认关闭；只有显式 =1 才启用。
-     * 这些状态机依赖 quads 的 draw/状态追踪，quads 未成功启用时强制关闭。 */
+    /* 清屏跳过/延迟合并只在“legacy QUADS + 启动器确认真实光影包”时默认开启：启动器注入
+     * MEOW_GL_PERF_DEFAULT=1；原版/无光影不启用状态机（实测 vanilla 无 skip 命中且会增开销）。
+     * 显式 MEOW_SKIP_REDUNDANT_CLEAR=1 仍可单独 opt-in；FBO0/TBDR/profile 始终显式 opt-in。 */
+    const char *pd = getenv("MEOW_GL_PERF_DEFAULT");
+    int perf_default = perf_env_01("MEOW_GL_PERF_DEFAULT", pd, 0);
     const char *sc = getenv("MEOW_SKIP_REDUNDANT_CLEAR");
-    g_perf_skip_clear = perf_env_01("MEOW_SKIP_REDUNDANT_CLEAR", sc, 0);
+    g_perf_skip_clear = perf_env_01("MEOW_SKIP_REDUNDANT_CLEAR", sc,
+                                    (quads_ok && perf_default) ? 1 : 0);
     const char *scs = getenv("MEOW_SKIP_CLEAR_STATS");
     if (scs != NULL && strcmp(scs, "1") == 0) g_perf_skip_clear_stats = 1;
     const char *dc = getenv("MEOW_DEFER_CLEAR");
@@ -1016,6 +1063,12 @@ static void perf_before_fullscreen_draw(unsigned mode, int first, int count) {
     }
     /* 首次 bind/clear 之前也可能先有 draw；先同步 context，避免随后 sync 清掉 fbo_drawn。 */
     perf_sync_context(s);
+    /* ctx 不可用时 skip/defer 已被 s->ctx != NULL 挡住；FBO0/TBDR 也必须同样保守，
+     * 否则 opt-in 档可能按未初始化的 TLS 状态发出 invalidate/clear。 */
+    if (s->ctx == NULL) {
+        s->fbo_drawn = 1;
+        return;
+    }
     /* 默认窗口帧缓冲(fbo=0)的首次全屏无混合覆写（MC 主 FBO -> 窗口 blit）：
      * 通过 GL_COLOR(0x1800) 通知 Zink/Maleoon TBDR 放弃旧 swapchain Tile Load。 */
     if (g_perf_fbo0_inv && s->draw_fbo == 0 && !s->fbo_drawn && first == 0 && count == 4 &&
@@ -1176,7 +1229,15 @@ static int perf_is_color_attachment(unsigned attachment) {
 static void perf_note_attachment_change(PerfTlsState *s, unsigned target,
                                         unsigned attachment, int draw_handled) {
     perf_sync_context(s);
-    if (!perf_is_color_attachment(attachment)) return;
+    if (!perf_is_color_attachment(attachment)) {
+        /* depth/stencil 附件变更也可能让 FBO 不完整；先结算该 FBO 的 pending，
+         * 防止之后补清时 FBO 已不完整而丢掉延迟清屏。 */
+        if (s->pending_count > 0) {
+            if (target == 0x8D40u || target == 0x8CA9u) perf_flush_fbo_pending(s, s->draw_fbo);
+            if (target == 0x8D40u || target == 0x8CA8u) perf_flush_fbo_pending(s, s->read_fbo);
+        }
+        return;
+    }
     if (s->pending_count > 0) perf_flush_all_pending(s);
     if ((target == 0x8D40u /* GL_FRAMEBUFFER */ || target == 0x8CA8u /* GL_READ_FRAMEBUFFER */) &&
         s->read_fbo != 0 && (target == 0x8CA8u || s->read_fbo != s->draw_fbo)) {
@@ -1223,6 +1284,9 @@ static void perf_hook_named_fbo_tex(unsigned fbo, unsigned attachment, unsigned 
         perf_sync_context(s);
         if (s->pending_count > 0) perf_flush_all_pending(s);
         perf_attach_tex_to_fbo(s, fbo, attachment, 0u, texture, level, PERF_ATTACH_GENERIC);
+    } else {
+        perf_sync_context(s);
+        if (s->pending_count > 0) perf_flush_fbo_pending(s, fbo);
     }
     g_perf_real_named_fbo_tex(fbo, attachment, texture, level);
 }
@@ -1234,6 +1298,9 @@ static void perf_hook_named_fbo_rb(unsigned fbo, unsigned attachment, unsigned r
         if (s->pending_count > 0) perf_flush_all_pending(s);
         PerfFboTrack *ft = perf_get_fbo_track(s, fbo);
         if (ft) ft->unsafe = 1;
+    } else {
+        perf_sync_context(s);
+        if (s->pending_count > 0) perf_flush_fbo_pending(s, fbo);
     }
     g_perf_real_named_fbo_rb(fbo, attachment, rbtarget, rb);
 }
@@ -1413,6 +1480,9 @@ static void perf_hook_color_maski(unsigned idx, unsigned char r, unsigned char g
 static void perf_hook_delete_tex(int n, const unsigned *texs) {
     PerfTlsState *s = &g_perf_tls;
     perf_sync_context(s);
+    /* 删除可能作为 depth/stencil 附件的纹理会让 FBO 变不完整；删除是冷路径，
+     * 先兑现全部 pending，避免之后补清失败而丢清屏（review5 P2-1 残余）。 */
+    if (s->pending_count > 0) perf_flush_all_pending(s);
     if (n > 0 && texs != NULL) {
         for (int i = 0; i < n; ++i) {
             if (texs[i] > 0 && texs[i] < PERF_MAX_TEXS && s->texs[texs[i]].pending_clear) {
@@ -1428,6 +1498,15 @@ static void perf_hook_delete_tex(int n, const unsigned *texs) {
         }
     }
     g_perf_real_delete_tex(n, texs);
+}
+
+/* glDeleteRenderbuffers 是冷路径；删除前兑现全部 pending，覆盖“删除已挂载 depth/stencil
+ * renderbuffer 使 FBO 不完整”的残余路径。 */
+static void perf_hook_delete_rbs(int n, const unsigned *rbs) {
+    PerfTlsState *s = &g_perf_tls;
+    perf_sync_context(s);
+    if (s->pending_count > 0) perf_flush_all_pending(s);
+    g_perf_real_delete_rbs(n, rbs);
 }
 
 static void perf_hook_active_tex(unsigned unit) {
@@ -1552,6 +1631,9 @@ static void perf_hook_named_fbo_tex_layer(unsigned fbo, unsigned attachment, uns
         perf_sync_context(s);
         if (s->pending_count > 0) perf_flush_all_pending(s);
         perf_attach_tex_to_fbo(s, fbo, attachment, 0u, tex, level, PERF_ATTACH_LAYER);
+    } else {
+        perf_sync_context(s);
+        if (s->pending_count > 0) perf_flush_fbo_pending(s, fbo);
     }
     g_perf_real_named_fbo_tex_layer(fbo, attachment, tex, level, layer);
 }
@@ -1723,6 +1805,10 @@ static GlProc perf_wrap(const char *name, GlProc real) {
     if (!strcmp(name, "glDeleteTextures")) {
         g_perf_real_delete_tex = (PerfDeleteTexFn)real;
         return (GlProc)perf_hook_delete_tex;
+    }
+    if (!strcmp(name, "glDeleteRenderbuffers") || !strcmp(name, "glDeleteRenderbuffersEXT")) {
+        g_perf_real_delete_rbs = (PerfDeleteRbsFn)real;
+        return (GlProc)perf_hook_delete_rbs;
     }
     if (!strcmp(name, "glActiveTexture") || !strcmp(name, "glActiveTextureARB")) {
         g_perf_real_active_tex = (PerfActiveTexFn)real;
