@@ -45,7 +45,5 @@ SDK 不在默认位置时用 `OHOS_SDK_NATIVE` 覆盖（默认 `$HOME/.harmonybr
 | 实机 | 当前件随两个 HSP 装入；26.4/26.3 常规启动已确认；含 TTF 资源包的字体路径未专项验收（旧 2.13.3 件曾验收 MC 字体正常） |
 
 ## 相关
-- 溯源：`notes/30-supply-chain/provenance-master.md` §4、`per-so-catalog.md` §B
 - 上游：`ref/freetype`（完整 clone，含 `VER-2-15-0` tag）
-- 适配说明：`notes/40-adaptation/freetype-ohos.md`
 - 对照（同类自编）：`tools/openal/`

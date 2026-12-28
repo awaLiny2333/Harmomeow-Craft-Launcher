@@ -9,7 +9,7 @@
   <b>Built and run entirely on a HarmonyOS PC.</b>
 </p>
 
-<p align="center"><em>HarmonyOS 2in1 (PC) · ArkTS + self-written C/C++ bridge · Minecraft 1.6.x – 26.4</em></p>
+<p align="center"><em>HarmonyOS 2in1 (PC) · ArkTS + self-written C/C++ bridge · Minecraft 1.6.x – 26.4.x</em></p>
 
 <p align="center"><b>English</b> | <a href="README.zh.md">中文</a></p>
 
@@ -23,11 +23,11 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 
 ## Supported game versions
 
-**Minecraft: Java Edition 1.6.x – 26.4** (at least vanilla)
+**Minecraft: Java Edition 1.6.x – 26.4.x** (currently up to 26.4.1; support matrix below)
 
 | Version range | Rendering path | Status |
 |---|---|---|
-| ≥ 26.3 | self-built SDL3 + `ohos` driver (Vulkan by default; OpenGL as fallback) | ✅ |
+| ≥ 26.3 (incl. 26.4.x) | self-built SDL3 + `ohos` driver (Vulkan by default; OpenGL as fallback) | ✅ |
 | 26.2 | LWJGL 3.4.3 + system desktop GL (Zink); devices without desktop GL auto-select Vulkan (GL4ES not supported) | ✅ |
 | 1.17 – 26.1 | LWJGL 3.4.3 + system desktop GL (Zink) / gl4es core (devices without desktop GL) | ✅ |
 | 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es (GLES); on 2-in-1/tablet auto, 1.15.x/1.16.x use system desktop GL (OpenGLv4 compat + `MEOW_GL_QUADS=1`) | ✅ |
@@ -70,7 +70,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 - **Physical F-keys**: the F row may behave oddly; we've done our best 🤪.
 - **Vulkan backend on MC ≥ 26.2**: the stock KirinX90 Vulkan driver under-reports several extensions MC requires; we route it through our own loader shim (`libmeowvulkan.so`), so the native Vulkan backend is basically usable.
 - **Vulkan backend is the default auto choice on MC ≥ 26.3**, with desktop-GL fallback on 2-in-1 / tablet; devices without desktop GL have had no usable GL fallback since 26.2 (GL4ES is unavailable on 26.2; the ≥ 26.3 SDL3 path cannot use GL4ES), so a native-Vulkan initialization failure leaves no fallback for now.
-- **Iris + MC 26.4 native Vulkan**: the shim virtualizes this GPU's missing `vertexPipelineStoresAndAtomics` under a SPIR-V guard. Default BSL shader packs run on Vulkan; a pack or option that actually writes storage or issues atomics from vertex / tessellation / geometry stages is rejected — Iris precompile/pipeline fails (`-8`), MC reports a render error, saves the world and leaves the window frozen (close it manually; no automatic fallback). ComplementaryReimagined is disabled by Iris on Vulkan (`RGBA8_SNORM` render target unsupported); Bliss loses the device during a timeline wait (pack/driver issue, pending); `MEOW_VK_VP_GUARD=0` restores the old GL/Zink fallback. On MC 26.3, Iris 1.11.6 + a valid shaderpack on Vulkan crashes during RenderSystem init — keep 26.3 on OpenGLv4. MC 26.2 + Vulkan without Iris works.
+- **Iris + MC 26.4 native Vulkan (F106)**: the SPIR-V guard in the shim virtualizes this GPU's missing `vertexPipelineStoresAndAtomics`. Default BSL shader packs run on Vulkan; a pack or option that actually writes storage or issues atomics from vertex / tessellation / geometry stages is rejected — Iris precompile/pipeline fails (`-8`), MC reports a render error, saves the world and leaves the window frozen (close it manually; no automatic fallback). ComplementaryReimagined is disabled by Iris on Vulkan (`RGBA8_SNORM` render target unsupported); Bliss loses the device during a timeline wait (F69 wait; pack/driver issue, root cause undetermined); `MEOW_VK_VP_GUARD=0` restores the old GL/Zink fallback. On MC 26.3, Iris 1.11.6 + a valid shaderpack on Vulkan crashes during RenderSystem init — keep 26.3 on OpenGLv4. MC 26.2 + Vulkan without Iris works.
 - **GL4ES** covers 1.17–26.1 (low-version / compatibility path); it is not supported on 26.2+ (26.2 startup crash; 26.3+ uses SDL3).
 - **Mesa Zink** — The HarmonyOS `libGLv4` is GL-on-Vulkan; occasional 20–70 ms spikes, not solvable at the app layer.
 - **We install and support Fabric, Forge (1.7 – 1.20.1) and NeoForge (1.20.2+).** Instances from other launchers outside these ranges (**other Forge / NeoForge versions, Quilt / …**) are shown as “Unknown”, with no promise that they launch.
@@ -106,7 +106,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 | Component | Version | License | Bundled | Notes |
 |---|---|---|---|---|
 | OpenJDK / JRE | 26.0.2.1 (official glibc; our binary patches + self-built `libjli`/`libjvm`) | GPL-2.0 + Classpath-Exception | ✅ | Runtime; **fully self-held (zero black box)** — see `tools/jre26/` |
-| OpenJDK / JRE (legacy) | 8u504-b01 (Eclipse Adoptium Temurin 8, glibc; our binary patches + self-built `libjli`/`libjvm`) | GPL-2.0 + Classpath-Exception | ✅ | **second bundled JRE (Java 8)** for the legacy segment (Forge ≤ 1.16); **fully self-held (zero black box)** — see `tools/jre8/` |
+| OpenJDK / JRE (legacy) | 8u504-b01 (Eclipse Adoptium Temurin 8, glibc; our binary patches + self-built `libjli`/`libjvm`) | GPL-2.0 + Classpath-Exception | ✅ | **second bundled JRE (Java 8)** for the legacy segment — Forge ≤ 1.12.2 (LaunchWrapper, forced Java 8) and Forge 1.13–1.16.x (ModLauncher/Mixin, prefers Java 8); **fully self-held (zero black box)** — see `tools/jre8/` |
 | LWJGL | 3.4.3 / 2.9.3 | BSD-3 | ✅ | **one modern generation (3.4.3, with the 3.4.x compat shims) + legacy LWJGL2**, selected per MC version |
 | OpenAL Soft | 1.24.3 | LGPL-2.0+ | ✅ | OHAudio backend |
 | FreeType | 2.15.0 | FTL | ✅ | font rendering |
@@ -125,22 +125,22 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 
 **The app itself**: open this project in **DevEco** → `devecocli build` (or IDE Build). **Signing material is not committed** — generate it locally via DevEco "Project Structure → Signing Configs → Automatically generate signature".
 
-**Self-built bundled components (`tools/`)**: everything we build or patch ourselves is captured under [`tools/`](tools/), **fully path-parameterized and reusable independently of this project**; the reproducibility goal is **same-environment byte-identical output** (see [`可复现性标准.md`](../notes/50-engineering/可复现性标准.md)):
+**Self-built bundled components (`tools/`)**: everything we build or patch ourselves is captured under [`tools/`](tools/), **fully path-parameterized and reusable independently of this project**; the reproducibility goal is **same-environment byte-identical output** (see the native-reproducibility section in [`tools/README.md`](tools/README.md)):
 
 | Tool | Artifact |
 |---|---|
 | [`tools/lwjgl/`](tools/lwjgl/) | LWJGL single modern generation jar (3.4.3) + 4 natives (incl. `liblwjgl_vma.so`) + `libffi` + extras packing |
 | [`tools/lwjgl2/`](tools/lwjgl2/) | legacy LWJGL2 `liblwjgl.so` (MC 1.6–1.12) |
 | [`tools/jre26/`](tools/jre26/) | bundled JRE 26 set (`libs/*.so` + `java.home` data image) |
-| [`tools/jre8/`](tools/jre8/) | **second** bundled JRE (legacy, Java 8) for Forge ≤ 1.16 |
+| [`tools/jre8/`](tools/jre8/) | **second** bundled JRE (legacy, Java 8) for Forge ≤ 1.12.2 and Forge 1.13–1.16.x |
 | [`tools/jre25/`](tools/jre25/) | — (historical recipe: the JRE 25 era; the bundled JRE is now 26 — do not use for the current bundle) |
 | [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
 
-> Non-build test helpers (not shipped): [`tools/devecocli/`](tools/devecocli/) (device UI test CLI + `gameview.py`), [`tools/vulkan/vp-guard-test/`](tools/vulkan/vp-guard-test/) (host regression for the Vulkan VP guard).
+> Non-build test helpers (not shipped): see **“测试与验证入口”** in [`tools/README.md`](tools/README.md) for the 8 host regression suites, commands and boundaries; device-side UI tests use [`tools/devecocli/`](tools/devecocli/) (`gameview.py`). Device tests require owner authorization.
 
 - Index: [`tools/README.md`](tools/README.md)
-- Convention: **`javac` must be run by a human in a JDK-equipped shell** (DevEco Code in the hiShell cannot use a JVM on HarmonyOS 7.0.0.105 yet); native (CMake / cross-compilation) and python packaging are scriptable.
-- **Reproducibility**: default = **same environment** (same source + toolchain/path/environment fingerprint; see [`可复现性标准.md`](../notes/50-engineering/可复现性标准.md)) → **byte-identical**. Same tag/SDK/path alone is not enough; cross-machine or changed SDK/path is not promised.
+- Convention: **`javac` must be run by a human in a JDK-equipped shell** (DevEco Code in the hiShell cannot use a JVM on HarmonyOS 7.0.0.130 yet); native (CMake / cross-compilation) and python packaging are scriptable.
+- **Reproducibility**: default = **same environment** (same source + toolchain/path/environment fingerprint; see the native-reproducibility section in [`tools/README.md`](tools/README.md)) → **byte-identical**. Same tag/SDK/path alone is not enough; cross-machine or changed SDK/path is not promised.
 - **Deploy order (3 packages)**: build with `devecocli build --modules entry meowjre meowjrelegacy`; install the two JRE HSPs (`meowjre`, `meowjrelegacy`) first, then the `entry` HAP. `meowcraftlib` / `meowlwjgls` are HARs compiled into the HSPs and are not installed separately. Do not install only the HAP: on 26.4 that can leave the old JRE HSP without the current JNA native and fail with `Loading JNA`. After changing natives, clean the module build and rebuild the HSPs. For a same-version reinstall install HSPs then HAP; when increasing `versionCode` install HAP then HSPs.
 
 ## License

@@ -3,8 +3,6 @@
 产出 **`liblwjgl.so`**（aarch64 只找此名，不带 64），顶替 MC 1.6.x–1.12.2 缺失的 LWJGL2 native。
 **只编 native**，不重编 MC 的 `lwjgl-2.9.x.jar`。
 
-- **完整设计**：[`../../../notes/20-design/lwjgl/LWJGL2自编-方案.md`](../../../notes/20-design/lwjgl/LWJGL2自编-方案.md)
-- **完整战役记录（来源/编译/魔改/逐条根因与证据）**：[`notes/90-archive/analysis/lwjgl/LWJGL2-legacy适配-复盘.md`](../../../notes/90-archive/analysis/lwjgl/LWJGL2-legacy适配-复盘.md)
 - 本地补丁说明：[`patches/README.md`](patches/README.md)
 
 > **JNI_VERSION=19** 跨 2.9.0/2.9.1/2.9.3/2.9.4 一致、JNI 符号稳定 → 一份 native 服务 **1.6.x–1.12.2**（用户实机：**1.6.1 / 1.6.4** / 1.7.10 / 1.8.9 / 1.12.2 可玩）。
@@ -173,7 +171,7 @@ Sys native 在 `DefaultSysImplementation`（`LinuxSysImplementation extends J2SE
     hs_err；**绝不要加 `-XX:-UseSignalChaining`**（OHOS 预装 SIGSEGV handler → JVM 启动即死）。`-Xlog:library=debug`
     可核对符号绑定。
 
-17. **Forge legacy 的 FML splash 要"共享对象的第二个 GL 上下文"**（2026-09-29；根因已定位、修复已实现、**真机验证**〔1.12.2 日志出现 `shared ctx created: share=0x… -> ctx=0x… slot=0x…`、`eglMakeCurrent failed` 与 `make-current failed` 双双归零〕；早期"让共享上下文真的建起来后 splash 反而崩"〔splash 线程与主线程并发驱动 gl4es 的进程级全局 `glstate` ⇒ 厂商驱动 trap/SIGSEGV〕**已由 gl4es「每 EGL 上下文隔离 glstate」修掉**〔2026-09-29 23:26 实机：FML splash 打开跑至干净退出；见 `notes/00-current/已知限制与待解.md` C11 更正 7〕⇒ **共享上下文现默认允许**：`meow_allow_shared_ctx()` 返回 1（未设/空/`1`），env `MEOW_ALLOW_SHARED_CTX=0/false` 可**显式拒绝**；另有**硬门** —— 旧 `libgl4es.so` 缺 per-context hook 时 `meowCreateSharedContext` **无条件拒绝**）：
+17. **Forge legacy 的 FML splash 要"共享对象的第二个 GL 上下文"**（2026-09-29；根因已定位、修复已实现、**真机验证**〔1.12.2 日志出现 `shared ctx created: share=0x… -> ctx=0x… slot=0x…`、`eglMakeCurrent failed` 与 `make-current failed` 双双归零〕；早期"让共享上下文真的建起来后 splash 反而崩"〔splash 线程与主线程并发驱动 gl4es 的进程级全局 `glstate` ⇒ 厂商驱动 trap/SIGSEGV〕**已由 gl4es「每 EGL 上下文隔离 glstate」修掉**〔2026-09-29 23:26 实机：FML splash 打开跑至干净退出〕⇒ **共享上下文现默认允许**：`meow_allow_shared_ctx()` 返回 1（未设/空/`1`），env `MEOW_ALLOW_SHARED_CTX=0/false` 可**显式拒绝**；另有**硬门** —— 旧 `libgl4es.so` 缺 per-context hook 时 `meowCreateSharedContext` **无条件拒绝**）：
     `SharedDrawable` → `DrawableGL.createSharedContext()` → `new ContextGL(peer_info, attribs, context)`，
     即 LWJGL2 要求**第二个上下文**且与第一个**共享对象**（桌面 GLX 天生支持，FML splash 靠它在自己线程上渲染）。
     改前 `nCreate` 把 `shared_context_handle` 丢掉、`nMakeCurrent` 把 `context_handle` 丢掉，而桥只有唯一 EGL 上下文
@@ -184,8 +182,7 @@ Sys native 在 `DefaultSysImplementation`（`LinuxSysImplementation extends J2SE
     `meowCreateSharedContext(share)` / `meowMakeCurrentFor(window, handle)` / `meowDestroySharedContext(handle)`
     三个入口（每上下文自己的 surface；次级用 1×1 pbuffer、**且次级上的 `meowSwapBuffers` 直接忽略**）；
     shim 侧 `MeowContext.bridge_ctx` 携带桥句柄、**make-current 失败抛 `LWJGLException` 而不是假装成功**、
-    每线程记录"当前是哪个上下文"（`t_current_ctx`）。证据链与实机判据见
-    `notes/90-archive/analysis/launch/Forge-splash-崩溃根因与共享上下文修复.md`。
+    每线程记录"当前是哪个上下文"（`t_current_ctx`）。证据链与实机判据见本文 §6 第 17 条。
 
 18. **启动尺寸：首帧真实客户区必须发 `ConfigureNotify`（2026-12-27 修复）。** 原先 `meow_input.c` 对第一次读到的 surface 尺寸只 latch `g_last_w/g_last_h` 不发事件。MC 启动时用 `options.txt` 的 `overrideWidth/Height`（如 640×332）或自己的默认尺寸调用 `Display.setDisplayMode`，LWJGL2 便一直认为窗口是那个尺寸——在 1280×664 窗口里画面只画在左下角，手动 resize 一次才铺满。现 `nNextEvent` 在首次读到有效真实尺寸时也发 `ConfigureNotify`（`getPending` 同步计数），MC 首 tick 的 `Display.wasResized() → resize(w,h)` 即采用真实客户区；全屏仍由 DisplayMode 屏幕尺寸驱动（第 14 条）。不改 `options.txt`、不弹提醒。实机：1.12.2-OptiFine / 1.7.10 在 `overrideWidth:640/overrideHeight:332` 下启动即全窗口并进世界；现代 GLFW（1.20.1、Fabric 26.2）原本正常。当前件 sha256 `be9e894be9b57d32ffd470604d689bb4b237c796750d06760f367be37a3dca62`（323352 B）；该次改动后未重跑 3 次可复现校验。
 
@@ -199,7 +196,7 @@ Sys native 在 `DefaultSysImplementation`（`LinuxSysImplementation extends J2SE
 
 ## 8. 可复现性
 
-**规则**（[`可复现性标准.md`](../../../notes/50-engineering/可复现性标准.md)）：默认口径 = **同一受控环境**；声称"逐字节一致 / 可复现 / 已验证"前，必须**本次会话自己实跑**；
+**规则**：默认口径 = **同一受控环境**；声称"逐字节一致 / 可复现 / 已验证"前，必须**本次会话自己实跑**；
 可复现验证 = **≥2（建议 3）次独立 clean 重建 + `cmp` 逐字节比对 + 与当前随包/入账件逐字节一致**（见标准全文；不能只比哈希）。
 
 **一键校验**（base 脚本环境无关：源码树与 SDK 都由参数传入）：
@@ -211,7 +208,7 @@ sh tools/lwjgl2/verify_reproducible.sh --src <lwjgl2-src> --sdk-native <sdk-nati
 - **B（`--with-generator`，需 JDK、由人跑）**：快照 `src/generated`/`src/native/generated`/`src/hdrs-meow`
   → 重跑 `generate_sources.sh` → `diff -r`。
 
-**当次验证记录（2026-09-11；现行口径见 §8 / [`可复现性标准.md`](../../../notes/50-engineering/可复现性标准.md)）**：
+**当次验证记录（2026-09-11；现行口径见 §8）**：
 - `liblwjgl.so` **3 次干净重建逐字节一致**（`cmp` 通过），sha256
   `df8864669dfc1703598903ae29a9ab70a733f603e8a8600a715939209eb47b11`，322600 B；
 - **不嵌绝对路径、不嵌编译期时间戳**；与随包/装机件**同哈希**；
@@ -220,11 +217,11 @@ sh tools/lwjgl2/verify_reproducible.sh --src <lwjgl2-src> --sdk-native <sdk-nati
   `src/generated` **472 文件**、`src/native/generated` **222 文件**、`src/hdrs-meow` **25 文件** 全部
   `diff -r` **逐字节一致** ⇒ **当次全链（生成 → 编译 → 随包）一致**。
 
-**共享上下文改动后的单次构建记录（2026-09-29，agent 跑；非复现校验）**：
+**共享上下文改动后的单次构建记录（2026-09-29，agent 跑；非复现校验；以下 `93931548…` / `b6f9106c…` / `73ac4aa8…` 均为历史件，**不是**当前随包件）**：
 - 源码 = 加入"共享上下文"改动（§6 第 17 条）后的 `src-ohos`；命令同 §1 ③（SDK 取 §1「本机配方」）；
 - 结果：`compile: 178 translation units` → `exports: total=2287 opengl=2262 openal=20`、`NEEDED: libc.so`；
   产物 sha256 `93931548ac424bc57e1a28615d8ba613c3d3c714ca4e555955c87e26b28d6a8d`，323368 B（**此为"`nCreate` 形参契约修正前"的单次构建**）；
-- **★ `nCreate` 形参契约修正后重编（同日，2026-09-29）**：按上游真实契约 `nCreate(peer_handle, attribs, shared_context_handle)` 修正 shim 形参后重编 ⇒ 产物 sha256 `b6f9106c481a70b1db25ba26f502b80eec658d61f2393c96d97bb75ec1add6b9`，同样 **323,368 B** ⇒ **上一版（契约修正前）**。
-- **★ 契约修正后再对齐整族 JNI 形参口径后重编（同日，2026-09-29）**：`nReleaseCurrentContext` 第 1 实参是 peer handle（`peer_info_handle`）而非 context handle，另 `nMakeCurrent`/`nSetSwapInterval`/`nDestroy`/`nSwapBuffers`/`getDisplay` 形参名按上游 `LinuxContextImplementation.java` 对齐后重编 ⇒ 产物 sha256 **`73ac4aa87eae85c92955552258ac69f2b54df2a21a7f794ff390a9cbffede577`**，**323,336 B**；**该件 = 当前随包/装机件**（`libs/meowlwjgls/libs/arm64-v8a/liblwjgl.so`；见 `notes/30-supply-chain/assets-digests.txt` 的 v41 条）。契约修正前后差异与实机判据见 `notes/00-current/已知限制与待解.md` C11。
-- **本次只跑 1 次、未做 3 次干净重建的 `cmp` 校验** ⇒ 按上面的铁律**不得**称"可复现"。
-  需要复现结论时跑 `verify_reproducible.sh`（会覆盖本记录里的旧哈希口径：改动后哈希**必然**与 2026-09-11 那条不同）。
+- **★ `nCreate` 形参契约修正后重编（同日，2026-09-29；历史）**：按上游真实契约 `nCreate(peer_handle, attribs, shared_context_handle)` 修正 shim 形参后重编 ⇒ 产物 sha256 `b6f9106c481a70b1db25ba26f502b80eec658d61f2393c96d97bb75ec1add6b9`，同样 **323,368 B** ⇒ 已被下一版取代（历史）。
+- **★ 契约修正后再对齐整族 JNI 形参口径后重编（同日，2026-09-29；历史）**：`nReleaseCurrentContext` 第 1 实参是 peer handle（`peer_info_handle`）而非 context handle，另 `nMakeCurrent`/`nSetSwapInterval`/`nDestroy`/`nSwapBuffers`/`getDisplay` 形参名按上游 `LinuxContextImplementation.java` 对齐后重编 ⇒ 产物 sha256 **`73ac4aa87eae85c92955552258ac69f2b54df2a21a7f794ff390a9cbffede577`**，**323,336 B**；**当时随包/装机件**（2026-09-29；历史），已被 2026-12-27 初始客户区尺寸修复件 **`be9e894b…`（323,352 B，当前随包件，见第 18 条）** 取代。契约修正前后差异与实机判据见本文 §6 第 17 条。
+- **上述 2026-09-29 三次构建（`93931548…` / `b6f9106c…` / `73ac4aa8…`）均只跑 1 次、未做 3 次干净重建的 `cmp` 校验** ⇒ 按上面的铁律**不得**称"可复现"；当前随包件 `be9e894b…`（第 18 条）同样**未重跑 3× 可复现校验**。
+  需要复现结论时跑 `verify_reproducible.sh`（实测后按结果回写；不要沿用旧哈希口径：任何改动后哈希都会变化）。

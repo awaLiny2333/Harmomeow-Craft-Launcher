@@ -306,7 +306,7 @@ only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
   startup mouse mapping correct without resizing; shrink/grow/continuous-drag fills the
   window with no black band; mouse mapping stays correct; F11 fullscreen enter/exit no
   regression. Mechanism/root-cause archive:
-  `notes/20-design/render/sdl3/桥接-设计.md` §2.7–§2.8 and `notes/00-current/现状基线.md` §5 item 31.
+  `tools/sdl/README.md` §4c–§4e and `README.zh.md` support matrix.
 
 ## 4d. Previous artifact (2026-12-16) — EGL rebuild failure recovery
 
@@ -330,10 +330,10 @@ only (EGL/GL/Vulkan/hilog are resolved at run time), `ohos` driver present.
   no hilog exported; failure-path injection not run). Success still logs
   `ohos: shared EGL surface rebuilt old -> new`. 26.4 NeoForge and 1.20.6 Fabric runs on the
   new packages exited normally in their latest.log.
-- **Known residual (not fixed, C21).** On the 26.3 explicit-GL path, SDL's glthread drain may
-  fail to resolve `glFinish` because the GL guard exports only `glXGetProcAddress*` and SDL has
-  no `RTLD_DEFAULT` fallback; default Vulkan and 26.4 GL are unaffected. See notes
-  `已知限制与待解.md` §C21; user decided not to fix for now.
+- **Former residual (closed; no pending fix).** The earlier concern that SDL's glthread drain
+  on the 26.3 explicit-GL path might fail to resolve `glFinish` is not a defect: `libGLv4.so`
+  exports `glFinish` directly and both 26.3 and 26.4 OpenGLv4 paths resolve it; no fix is
+  pending.
 
 ## 4e. Current artifact (2026-12-24) — SDL 3.4.22 upgrade + 26.4 OpenGLv4 guard routing
 
@@ -376,7 +376,7 @@ Then clean the module build and redeploy (`hvigor` does not track `libs/` add/re
 ```sh
 rm -rf libs/{meowlwjgls,meowjre,meowjrelegacy,meowcraftlib}/build entry/build
 devecocli build --modules entry meowjre meowjrelegacy
-# 部署顺序见 notes/50-engineering/构建安装与设备.md §4.1：同版本先装两个 HSP，再装 entry HAP
+# 部署顺序：同版本先装两个 HSP，再装 entry HAP
 ```
 
 ## 6. Limitations / not provided
@@ -396,9 +396,9 @@ devecocli build --modules entry meowjre meowjrelegacy
   and the no-dialog alternative, the paste control, only exists in ArkTS UI).
 - **Opening links**: **implemented** (2026-09-21) — MC >= 26.3 calls `SDLMisc.SDL_OpenURL`,
   which `src/misc/ohos/SDL_sysurl.c` turns into a request file that the ArkTS side picks up
-  (see notes `20-design/launch/决策与不变量.md` §22.2). **MC <= 26.2 is not supported**: there MC
+  **MC <= 26.2 is not supported**: there MC
   bypasses every library and runs `xdg-open` itself through `Runtime.exec`, and OHOS exposes
-  no native "open a link / start another app" API (see `已知限制与待解.md` §H6).
+  no native "open a link / start another app" API.
 - **messagebox / tray**: not implemented by this driver.
 - **Vulkan**: implemented (2026-09-19). `SDL_Vulkan_LoadLibrary` takes the caller's
   library path, else `SDL_HINT_VULKAN_LIBRARY` (which `SDL_GetHint` reads from the
@@ -426,8 +426,7 @@ devecocli build --modules entry meowjre meowjrelegacy
   emits rate-limited `MeowSDL: BUTTON …`, `MeowSDL: MOTION src=… grabbing=…`
   and `MeowSDL: GRABMODE src=…` lines on stderr (same `[jre_stderr] MeowSDL:` channel;
   `SDL_Log` stays invisible on this platform) to pin down the menu→game warp jump (since
-  located in MC's own `MouseHandler.accumulatedDX/DY` and accepted — see notes
-  `00-current/已知限制与待解.md` §B7).
+  located in MC's own `MouseHandler.accumulatedDX/DY` and accepted).
   Reading: a `BUTTON down` immediately followed by `MOTION` from the same `src` marks that
   `src` as the suspect. A game-initiated warp no longer logs a `MOTION src=warp` (nothing
   moved): it prints a rate-limited (at most one per second, target-independent)
@@ -443,7 +442,7 @@ devecocli build --modules entry meowjre meowjrelegacy
 
 ## 7. Related
 
-- Design/plan: `notes/20-design/render/sdl3/桥接-设计.md`; retrospective archived at `notes/90-archive/analysis/render/SDL3适配-复盘.md`.
+- Design/plan: this README (§1–§2) and source comments under `src/video/ohos/`.
 - Research reports: `stuffs/research/sdl/reports/*.md` (incl. `vulkan-mc263.md`).
 - Upstream reference for OHOS (read-only; only on `main`, entering no 3.4.x release):
   `stuffs/research/sdl/upstream-openharmony/`.

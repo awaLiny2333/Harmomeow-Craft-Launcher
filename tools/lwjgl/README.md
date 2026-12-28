@@ -187,7 +187,7 @@ validated: against the generation a version declares it reports 0):
 
 ```sh
 python3 tools/lwjgl/mc_lwjgl_compat_check.py \
-  --jar stuffs/research/lwjgl_build-3.4.3/out/lwjgl.jar \
+  --jar stuffs/research/lwjgl_build-3.4.3-v6/out/lwjgl.jar \
   <path/to/.minecraft>/versions/<v>/<v>.jar ...
 ```
 
@@ -208,7 +208,7 @@ WS=<workspace>; SDK=<OHOS SDK native dir>      # e.g. SDK=$OHOS_SDK_NATIVE
 sh tools/lwjgl/build_libffi.sh --src "$WS/stuffs/research/libffi/libffi-3.8.3" \
     --sdk-native "$SDK" --out "$WS/stuffs/research/libffi/out-ohos"
 sh tools/lwjgl/build_lwjgl_jar.sh --version 3.4.3 \
-    --work "$WS/stuffs/research/lwjgl_build-3.4.3" \
+    --work "$WS/stuffs/research/lwjgl_build-3.4.3-v6" \
     --overlay tools/lwjgl/deltas/overlay --overlay tools/lwjgl/deltas/overlay-3.4.3
     # -> <work>/out/lwjgl.jar   (javac; you run it)
 sh tools/lwjgl/rebuild_for_meowcraft.sh 3.4.3        # build + install -> liblwjgl_343{,_opengl,_stb}.so (+ manifest)
@@ -340,5 +340,5 @@ Reproducibility caveats (verified 2026-09-10):
 - After changing `libs/meowlwjgls/libs/arm64-v8a/`, **clean the module build** before
   `devecocli build --modules entry meowjre` (hvigor does not track libs add/remove).
 
-Full analysis: `notes/20-design/lwjgl/LWJGL3世代管理-方案.md`, `notes/90-archive/analysis/lwjgl/LWJGL3单代收敛-决策依据.md`,
+Full analysis: git history and this README; reproducibility contract:
 `stuffs/research/lwjgl/REPRODUCE_CONTRACT_lwjgl_jar.md`.

@@ -114,9 +114,8 @@ and our build recipes, is in [`SOURCE-OFFER.md`](SOURCE-OFFER.md).
 ## 4. Provenance
 
 Per-artifact provenance (names, versions, tags/commits, digests, download URLs and
-whether each item is bundled) is recorded under
-[`../notes/30-supply-chain/`](../notes/30-supply-chain/) (`provenance-master.md`,
-`per-so-catalog.md`, `assets-digests.txt`).
+whether each item is bundled) is recorded in [`SOURCE-OFFER.md`](SOURCE-OFFER.md),
+[`tools/README.md`](tools/README.md), and the per-tool READMEs under `tools/`.
 
 ---
 

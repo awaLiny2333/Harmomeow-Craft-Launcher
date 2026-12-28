@@ -1,6 +1,6 @@
 # tools/devecocli — 设备 UI/游戏操作工具（非随包构建）
 
-> 给[设备操作测试指南](../../../notes/00-current/设备操作测试指南.md)用的辅助工具：`gameview.py` 直接调用 `hdc` 原语
+> 设备 UI / 游戏操作辅助工具：`gameview.py` 直接调用 `hdc` 原语
 > （WMS `hidumper`、`uitest dumpLayout`、`snapshot_display`、`uitest uiInput`、`hilog`、本地 `latest.log`），
 > 做窗口/布局查询、游戏截图裁剪与按钮候选、点击/按键/滑动、日志读取。
 > 依赖本机 `python3`、`hdc`、Pillow；**只有生成按钮候选时才需要** `opencv-python-headless` + `numpy`。不新增设备侧工具。

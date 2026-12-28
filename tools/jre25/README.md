@@ -215,6 +215,5 @@ OHOS 分体 patch（3 处）：
 
 ## 相关
 
-- notes：`90-archive/analysis/project/自研收编-总览与交接.md` §候选 C、`00-current/已知限制与待解.md` §D
 - 同族工具：`tools/freetype/`（`libfreetype.so`）；~~`tools/slim_jre_data.py`~~ **已废弃**（改用 `pack_jre_data.py` + `linux_slim_jre.sh`）
 - 主索引：`tools/README.md`

@@ -9,7 +9,7 @@
   <b>全流程在鸿蒙 PC 上编译并运行</b>
 </p>
 
-<p align="center"><em>HarmonyOS 2in1（PC） · ArkTS + 自研 C/C++ 桥 · Minecraft 1.6.x – 26.4</em></p>
+<p align="center"><em>HarmonyOS 2in1（PC） · ArkTS + 自研 C/C++ 桥 · Minecraft 1.6.x – 26.4.x</em></p>
 
 <p align="center"><b>中文</b> | <a href="README.md">English</a></p>
 
@@ -23,17 +23,17 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 
 ## 支持的游戏版本
 
-**Minecraft: Java Edition 1.6.x – 26.4**（至少保证原版）
+**Minecraft: Java Edition 1.6.x – 26.4.x**（当前上界 26.4.1；支持矩阵见下表）
 
 | 版本段 | 渲染路径 | 状态 |
 |---|---|---|
-| ≥ 26.3 | 自编 SDL3 + `ohos` 驱动（默认 Vulkan；可回退 GL） | ✅ |
+| ≥ 26.3（含 26.4.x） | 自编 SDL3 + `ohos` 驱动（默认 Vulkan；可回退 GL） | ✅ |
 | 26.2 | LWJGL 3.4.3 + 系统桌面 GL（Zink）；无桌面 GL 的设备（手机等）自动 Vulkan；GL4ES 不支持 | ✅ |
 | 1.17 – 26.1 | LWJGL 3.4.3 + 系统桌面 GL（Zink） / 无桌面 GL 设备走 gl4es core | ✅ |
 | 1.13 – 1.16.x | LWJGL 3.4.3 + gl4es（GLES）；2in1/tablet 自动档下 1.15.x/1.16.x 走系统桌面 GL（OpenGLv4 compat + `MEOW_GL_QUADS=1`） | ✅ |
 | 1.6.x – 1.12.2 | 自编 LWJGL2 + gl4es（GLES） | ✅ |
 
-完整的按后端兼容性矩阵（含 🟡 有条件 / ❔ 未逐项验证 / 🔴 不支持，以及自动档按设备分流）见 [版本支持边界.md](../notes/00-current/版本支持边界.md) 的「图形后端兼容性矩阵」。
+上表给出按版本段的渲染路径与状态；更细的已知边界见「已知限制」一节。
 
 ## 功能
 
@@ -72,7 +72,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 - **物理键盘 F 键**：F 行为可能会有一些问题，我们已经尽力优化 🤪。
 - **MC ≥ 26.2 的原生 Vulkan 后端**：KirinX90 的 Vulkan 驱动确实少报了几个 MC 需要的扩展；我们让它走自研 loader shim（`libmeowvulkan.so`），因此原生 Vulkan 后端基本可用。
 - **Vulkan 在 MC ≥ 26.3** 上为推荐（自动）默认档，2in1/tablet 可回退桌面 GL；无桌面 GL 设备自 26.2 起没有可用的 GL 回退（26.2 GL4ES 不可用；≥26.3 的 SDL3 路径接不上 GL4ES），原生 Vulkan 初始化失败时目前暂不回退。
-- **Iris + MC 26.4 + Vulkan**：受本机 GPU 缺少 `vertexPipelineStoresAndAtomics` 限制；2in1 会回退 GL，手机则没有可用的 GL 回退。
+- **Iris + MC 26.4 原生 Vulkan（F106）**：由 shim 的 SPIR-V 守卫虚拟化本机 GPU 缺失的 `vertexPipelineStoresAndAtomics`。默认设置的 BSL 等光影包可在 Vulkan 下渲染；真正从 vertex / tessellation / geometry 阶段写 storage 或发 atomic 的包或选项会被拒绝——Iris 预编译/管线失败（`-8`），MC 报渲染错误、保存存档后窗口冻结（需手动关闭；不会自动回退）。ComplementaryReimagined 被 Iris 在 Vulkan 下禁用（不支持 `RGBA8_SNORM` 渲染目标）；Bliss 在时间线等待（F69 等待）中丢设备（包/驱动问题，根因待定）；`MEOW_VK_VP_GUARD=0` 回到旧的 GL/Zink 回退行为。MC 26.3 上 Iris 1.11.6 + 有效光影包在 Vulkan 下于 RenderSystem 初始化期崩溃——26.3 请走 OpenGLv4。MC 26.2 + Vulkan 且无 Iris 可用。
 - **GL4ES** 覆盖 1.17–26.1（低版本 / 兼容路径）；26.2 起不支持（26.2 用 GL4ES 启动期崩溃；26.3+ 走 SDL3）。
 - **Mesa Zink** —— 鸿蒙 `libGLv4` 为 GL-on-Vulkan，偶发 20–70ms 尖刺，非应用层可解。
 - **我们安装并支持 Fabric、Forge（1.7 – 1.20.1）与 NeoForge（1.20.2+）**。这些范围之外的其它启动器装的实例（**其它版本的 Forge / NeoForge、Quilt / …**）会显示为「未知」，不保证能启动。
@@ -108,7 +108,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | 组件 | 版本 | 许可 | 随包 | 说明 |
 |---|---|---|---|---|
 | OpenJDK / JRE | 26.0.2.1（官方 glibc 件；二进制魔改 + 自编 `libjli`/`libjvm`） | GPL-2.0 + Classpath-Exception | ✅ | 运行时；**全自持（零黑箱）**——见 `tools/jre26/` |
-| OpenJDK / JRE（legacy） | 8u504-b01（Eclipse Adoptium Temurin 8，glibc；二进制魔改 + 自编 `libjli`/`libjvm`） | GPL-2.0 + Classpath-Exception | ✅ | **随包第二套 JRE（Java 8）**，服务 legacy 段（Forge ≤ 1.16）；**全自持（零黑箱）**——见 `tools/jre8/` |
+| OpenJDK / JRE（legacy） | 8u504-b01（Eclipse Adoptium Temurin 8，glibc；二进制魔改 + 自编 `libjli`/`libjvm`） | GPL-2.0 + Classpath-Exception | ✅ | **随包第二套 JRE（Java 8）**，服务 legacy 段——Forge ≤ 1.12.2（LaunchWrapper，强制 Java 8）与 Forge 1.13–1.16.x（ModLauncher/Mixin，偏好 Java 8）；**全自持（零黑箱）**——见 `tools/jre8/` |
 | LWJGL | 3.4.3 / 2.9.3 | BSD-3 | ✅ | **现代单代（3.4.3，含 3.4.x 兼容 shim）+ legacy LWJGL2**，按 MC 版本选代 |
 | OpenAL Soft | 1.24.3 | LGPL-2.0+ | ✅ | OHAudio 后端 |
 | FreeType | 2.15.0 | FTL | ✅ | 字体渲染 |
@@ -127,20 +127,22 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 
 **App 本体**：用 **DevEco** 打开本工程 → `devecocli build`（或 IDE Build）。**签名材料不入库**——请在 DevEco「Project Structure → Signing Configs → 自动签名」本地生成。
 
-**自编随包件（`tools/`）**：所有自编 / 魔改的第三方件都固化在 [`tools/`](tools/)，**路径全参数化、可脱离本工程复用；以“同环境逐字节可复现”为目标（口径见 [`可复现性标准.md`](../notes/50-engineering/可复现性标准.md)）**：
+**自编随包件（`tools/`）**：所有自编 / 魔改的第三方件都固化在 [`tools/`](tools/)，**路径全参数化、可脱离本工程复用；以“同环境逐字节可复现”为目标（口径见 [`tools/README.md`](tools/README.md) 的「native 可复现」一节）**：
 
 | 工具 | 产物 |
 |---|---|
 | [`tools/lwjgl/`](tools/lwjgl/) | LWJGL 现代单代 jar（3.4.3）+ 4 native（含 `liblwjgl_vma.so`）+ `libffi` + extras 组包 |
 | [`tools/lwjgl2/`](tools/lwjgl2/) | legacy LWJGL2 `liblwjgl.so`（MC 1.6–1.12） |
 | [`tools/jre26/`](tools/jre26/) | 随包 JRE 26 集（`libs/*.so` + `java.home` 数据镜像） |
-| [`tools/jre8/`](tools/jre8/) | **第二套**随包 JRE（legacy，Java 8），服务 Forge ≤ 1.16 |
+| [`tools/jre8/`](tools/jre8/) | **第二套**随包 JRE（legacy，Java 8），服务 Forge ≤ 1.12.2 与 Forge 1.13–1.16.x |
 | [`tools/jre25/`](tools/jre25/) | —（历史配方：JRE 25 时代；随包 JRE 已升级到 26，**勿用于当前随包**） |
 | [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
 
+> 非构建测试辅助（不随包）：8 个宿主回归套件、运行命令与边界见 [`tools/README.md`](tools/README.md) 的「测试与验证入口」；设备侧 UI 测试使用 [`tools/devecocli/`](tools/devecocli/)（`gameview.py`），须取得拥有者授权。
+
 - 总索引：[`tools/README.md`](tools/README.md)
-- 约定：**`javac` 必须由人在有 JDK 的 shell 执行**（hiShell 中的 DevEco Code 在 HarmonyOS 7.0.0.105 上尚不能正常使用 JVM）；native（CMake / 交叉编译）与 python 打包可脚本化。
-- **可复现性**：默认口径 = **同环境**（同源码 + 工具链/路径/环境指纹，详见 [`可复现性标准.md`](../notes/50-engineering/可复现性标准.md)）→ **逐字节可复现**；仅同 tag/SDK/路径不足以保证，跨机、换 SDK/路径不承诺。
+- 约定：**`javac` 必须由人在有 JDK 的 shell 执行**（hiShell 中的 DevEco Code 在 HarmonyOS 7.0.0.130 上尚不能正常使用 JVM）；native（CMake / 交叉编译）与 python 打包可脚本化。
+- **可复现性**：默认口径 = **同环境**（同源码 + 工具链/路径/环境指纹，详见 [`tools/README.md`](tools/README.md) 的「native 可复现」一节）→ **逐字节可复现**；仅同 tag/SDK/路径不足以保证，跨机、换 SDK/路径不承诺。
 - **部署顺序（3 个包）**：用 `devecocli build --modules entry meowjre meowjrelegacy` 构建；先装两个 JRE HSP（`meowjre`、`meowjrelegacy`），再装 `entry` HAP。`meowcraftlib` / `meowlwjgls` 是 HAR，编译期并入 HSP，不单独上机。不要只装 HAP：26.4 下可能留下旧 JRE HSP / 旧 JNA native，出现 `Loading JNA` 失败。**改 native 后需清模块 build 再重建 HSP**。同版本重装先 HSP 后 HAP；`versionCode` 递增时先 HAP 后 HSP。
 
 ## 许可证

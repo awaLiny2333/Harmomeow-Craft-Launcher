@@ -5,9 +5,9 @@ JRE，服务 **Forge ≤1.12.2（LaunchWrapper）+ 1.13–1.16（ModLauncher/Mix
 工序沿用 [`tools/jre26/`](../jre26/README.md)（同一套"魔改官方件 + 兼容层 + 自编 libjli/libjvm"的做法），
 差异逐条列在 §4。
 
-> 状态：**宿主侧工序已全部落地并自证通过**（shim / 自编 libjli / 组装 / 符号检查 / 打包 全绿，§3）。
-> 唯一待办的执行项是**容器里自编 libjvm**（§3.3，须拥有者跑）。状态单一事实源见
-> [`notes/00-current/现状基线.md`](../../../notes/00-current/现状基线.md)。
+> 状态：**已跑通并入包** —— 宿主侧工序（shim / 自编 `libjli` / 组装 / 符号检查 / 打包）与**容器自编 `libjvm`** 均已完成（§3）；
+> 25 so + 数据 tar 已随包（`libs/meowjrelegacy/libs/arm64-v8a/` + `rawfile/meow_jre_legacy.tar.gz`，digests 见 §3.4）。
+> 剩余仅可复现性口径（§5 第 3 条）。
 
 ## 0. 为什么是 Java 8（触发链，2026-09-28 实测）
 
@@ -99,9 +99,9 @@ JRE，服务 **Forge ≤1.12.2（LaunchWrapper）+ 1.13–1.16（ModLauncher/Mix
 关键事实：**官方 `rt.jar` 里 19898 个条目全部是 STORED（未压缩）** ⇒ gzip 有 **3.03×** 的压缩率
 （62.7 MiB → 20.7 MiB）。因此**不需要**做 rt.jar 裁剪（曾预估"必须裁"，实测推翻）：
 
-| | 第二套（JDK 8，dry-run 实测） | 现役 JRE 26 |
+| | 第二套（JDK 8，实测） | 现役 JRE 26 |
 |---|---|---|
-| el1 `.so` | 25 件 / **20 MB** | 30 件 / 33 MB |
+| el1 `.so` | 25 件 / **20 MB** | 29 件 / 33 MB |
 | 数据 tar（`pack_jre_data.py`） | **30.8 MiB** | 39.3 MiB |
 | 合计 | **≈51 MiB** | ≈72 MiB |
 
@@ -116,7 +116,7 @@ JRE，服务 **Forge ≤1.12.2（LaunchWrapper）+ 1.13–1.16（ModLauncher/Mix
   `lib/security/**`、`lib/ext/**`、**`lib/aarch64/jvm.cfg` 必须留**（`GetJREPath` 出来的 `jrepath` 要读它）。
 - `OHOS_DL_DIR` / `OHOS_JAVA_HOME` 语义与 jre26 **完全一致**（桥侧已参数化，无需改 native ABI）。
 
-- **id / HSP 模块 / rawfile 名都**版本中性**（禁塞 JRE 版本号，见 [`现状基线.md`](../../../notes/00-current/现状基线.md) §1）：
+- **id / HSP 模块 / rawfile 名都**版本中性**（禁塞 JRE 版本号）：
   id = `meow_jre_legacy`（本套）/ `meow_jre`（现代套）；rawfile = `<id>.tar.gz`；HSP 模块 = `meowjrelegacy` / `meowjre`。
   **本套的数据令牌 = `1.8.0_504-b01-r1`**（改数据必须同步升它；两边同值镜像：
   native `entry/src/main/cpp/meowassets/jre_launcher.h::kJreSpecs` ↔ ArkTS `common/data/JavaRuntime.ets::BUNDLED_RUNTIMES`）。
@@ -185,6 +185,8 @@ sh <SHARE>/.../tools/jre8/linux_env_snapshot.sh
 
 自编 `libjvm.so`（容器产物，收件前）：`3e0f16fc938916754a2320d3f6e8314f298351974694814d8089b05e90c4f8ec`（16,374,456 B）
 
+以下 25 件 `.so` 已随包于 `libs/meowjrelegacy/libs/arm64-v8a/`，数据 tar 已入 `entry/src/main/resources/rawfile/meow_jre_legacy.tar.gz`；逐件 sha256 见下表。
+
 | 文件（`stuffs/research/jdk8/out/`） | sha256 |
 |---|---|
 | `libc6.so`（自编兼容层） | `5d3ca113ec5455a9672f5d2ccd3e67d8ea86637762eba4006d09766a04807145` |
@@ -215,10 +217,10 @@ sh <SHARE>/.../tools/jre8/linux_env_snapshot.sh
 
 ## 5. 待办
 
-1. **（应用侧，下一步）** 多 JRE 骨架：`多JRE共存-方案.md` §4 的 P0/P1（`PurgeRetiredJreData` 白名单、令牌按 id、
-   `hspLibsDir(id)`、传参链）+ 新 `type:shared` 模块 **`meowjrelegacy`** + `JavaPolicy` 选择逻辑（Forge ≤1.16.999 → 本套）。
-   ⇒ 落到工程里 = 把本目录 `out/*.so` 铺进 `libs/meowjrelegacy/libs/arm64-v8a/`、把数据 tar 按 `<id>.tar.gz` 命名
-   （= `meow_jre_legacy.tar.gz`）放进 `entry/src/main/resources/rawfile/`（**模块名与 rawfile 名都版本中性**）。
-2. **（待验，真机）** ① 官方 8 件在 OHOS 上能否 `dlopen`/跑通；② `/proc/self/maps` 在 app 沙箱可读性
-   （HotSpot 8 的线程栈/`is_initial_thread` 路径会读它；对照已知：`/proc/cpuinfo` 被禁，oshi 才要覆盖件）。
-3. 复现性：JDK 8 是否认 `SOURCE_DATE_EPOCH` 未验（`MEOW_REUSE` 无关，跑 `linux_verify_jvm_repro.sh` 给结论，回写本文件）。
+1. **（已完成）应用侧多 JRE 骨架**：`meowjrelegacy` HSP（`type:shared`）、`JavaPolicy` 选择、按 id 的数据目录与令牌
+   （`1.8.0_504-b01-r1`）均已落地并入包；本目录 `out/*.so` 已铺进 `libs/meowjrelegacy/libs/arm64-v8a/`，
+   数据 tar 以版本中性名 `meow_jre_legacy.tar.gz` 入 `rawfile/`。
+2. **（已验，真机）** 官方 8 件在 OHOS 上可 `dlopen`/跑通：1.6.1 / 1.6.4 / 1.7.10 / 1.8.9 / 1.12.2 已实机可玩，
+   Forge 1.7.10 / 1.12.2-OptiFine 等 legacy 实例已实测。
+3. **复现性（未验）**：JDK 8 是否认 `SOURCE_DATE_EPOCH` 未验（`MEOW_REUSE` 无关）；本套当前**不声明**逐字节可复现。
+   需要时跑 `MEOW_REPRO_N=2 sh tools/jre8/linux_verify_jvm_repro.sh` 给结论并回写本文件与台账。

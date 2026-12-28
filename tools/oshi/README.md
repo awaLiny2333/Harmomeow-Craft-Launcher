@@ -2,9 +2,7 @@
 
 > **目的**：把 oshi（MC 用来读 CPU/内存/系统的库）改成能在鸿蒙沙箱下正确报出 CPU 型号与核数，
 > 并随 app 分发（不改用户 `.minecraft`）。
-> **设计与结论**（现象/根因/端到端数据流/版本调查表）见
-> [`../../../notes/40-adaptation/oshi-cpu-info.md`](../../../notes/40-adaptation/oshi-cpu-info.md)；
-> 本目录只放**可执行工具 + 资源来源说明**。
+> 本目录放**可执行工具 + 资源来源说明**；设计、现象/根因与版本调查见本文与脚本实现。
 
 ## 0. 一句话流程
 
@@ -222,8 +220,7 @@ sh Harmomeow-Craft-Launcher/tools/oshi/rebuild_common_for_meowcraft.sh 7.7.2
 `build_oshi_common_meow.sh` + `pack_overlay_jar.py`；四个路径参数 `--oshi-repo/--minecraft/--cache/--out`
 指向自己的目录，无需任何 Meowcraft 结构。
 
-**更新 MC 版本支持面**：`python3 tools/oshi/survey_oshi.py`，对比 `notes/00-current/版本支持边界.md`，
-补编缺的版本。
+**更新 MC 版本支持面**：`python3 tools/oshi/survey_oshi.py`，对比仓库 README 的支持矩阵，补编缺的版本。
 
 **排查编译错误**：多为 JNA 签名冲突 → 确认脚本从 tag 的 pom 读到的 `jna.version` 正确，
 或删 `ref/jna-cache/<版本>` 重下。
@@ -238,6 +235,5 @@ sh Harmomeow-Craft-Launcher/tools/oshi/rebuild_common_for_meowcraft.sh 7.7.2
 
 ## 7. 相关
 
-- 设计与根因：[`notes/40-adaptation/oshi-cpu-info.md`](../../../notes/40-adaptation/oshi-cpu-info.md)
-- 依赖溯源：[`notes/30-supply-chain/`](../../../notes/30-supply-chain/)
-- 历史（patchjna，已归档）：[`notes/90-archive/analysis/supply-chain/supply-chain-retired/patchjna-agent.md`](../../../notes/90-archive/analysis/supply-chain/supply-chain-retired/patchjna-agent.md)
+- 工具总索引：[`tools/README.md`](../README.md)
+- 本目录：`tools/oshi/`（构建/打包脚本与资源来源说明）。

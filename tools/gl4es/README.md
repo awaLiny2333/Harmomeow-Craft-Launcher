@@ -1,10 +1,10 @@
 # tools/gl4es/ — 自编 OHOS gl4es（≤1.16/legacy FPE + 1.17–26.1 GL3 core）
 
-> **当前 GL4ES 支持范围**：≤1.16/legacy 走 FPE；**1.17–26.1 走 GL3 core**（26.1 / 26.1.2 用户实机可玩）；**26.2 不支持**（用户实测启动期 Render 线程 SIGSEGV，未进入世界）；26.2 走桌面 GL / 可选 Vulkan，≥26.3 自动档默认 Vulkan。详见 `notes/00-current/已知限制与待解.md` §C19、`notes/00-current/现状基线.md` §5 第 26 条。
+> **当前 GL4ES 支持范围**：≤1.16/legacy 走 FPE；**1.17–26.1 走 GL3 core**（26.1 / 26.1.2 用户实机可玩）；**26.2 不支持**（用户实测启动期 Render 线程 SIGSEGV，未进入世界）；26.2 走桌面 GL / 可选 Vulkan，≥26.3 自动档默认 Vulkan。
 
 上游：**ptitSeb/gl4es**（MIT）。用途：给 **MC ≤1.16**（用固定管线 GL；`RendererPolicy` 对所有 `<1.17` 生效）提供
 "桌面 GL 1.x/2.x → 原生 OpenGL ES" 的固定管线翻译层，绕开系统 `libGLv4.so`（Mesa Zink）
-compat 路径的渲染错乱。详见 `notes/20-design/render/gl4es/legacy渲染-方案.md`。
+compat 路径的渲染错乱。FPE/core 的分流条件见 `entry/src/main/ets/common/data/RendererPolicy.ets`。
 
 > 同一 `libgl4es.so` 也是 **MC 1.6.x–1.12.2**（`tools/lwjgl2/` 的 LWJGL2 legacy 路径）的 GL 提供者：
 > LWJGL2 native 的 `extgl` 经 `MEOW_LWJGL2_GL`（默认 `libgl4es.so`）取址，见 `tools/lwjgl2/README.md` §3。
@@ -14,7 +14,7 @@ compat 路径的渲染错乱。详见 `notes/20-design/render/gl4es/legacy渲染
 > （GL 3.2/3.3 → 原生 GLES 3.2）。core 路径的着色器翻译在**运行期 `dlopen`** 与 `libgl4es.so` **同目录**的
 > `libshaderc.so` + `libspirv-cross.so`（随包在 `meowjre` HSP 的 `libs/arm64/`，两者都已登记进
 > `natives.manifest`；自编配方见 `tools/shaderc/`）⇒ `libgl4es.so` 自身 `DT_NEEDED` 仍仅 `libc.so`。
-> 需要新增"ES 非法用法"规则时的落点与清单见 `notes/20-design/render/gl4es/GL33到GLES32后端-方案.md` §3（入口映射）/ §6（错误修面）。
+> 需要新增"ES 非法用法"规则时：改 core 入口映射/错误修面，并同步 `tools/glv4/` 宿主回归。
 > 不使用已归档的 `ref/NG-GL4ES` fork（它是黑盒 `libng_gl4es.so` 的出处）。
 
 ## 产物
@@ -69,9 +69,8 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 ## Meowcraft delta：固定管线雾（2026-09-29，**已落地**）
 
-> 背景与全部取证：[`notes/90-archive/analysis/render/gl4es固定管线雾-取证与修复.md`](../../../notes/90-archive/analysis/render/gl4es固定管线雾-取证与修复.md)。
 > 触发场景：**MC 1.7.10 + OptiFine「Fog: Fast」**（显示列表画区块 + 逐区块改雾）⇒ 世界全透明/零碎面片。
-> 状态口径（与 `notes/00-current/已知限制与待解.md` **C12** 一致）：**根因定案 + 已收敛为默认兜底**（该定稿产物 `5c01567d…`，tag `2026-09-29-fogfix-reentrant`；**其后随包件已换成上下文隔离版 `ea15f779…`**，见下节）＝**已落地**；**定稿件**已做同 SDK + 同构建路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-09-29 实测），本轮各**中间变体**只构建过一次。
+> 状态口径：**根因定案 + 已收敛为默认兜底**（该定稿产物 `5c01567d…`，tag `2026-09-29-fogfix-reentrant`；**其后随包件在当时换成上下文隔离版 `ea15f779…`**（历史；当前见文末 mcrenderer 节），见下节）＝**已落地**；**定稿件**已做同 SDK + 同构建路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-09-29 实测），本轮各**中间变体**只构建过一次。
 
 **新增被 delta 覆盖的文件**（覆盖式，非打补丁 ⇒ 上游改动需手工合并）：
 
@@ -86,7 +85,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 | env | 作用 |
 |---|---|
-| **`MEOW_FOG_FORCE_RADIAL`** | **默认开**（显式 `=0` 关）：把 `GL_FOG_DISTANCE_MODE_NV` 一律按 `GL_EYE_RADIAL_NV` 处理。**依据**：本栈"平面雾变体"渲染坏（几何撕裂）、径向变体正常，而两者只差这个距离模式；实机开启后 OptiFine `Fog: Fast` 画面正常。**E1 判别实验**（曾有的 `MEOW_FOG_FORCE_PLANE=1`：全场景只用平面单变体）实机**仍坏且更稀疏** ⇒ 坏的是**平面变体自身**，不是两变体共存；该开关**已移除**。详见笔记 §"判别实验的结果"。**覆盖范围（2026-09-29 补，已读代码核实）**：该改写只作用于能到达 delta `gl4es_glFogfv()` 钩子的三条路径 —— `glFogfv` / `glFogf` / `glFogi`（`glFogi` 经 `gl4es_glFogi`→`gl4es_glFogf`→`gl4es_glFogfv`，见 `ref/gl4es/src/gl/wrap/gl4eswraps.c:26-28`）。**`glFogiv` 不在覆盖内，且这属文档遗漏而非缺陷**：上游 `gl4es_glFogiv()` 的 `switch(pname)`（同文件 `:29-49`）根本没有 `GL_FOG_DISTANCE_MODE_NV` 分支（只转发 `DENSITY/START/END/MODE/INDEX/COORD_SRC`→`glFogf`、`COLOR`→`glFogfv`）⇒ 距离模式经 `glFogiv` 传入时**早在上游就被丢弃**；FPE 侧 `fpe_glFogfv()`（`deltas/glcore/src/gl/fpe.c:977-1003`）同样只处理 `GL_FOG_MODE` / `GL_FOG_COORDINATE_SOURCE` / `GL_FOG_DISTANCE_MODE_NV` 三个 pname |
+| **`MEOW_FOG_FORCE_RADIAL`** | **默认开**（显式 `=0` 关）：把 `GL_FOG_DISTANCE_MODE_NV` 一律按 `GL_EYE_RADIAL_NV` 处理。**依据**：本栈"平面雾变体"渲染坏（几何撕裂）、径向变体正常，而两者只差这个距离模式；实机开启后 OptiFine `Fog: Fast` 画面正常。**E1 判别实验**（曾有的 `MEOW_FOG_FORCE_PLANE=1`：全场景只用平面单变体）实机**仍坏且更稀疏** ⇒ 坏的是**平面变体自身**，不是两变体共存；该开关**已移除**。详见笔记 §"判别实验的结果"。**覆盖范围（2026-09-29 补，已读代码核实）**：该改写只作用于能到达 delta `gl4es_glFogfv()` 钩子的三条路径 —— `glFogfv` / `glFogf` / `glFogi`（`glFogi` 经 `gl4es_glFogi`→`gl4es_glFogf`→`gl4es_glFogfv`，见 `ref/gl4es/src/gl/wrap/gl4eswraps.c:26-28`）。**`glFogiv` 不在覆盖内，且这属文档遗漏而非缺陷**：上游 `gl4es_glFogiv()` 的 `switch(pname)`（同文件 `:29-49`）根本没有 `GL_FOG_DISTANCE_MODE_NV` 分支（只转发 `DENSITY/START/END/MODE/INDEX/COORD_SRC`→`glFogf`、`COLOR`→`glFogfv`）⇒ 距离模式经 `glFogiv` 传入时**早在上游就被丢弃**；FPE 侧 `fpe_glFogfv()`（`deltas/glcore/src/gl/fpe.c:1021-1049`）同样只处理 `GL_FOG_MODE` / `GL_FOG_COORDINATE_SOURCE` / `GL_FOG_DISTANCE_MODE_NV` 三个 pname |
 | `MEOW_FOG_TRACE=1` | 打印每次雾**状态变化**的实际值（`MODE/START/END/DENSITY/COLOR/COORD_SRC/DISTANCE_MODE_NV`），上限 4000 条；`[fogtrace-list]` 另记**显示列表编译期**的雾调用 |
 | `MEOW_FPE_TRACE=1` | 每次 FPE 绘制打 `[fpetrace]`（含变体位与雾值；**只记开了雾的绘制**）+ `[fogshader]`（每个变体一次：真正编译进 GPU 的雾相关 shader 行）+ `[fogreadback]`（把雾 uniform 从 GL **回读**与 `glstate` 比对，上限 600）+ `[fpeattr]`（程序属性 location 与 VAO 顶点指针/步长；属性名按 gl4es 自己的 `builtin_attrib[]` 反查，见下） |
 | `MEOW_FOG_NO_NV_DISTANCE=1` | 反向开关：忽略距离模式设置、保持默认平面 ⇒ **可用来复现原 bug**（不是"有效二分"，见笔记 §1②） |
@@ -99,18 +98,18 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 **已删除的机制（2026-09-29）**："雾变化 / 列表回放时推送 FPE 雾 uniform"（`fpe_UploadFogUniforms()` + `meow_fpe_fog_push()` + `MEOW_FOG_FIX` 开关）。**当初为何存在 / 为何丢弃**：见 `deltas/glcore/src/gl/fog.c` 顶部与该文件同段的完整留档（① 前提错：列表回放本就走 `realize_glenv()`；② 本身有害：`GoUniformfv` 不绑定程序、会把值写进别的程序；③ 判别实验 E2 判定它既非真凶也无疗效）。
 
-**产物（固定管线雾定稿件；现已被下节「每 EGL 上下文隔离」版取代）**：`stuffs/research/gl4es/out-fogfix-reentrant/libgl4es.so`，sha256 `5c01567dd9f0155ef2dbd8de3c9867ed63c92c7aa4617dbf543c5b5af1c80e61`，**1,259,800 B**（tag `2026-09-29-fogfix-reentrant`；`FORCE_RADIAL` 默认开、`FORCE_PLANE` 已除、推送已整段删除；本轮把强制距离模式用的改写缓冲由 `static GLfloat s_forceMode[4]` 改为**每次调用的栈上副本** ⇒ 该函数恢复可重入）⇒ 曾装到 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` + `natives.manifest`（哈希同上，已核）。**上一版随包件** `87fc358b…`（1,260,408 B，tag `2026-09-29-cleanup`，产物 `stuffs/research/gl4es/out-fogfallback/libgl4es.so`）被本次取代。**该节时随包件 = 「显示列表 id 撞号」修复版 + 收尾加固 `993672d9…`（1,292,568 B，tag `2026-10-01-ctxlistid2`；其前为撞号修复版 `444bc805…`，再前为上下文隔离版 tls3 `35a81e4c…`）；其后 v49→v50，当前见文末 v50 节。**
+**产物（固定管线雾定稿件；现已被下节「每 EGL 上下文隔离」版取代）**：`stuffs/research/gl4es/out-fogfix-reentrant/libgl4es.so`，sha256 `5c01567dd9f0155ef2dbd8de3c9867ed63c92c7aa4617dbf543c5b5af1c80e61`，**1,259,800 B**（tag `2026-09-29-fogfix-reentrant`；`FORCE_RADIAL` 默认开、`FORCE_PLANE` 已除、推送已整段删除；本轮把强制距离模式用的改写缓冲由 `static GLfloat s_forceMode[4]` 改为**每次调用的栈上副本** ⇒ 该函数恢复可重入）⇒ 曾装到 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` + `natives.manifest`（哈希同上，已核）。**上一版随包件** `87fc358b…`（1,260,408 B，tag `2026-09-29-cleanup`，产物 `stuffs/research/gl4es/out-fogfallback/libgl4es.so`）被本次取代。**该节时随包件 = 「显示列表 id 撞号」修复版 + 收尾加固 `993672d9…`（1,292,568 B，tag `2026-10-01-ctxlistid2`；其前为撞号修复版 `444bc805…`，再前为上下文隔离版 tls3 `35a81e4c…`）；其后 v49→v50 与 PR #9/#10；当前见文末「FPE `GL_RENDERER` 品牌化」节。**
 （本轮迭代过的中间件原样保留在工作区 `stuffs/research/gl4es/` 下：`fogtrace`/`fogfix`(v1 有绑定 bug)/`fogfix2`/`fogfix3`/`fogfix4`/`fpetrace`/`fpetrace2`/`fogreadback`/`fogshader`/`fogshader2`/`fpeattr`/`fogradial`；各自的 sha256 见笔记。重建：`sh tools/gl4es/rebuild_for_meowcraft.sh --delta tools/gl4es/deltas/glcore`。）
 
-> ⚠️ **与上文 r16 基准的关系**：上文 `f96d54a5…`（1,255,704 B）是**加雾改动之前**的基准；其后随包件换成雾兜底版 `5c01567d…`（1,259,800 B，§产物），再换成**上下文隔离版**（tls `f5c2d61f…` → tls2 `ea15f779…` → tls3 `35a81e4c…`，均 1,292,568 B，下节）⇒ 再换成**「显示列表 id 撞号」修复版**（`444bc805…`，1,292,568 B）⇒ 再换成**其收尾加固版**（`993672d9…`，1,292,568 B，tag `2026-10-01-ctxlistid2`，见文末新增节）⇒ **该节时随包件 = `993672d9…`**（其后 v49/v50；当前见文末 v50 节）。
+> ⚠️ **与上文 r16 基准的关系**：上文 `f96d54a5…`（1,255,704 B）是**加雾改动之前**的基准；其后随包件换成雾兜底版 `5c01567d…`（1,259,800 B，§产物），再换成**上下文隔离版**（tls `f5c2d61f…` → tls2 `ea15f779…` → tls3 `35a81e4c…`，均 1,292,568 B，下节）⇒ 再换成**「显示列表 id 撞号」修复版**（`444bc805…`，1,292,568 B）⇒ 再换成**其收尾加固版**（`993672d9…`，1,292,568 B，tag `2026-10-01-ctxlistid2`，见文末新增节）⇒ **该节时随包件 = `993672d9…`**（其后 v49/v50 与 PR #9/#10；当前见文末「FPE `GL_RENDERER` 品牌化」节）。
 > ✅ **复现校验（2026-09-29 实测）**：**定稿件**在同 SDK + 同构建路径下 **2× 干净重建 + `cmp` 逐字节一致**（脚本每次自 `rm -rf <build>` 并重拷源码副本）⇒ **同路径可复现**成立；**跨路径不可**（RelWithDebInfo 把源路径编进 debug/`.comment` 面）。本轮各**中间**变体只构建过一次。
-> **已知未决**：**平面变体自身为何坏**（shader/驱动层）**仍未查** ⇒ 现以 `MEOW_FOG_FORCE_RADIAL`（默认开）作**可逆兜底**；深挖候选手段见笔记 §"判别实验的结果"。
+> **已知未决**：**平面变体自身为何坏**（shader/驱动层）**仍未查** ⇒ 现以 `MEOW_FOG_FORCE_RADIAL`（默认开）作**可逆兜底**；深挖候选见本节判别实验记录。
 
-## Meowcraft delta：每 EGL 上下文隔离 glstate（2026-09-29；状态见 `notes/00-current/现状基线.md` §5 第 26 条）
+## Meowcraft delta：每 EGL 上下文隔离 glstate（2026-09-29）
 
-> 背景/取证：[`notes/90-archive/analysis/launch/Forge-splash-崩溃根因与共享上下文修复.md`](../../../notes/90-archive/analysis/launch/Forge-splash-崩溃根因与共享上下文修复.md) §5.3 与 [`notes/00-current/已知限制与待解.md`](../../../notes/00-current/已知限制与待解.md) **C11**。
+> 背景/取证见本节与 `meowctx.c` 注释。
 > 目的：FML 1.7.10 控制台 splash 在**两个线程上各跑一个 EGL 上下文**（splash 线程 = 主上下文；主线程 = 共享上下文，整个加载期重叠）而 gl4es 只有一个进程级 `glstate` ⇒ 数据竞争 ⇒ 原生崩溃。修法是**把 glstate 变成线程局部 + 按 EGL 上下文绑定**（上游 `glx.c` 的 per-context 机制在我们 NOX11+NOEGL 的构建里根本不会被调用）。
-> **2026-09-29 23:26 实机（FML splash 打开）**：跑至干净退出，日志见 `[meow-ctx] … (root)` + `… (shared child of root)`、桥 `gl4es: per-context state hook active`、零 `rethrow signo(11)`/厂商 trap/EGL 错误。**逐版本/逐设备口径以 `现状基线.md` §5 第 26 条为准**（本页不复述）。
+> **2026-09-29 23:26 实机（FML splash 打开）**：跑至干净退出，日志见 `[meow-ctx] … (root)` + `… (shared child of root)`、桥 `gl4es: per-context state hook active`、零 `rethrow signo(11)`/厂商 trap/EGL 错误。**逐版本/逐设备口径见 `README.zh.md` 支持矩阵与「已知限制」**。
 
 **新增/覆盖的文件**（覆盖式，非打补丁 ⇒ 上游改动需手工合并）：
 
@@ -122,7 +121,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 | `deltas/glcore/src/gl/meowctx.h`（**新文件**） | 上述三个导出（`-fvisibility=hidden` ⇒ 必须 `EXPORT`，桥用 dlsym 取） |
 | `deltas/glcore/src/CMakeLists.txt` | 把 `gl/meowctx.c` / `gl/meowctx.h` 加进 `GL_SRC`/`GL_H` |
 
-**桥侧调用点**（`libs/meowcraftlib/.../meowcraftbridge/egl_gl.c`）：每次成功的 `eglMakeCurrent` 之后通知 gl4es —— 主上下文（`egl_bind`）、共享上下文（`meowMakeCurrentFor` 次级分支）、以及 release/销毁（`EGL_NO_CONTEXT`；销毁时另调 `meow_gl4es_forget`，**进程退出时 `meowTerminate` 对 primary 也调 `meow_gl4es_forget`**）。符号用 `dlsym` 解析（**不加链接期依赖**）；旧 `libgl4es.so` 缺符号时打**一条**英文日志并永久降级（不崩）。**新硬门（2026-09-30 改三态，M-1）**：hook 可用性判定为 `UNKNOWN`/`ABSENT`/`PRESENT`，解析**不再依赖**"已发生过一次成功 `eglMakeCurrent`"——`egl_ensure_context()` 的 gl4es(FPE) 分支在**建上下文时**即 `gl4es_ctx_hook_state()`（dlopen + dlsym，安全于 `initialize_gl4es()` 之前），且 `meowCreateSharedContext` 在判定前先强制解析（`UNKNOWN` 也先尝试），只有 `PRESENT` 才放行共享上下文：`ABSENT`（旧件）打 `shared ctx refused: per-context gl4es state hook ABSENT from the loaded libgl4es.so (hook-less/foreign build) - FML 1.7.10 will fail at SplashProgress.java:199`，`UNKNOWN`（库都加载不出）打 `shared ctx refused: per-context gl4es state hook UNRESOLVED (libgl4es.so could not be loaded to resolve it) - …`，二者都**无条件拒绝** —— 与 `MEOW_ALLOW_SHARED_CTX` 策略正交（见 `运行时环境变量.md` §1）。
+**桥侧调用点**（`libs/meowcraftlib/.../meowcraftbridge/egl_gl.c`）：每次成功的 `eglMakeCurrent` 之后通知 gl4es —— 主上下文（`egl_bind`）、共享上下文（`meowMakeCurrentFor` 次级分支）、以及 release/销毁（`EGL_NO_CONTEXT`；销毁时另调 `meow_gl4es_forget`，**进程退出时 `meowTerminate` 对 primary 也调 `meow_gl4es_forget`**）。符号用 `dlsym` 解析（**不加链接期依赖**）；旧 `libgl4es.so` 缺符号时打**一条**英文日志并永久降级（不崩）。**新硬门（2026-09-30 改三态，M-1）**：hook 可用性判定为 `UNKNOWN`/`ABSENT`/`PRESENT`，解析**不再依赖**"已发生过一次成功 `eglMakeCurrent`"——`egl_ensure_context()` 的 gl4es(FPE) 分支在**建上下文时**即 `gl4es_ctx_hook_state()`（dlopen + dlsym，安全于 `initialize_gl4es()` 之前），且 `meowCreateSharedContext` 在判定前先强制解析（`UNKNOWN` 也先尝试），只有 `PRESENT` 才放行共享上下文：`ABSENT`（旧件）打 `shared ctx refused: per-context gl4es state hook ABSENT from the loaded libgl4es.so (hook-less/foreign build) - FML 1.7.10 will fail at SplashProgress.java:199`，`UNKNOWN`（库都加载不出）打 `shared ctx refused: per-context gl4es state hook UNRESOLVED (libgl4es.so could not be loaded to resolve it) - …`，二者都**无条件拒绝** —— 与 `MEOW_ALLOW_SHARED_CTX` 策略正交（见 `tools/gl4es/README.md` §环境开关 与 `entry/.../GameLauncher.ets` 的 `MEOW_ALLOW_SHARED_CTX` 说明）。
 
 **运行期自证日志**（用来证明设备上跑的是这一版、隔离已生效）：
 - `[meow-ctx] build=2026-09-30-ctxiso-tls3 tls=1 registry=on`（首次绑定）
@@ -133,11 +132,11 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 
 **TLS 说明**：OHOS 的 clang 默认走**模拟 TLS**（`__emutls_*`，运行时自带、**不新增 DT_NEEDED**；已用 SDK clang 静态核过 `__emutls_get_address` 会被链进 .so）。`__thread` 每次访问是一次 `__emutls_get_address` 调用 ⇒ 若实机看到明显掉帧，需评估 TLS 模型或每线程缓存。
 
-> ✅ **digest 已定（本版 tls3；现已被文末「显示列表 id 撞号」版取代）**：sha256 `35a81e4c67c29dfe515eb56ac77a2280108876fd3274e23140b9202ad4a44ad2`，1,292,568 B（tag `2026-09-30-ctxiso-tls3`）；曾装到 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` + `natives.manifest`（tag `common`），并同步 `notes/30-supply-chain/{assets-digests.txt,per-so-catalog.md}`（v44）。本件（tls3）相对上一随包件（tls2 `ea15f779…`）只加了一条 **M-2 观测 warn**（root 被遗忘而仍有子存活；纯日志 + 注释，**共享语义不变**、不做引用计数），**无新开关**；同 SDK + 同构建路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-09-30 实测）。**该节时随包件 = `993672d9…`（tag `2026-10-01-ctxlistid2`）；其后 v49/v50，当前见文末 v50 节。**
+> ✅ **digest 已定（本版 tls3；现已被文末「显示列表 id 撞号」版取代）**：sha256 `35a81e4c67c29dfe515eb56ac77a2280108876fd3274e23140b9202ad4a44ad2`，1,292,568 B（tag `2026-09-30-ctxiso-tls3`）；曾装到 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` + `natives.manifest`（tag `common`）。本件（tls3）相对上一随包件（tls2 `ea15f779…`）只加了一条 **M-2 观测 warn**（root 被遗忘而仍有子存活；纯日志 + 注释，**共享语义不变**、不做引用计数），**无新开关**；同 SDK + 同构建路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-09-30 实测）。**该节时随包件 = `993672d9…`（tag `2026-10-01-ctxlistid2`）；其后 v49/v50 与 PR #9/#10；当前见文末「FPE `GL_RENDERER` 品牌化」节。**
 > 🧪 **构建脚本自检（2026-09-30）**：`build_gl4es_meow.sh` 现打印 `delta-content-sha256`（delta 树内容摘要 = 排序后的 路径+字节 摘要），并在末尾与 `artifact-sha256` **并列**输出，另支持 `--expect-digest H`（或 `$MEOW_GL4ES_EXPECT_DIGEST`）断言产物哈希 ⇒ 防"改了 delta 忘重打/重装 .so"。本次 `delta-content-sha256` = `f449b7791cea1407f2bd76de9d63d39f99bcad04db54149080a725c62acc4f58`。
-> ⚠️ **本轮未做（后续项）**：**共享对象表**（`texture.list`/`buffers`/`glsl`/`headlists`/`fpe_cache`/fbo/sampler/query 表）的并发加固。两个上下文按 EGL 语义**共享**这些 khash 表（`NewGLState(根)` 拷指针），而两个线程会并发改它们 ⇒ 仍有**概率性**风险。**不是"加个叶锁"就能了事**：显示列表的 `glEndList` 会 `free_renderlist(kh_value(...))`、`glCallList` 又会遍历它（释放/遍历交叉 ⇒ 需要**引用计数**），而纹理/程序表的 get-create-delete 也不是单次原子操作；且这些改动散落在 `gl4es.c`/`texture.c`/`texture_params.c`/`program.c`/`shader.c`/`fpe_cache.c`/`framebuffers.c`… 十余个大文件里 —— 覆盖式 delta 的维护代价很大。**本隔离已实机验证消掉该崩溃（2026-09-29 23:26）**；若后续仍出现概率性崩溃，再取 `faultlog` 原生栈决定要不要做引用计数。（**v48 进展（2026-10-01）**：`headlists` 的 `glGenLists()` **扫描+插入**已套 `glgenlists_lock`、`drawing.c` 的三处 QUADS 索引缓存已补齐叶锁；**其余表仍未做**，见文末 v48 节与 `notes/00-current/已知限制与待解.md` §C。）
+> ⚠️ **本轮未做（后续项）**：**共享对象表**（`texture.list`/`buffers`/`glsl`/`headlists`/`fpe_cache`/fbo/sampler/query 表）的并发加固。两个上下文按 EGL 语义**共享**这些 khash 表（`NewGLState(根)` 拷指针），而两个线程会并发改它们 ⇒ 仍有**概率性**风险。**不是"加个叶锁"就能了事**：显示列表的 `glEndList` 会 `free_renderlist(kh_value(...))`、`glCallList` 又会遍历它（释放/遍历交叉 ⇒ 需要**引用计数**），而纹理/程序表的 get-create-delete 也不是单次原子操作；且这些改动散落在 `gl4es.c`/`texture.c`/`texture_params.c`/`program.c`/`shader.c`/`fpe_cache.c`/`framebuffers.c`… 十余个大文件里 —— 覆盖式 delta 的维护代价很大。**本隔离已实机验证消掉该崩溃（2026-09-29 23:26）**；若后续仍出现概率性崩溃，再取 `faultlog` 原生栈决定要不要做引用计数。（**v48 进展（2026-10-01）**：`headlists` 的 `glGenLists()` **扫描+插入**已套 `glgenlists_lock`、`drawing.c` 的三处 QUADS 索引缓存已补齐叶锁；**其余表仍未做**，见文末 v48 节。）
 
-## Meowcraft delta：显示列表 id 撞号（双 GL 上下文）（2026-10-01；状态见 `notes/00-current/现状基线.md` §5 第 26 条）
+## Meowcraft delta：显示列表 id 撞号（双 GL 上下文）（2026-10-01）
 
 > 背景与全部取证：工作区根 `stuffs/research/optifine-legacy-render/CTX-LIST-ROOTCAUSE.md` 与 `ENTITY-ARRAYS.md`。
 > **症状**：**实体部件被拉成巨大错边形 / 部件缺失 / 错色块 / 第一人称手消失**，且**FML splash 结束后仍坏**（⇒ 不是 splash 自身的问题）。
@@ -159,7 +158,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 - 产物 = `stuffs/research/gl4es/out/libgl4es.so`，sha256 `993672d9659135cf24d259beda00bf264b025c6ab6204d3ca610628611a45562`，**1,292,568 B**；`delta-content-sha256` = `c8c21d68637079b63c6db9298fed3bb35e45295cf308ec571048e9c354a5111a`（上一版 `7a015405…`）。
 - **同 SDK + 同构建路径 2× 干净重建 + 哈希一致（本次实测）**；`strings` 自证产物内含 `2026-10-01-ctxlistid2`。已装到 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` + `natives.manifest`（tag `common`）。
 - **实机验收：已验证（2026-10-01）**：用户导出日志 `Harmomeow-Craft-Launcher/.logs/This PC-1790866511-hilog.txt` 实测 `[meow-gl4es] build=2026-10-01-ctxlistid2` ✓、**`shared ctx created` 出现**（FML splash 第二上下文开着 ⇒ 修复在病态条件下成立）✓、无 `CROSS-CTX`、`lockCursor rc=0` ×8 无失败 ✓、四症状（天上巨三角/错色块/缺胳膊少腿/第一人称手）用户实机确认正常 ✓。
-> ⚠️ 仍未做（承接上节后续项）：**共享对象表并发加固**仍未做 —— 本轮（v48）除给 `glGenLists()` 的**扫描+插入**套了文件级 `glgenlists_lock`、并给 `drawing.c` 的三处 QUADS 索引缓存补齐叶锁外，**其余跨上下文共享表（textures / fpe_cache / glsl / buffers / fbo / samplers / queries）仍无锁**，`headlists` 的**释放 / 遍历交叉需引用计数**、`renderlist` 的 `vbo_array`/`vbo_indices`/`ind_lines`/`final_colors` 仍按 memcpy 共享无引用计数。残留项登记见 `notes/00-current/已知限制与待解.md` §C。
+> ⚠️ 仍未做（承接上节后续项）：**共享对象表并发加固**仍未做 —— 本轮（v48）除给 `glGenLists()` 的**扫描+插入**套了文件级 `glgenlists_lock`、并给 `drawing.c` 的三处 QUADS 索引缓存补齐叶锁外，**其余跨上下文共享表（textures / fpe_cache / glsl / buffers / fbo / samplers / queries）仍无锁**，`headlists` 的**释放 / 遍历交叉需引用计数**、`renderlist` 的 `vbo_array`/`vbo_indices`/`ind_lines`/`final_colors` 仍按 memcpy 共享无引用计数。
 
 ## v49：恒等雾归一化（2026-10-21，修 PR #2 的缓存键缺口）
 
@@ -191,9 +190,9 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 - 同 SDK + 同路径 **2× 干净重建 + `cmp` 逐字节一致**（本次会话实测；构建日志每次覆盖写，事后无法回看 ⇒ 结论只能靠这里记录）
 - 已装到 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` + `natives.manifest`（整文件哈希一致）
 - ⚠️ **HSP 内件不是源件的逐字节副本**：打包期去掉了 `.codesign`（16,384 B）与 `.comment`（286 B），整文件 1,297,272 → **1,277,120 B**。校验要比 `.text`（`llvm-objcopy --dump-section .text=/tmp/a.bin`，两份 `cmp`，本轮 921,808 B 一致）或 `strings` 看 tag —— **不要用整文件哈希判"装错件"**。
-- 实机验收：**1.16.5 主菜单文字已恢复**（用户实测，2026-10-21；首次通过的件是 `e8180c0a…`，其后只加 ARB 守卫 / 诊断字段 / 命名整理，未改 1.16.5 路径）。进世界雾、1.7.10 + OptiFine `Fog: Fast`、1.20.6 + Fabric 三项是在 `4796a180…`（仅 key 归一化那版）上验的；`e8180c0a…` 起生成器入参改变（所有 FPE 变体都受影响）⇒ 这三项待在本件复验。notes 侧（`现状基线` §5 第 26 条等）待同步。
+- 实机验收：**1.16.5 主菜单文字已恢复**（用户实测，2026-10-21；首次通过的件是 `e8180c0a…`，其后只加 ARB 守卫 / 诊断字段 / 命名整理，未改 1.16.5 路径）。进世界雾、1.7.10 + OptiFine `Fog: Fast`、1.20.6 + Fabric 三项是在 `4796a180…`（仅 key 归一化那版）上验的；`e8180c0a…` 起生成器入参改变（所有 FPE 变体都受影响）⇒ 这三项待在本件复验。
 
-**注（归因）**：PR 原述"驱动没把 struct uniform 的 density 传给 GPU"与"未设置的 uniform = 0 ⇒ `FogF=1` ⇒ 恒等"自相矛盾；本修**不依赖该解释**（恒等即可省略）。notes 里按"实测该批绘制 `FogF` 被判为 0、机制未定、已规避"记录，别把可能错误的归因写成定论。
+**注（归因）**：PR 原述"驱动没把 struct uniform 的 density 传给 GPU"与"未设置的 uniform = 0 ⇒ `FogF=1` ⇒ 恒等"自相矛盾；本修**不依赖该解释**（恒等即可省略）。按“实测该批绘制 `FogF` 被判为 0、机制未定、已规避”记录，别把可能错误的归因写成定论。
 
 ## v50：保留 24-bit 深度缓冲，修复 MC 1.16.5 Fancy 云层 Z-fighting（2026-12-23；r2 修复件）
 
@@ -223,8 +222,8 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 - sha256 = `9ef67483b1410c684b3d9040b130befafa6576b2298d24897c08b0d7de8416f6`，**1,283,776 B**（本机 OHOS SDK 26.0.0.38 / Clang 15.0.4 / LLD 15.0.4 构建；构建源码副本路径为 `stuffs/prs/pr-8/tmp/fix-build/meow-gl4es-src`，源路径会编入产物 ⇒ 跨路径/跨 SDK hash 不同；已装到 `libs/meowlwjgls/libs/arm64-v8a/libgl4es.so` + `natives.manifest`，哈希一致，`install_natives.sh --verify` 通过）
 - `delta-content-sha256` = `c7f1095498f9082ad96d9f5e2766c4fa73801abd02156fe5d5e22ea08aa443af`
 - 同 SDK + 同路径 **2× 干净重建 + `cmp` 逐字节一致**（2026-12-23 本机实测；两次产物均 `9ef67483…`；日志 `stuffs/prs/pr-8/tmp/fix-build/build{1,2}.log`）
-- **实机状态**：初版 **r1**（tag `2026-12-23-depth24`，sha256 `195f3899…`，1,276,040 B，Windows OHOS SDK 构建）已在 MatePad Edge（`1.16.5-fabric-0194`，Maleoon 916B Zink）实测：`[meow-gl4es] build=2026-12-23-depth24 force_radial=1`、`[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`，无 `LIBGL:`/帧缓冲错误，云层阶梯状亮白伪影与缝隙消失。**r2** 已被下节合并件 `2026-12-23-depth24-r2-sodium` 替代（后经 `-sodium-ebo`/`-sodium-ebo2`）；**`-sodium-ebo2` 已于 2026-12-24 在 MatePad Edge 1.16.5 复测通过**，见对应节；1.7.10 Forge + OptiFine、1.20.6 Fabric 与 1.16 GL4ES + Fabric 亦已在该件实测通过（`notes/00-current/现状基线.md` §5 第 26 条，2026-12-24）；`maxlevel` 新件已实测通过，见下节。
-- 备注：`delta-content-sha256` 口径见上节 v49 的说明（已按 `build_gl4es_meow.sh` 实现修正）；r1 的 Windows 构建件（`195f3899…`）与 r2 的 Linux 构建件（`9ef67483…`）不可互比；notes 侧已记录本件 `247e01df…`（`现状基线` §5 第 26 条、`per-so-catalog`、`assets-digests`）；评审/修复记录见工作区根 `stuffs/prs/pr-8/{review.md,fix.md,fix.patch,fix/}`。
+- **实机状态**：初版 **r1**（tag `2026-12-23-depth24`，sha256 `195f3899…`，1,276,040 B，Windows OHOS SDK 构建）已在 MatePad Edge（`1.16.5-fabric-0194`，Maleoon 916B Zink）实测：`[meow-gl4es] build=2026-12-23-depth24 force_radial=1`、`[meow-gl4es] depth-tex depthtex=1 depth24=1 ifmt=0x1902 fmt=0x1902 req_type=0x1406 -> dest_type=0x1405`，无 `LIBGL:`/帧缓冲错误，云层阶梯状亮白伪影与缝隙消失。**r2** 已被下节合并件 `2026-12-23-depth24-r2-sodium` 替代（后经 `-sodium-ebo`/`-sodium-ebo2`）；**`-sodium-ebo2` 已于 2026-12-24 在 MatePad Edge 1.16.5 复测通过**，见对应节；1.7.10 Forge + OptiFine、1.20.6 Fabric 与 1.16 GL4ES + Fabric 亦已在该件实测通过（2026-12-24）；`maxlevel` 新件已实测通过，见下节。
+- 备注：`delta-content-sha256` 口径见上节 v49 的说明（已按 `build_gl4es_meow.sh` 实现修正）；r1 的 Windows 构建件（`195f3899…`）与 r2 的 Linux 构建件（`9ef67483…`）不可互比；评审/修复记录见工作区根 `stuffs/prs/pr-8/{review.md,fix.md,fix.patch,fix/}`。
 
 ## Meowcraft delta：Sodium 0.2.0 `gl4es3` 进世界崩溃与错绘修复（2026-12-23；基于 v50 r2）
 
@@ -280,7 +279,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
     - `guard: GLv4 compatibility QUADS enabled`（历史基线：该实测在 `c295453` 上完成，原始日志为 `... for 1.16.5`；合并 `31f3bd5` 后门控统一为 `MEOW_GL_QUADS=1.16`、日志 `... for 1.16.x`；2026-12-24 起改为布尔开关 `MEOW_GL_QUADS=1`、日志不带版本，版本范围由 `RendererPolicy` 决定，见 `tools/glv4/quads-test/README.md`）
     - `guard: multiDrawArraysIndirect(QUADS) dc=7 max=208 ok=1 pv=0 prog=17 c0=(152,1,0,0)`
     - **59–60 FPS**（vsync 60 Hz 满帧；`c295453` 基线 59 FPS，加入本次新增失效钩子后 60 FPS），零 `fallback to original` / `DEVICE_LOST` / 崩溃。
-  - 1.7.10 Forge + OptiFine、1.20.6 Fabric、1.16 GL4ES + Fabric 已在该件实测通过（2026-12-24，`notes/00-current/现状基线.md` §5 第 26 条）；`maxlevel` 新件的待测项见下节。
+  - 1.7.10 Forge + OptiFine、1.20.6 Fabric、1.16 GL4ES + Fabric 已在该件实测通过（2026-12-24）；`maxlevel` 新件的待测项见下节。
 
 **历史：`2026-12-23-depth24-r2-sodium-ebo`（原评审件，已被 `-sodium-ebo2` 取代）**：
 - 原 tag `2026-12-23-depth24-r2-sodium-ebo`，sha256 `04d1a5c2db90dac1ec80df928f3ccf0a4e33254670219f400d558583b66ffee4` / **1,280,960 B**（Windows OHOS SDK 26.0.0 / Clang 15.0.4；源路径 `C:/Users/shenjack/.gemini/antigravity/brain/…/scratch/meow-gl4es-src`），曾在 MatePad Edge 上报告 56–57 FPS。
@@ -306,7 +305,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
 - `deltas/glcore/src/gl/texture.c`：`glTexImage2D`/`glTexSubImage2D` 的 `has_max_level` 改由 `meow_tex_max_level_target(target) != 0` 决定；**只有可转发时**才钳制 `>max_level` 合成循环、才在 `level>=max_level` 置 `mipmap_done=1`（`meow_tex_mark_mipmap_done`）；`level==0` 的 `mipmap_done` 复位用 `meow_tex_reset_mipmap_done`（`enabled && (!valid || 尺寸变化 || max_level==0)`）；`suppress_zero_max` 用纯 helper；`glTexStorage2D` 用 `meow_tex_max_level_target` 转发（含 cube 绑定/`errorGL`）；不可转发时保持上游合成 + `realize_textures` 的 `glGenerateMipmap` 回退；
 - `deltas/glcore/src/gl/texture_read.c`（`glCopyTexSubImage2D` 的独立 mipmap 路径）与 `deltas/glcore/src/gl/texture_compressed.c`（DXT 模拟的 `level>0` 手写合成循环）同样接入 `meowtexmax.h`：可转发时按 `max_level` 截断/标记 done，不可转发时保留上游 `glGenerateMipmap`/循环；
 - `deltas/glcore/src/gl/fog.c`：`MEOW_GL4ES_BUILD_TAG` 更新为 `2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2`；
-- `tools/gl4es/tests/test_max_level.c`：host 测试（30+ 断言）覆盖扩展 token、能力判定、target 归一、P1-1 门控、reload 复位、`base_level=-1`/mm0、`MEOW_TEX_MAX_LEVEL=0` 严格回退；命令见文件头。
+- `tools/gl4es/tests/test_max_level.c`：host 测试（43 checks）覆盖扩展 token、能力判定、target 归一、P1-1 门控、reload 复位、`base_level=-1`/mm0、`MEOW_TEX_MAX_LEVEL=0` 严格回退；**无 runner 脚本**，命令见文件头与 `tools/README.md`「测试与验证入口」。
 
 **`MEOW_TEX_MAX_LEVEL=0`（严格 A/B 回退）**：禁用探测（不查 GL、返回 0，仅打印一行 disabled）、MAX_LEVEL 转发/cube 绑定、`bound_changed` 刷新、min-filter 折叠、`mipmap_need` 抑制、`level==0` 的 `mipmap_done` 复位、`suppress_zero_max` 新式（回到 `max==base && max==0`）、合成循环上限、`mipmap_done` 新置位、copytex/compressed 新门控、`glTexStorage2D` 转发、`realize_textures` 的 active/target 修复 ⇒ 对 `GL_TEXTURE_MAX_LEVEL`/mipmap 语义与上游 gl4es 等价（保留的差异：一行 stderr 提示；env 首次探测后进程内缓存、需重启；depth24/QUADS/fog/ctx 等既有 Meowcraft 修复与本机制无关、不随该开关回退）。
 
@@ -335,7 +334,7 @@ sh tools/lwjgl/install_natives.sh --native libgl4es.so=stuffs/research/gl4es/out
   - `meow_gl_is_emulated_capability(pname)` 列出与 `gl4es_glIsEnabled` 完全一致的 **71 个能力枚举**（`GL_FOG`、`GL_ALPHA_TEST`、`GL_LIGHTING`、`GL_LIGHT0..7`、`GL_CLIP_PLANE0..5`、`GL_TEXTURE_GEN_*`、`GL_COLOR_MATERIAL`、`GL_COLOR_SUM`、client arrays、`GL_TEXTURE_1D/2D/3D/CUBE_MAP`、`GL_MAP1/2_*`、`GL_VERTEX_PROGRAM*` 等）；
   - `gl4es_glGetBooleanv` 对这些 pname 取 `gl4es_glIsEnabled(pname)` 的状态，并**归一化为规范 `GL_TRUE`/`GL_FALSE`（0/1）**；`glIsEnabled` 对 `GL_TEXTURE_2D/3D/CUBE_MAP` 返回原始位掩码（2/4/16）是上游既有行为，getter 不直接透传；其它非能力 pname 仍走 GLES。
 - `fog.c` 的 `MEOW_GL4ES_BUILD_TAG` 升为 `2026-12-24-depth24-r2-sodium-ebo2-maxlevel-r2-glbool2`；无需新增环境变量。
-- 边界：本次只覆盖**能力枚举**；`GL_FRAGMENT_PROGRAM_ARB` / `GL_TEXTURE_RECTANGLE_ARB`（gl4es 已跟踪但 `glIsEnabled` 未覆盖的既有缺口）、非能力桌面布尔状态、以及 `glGetIntegerv`/`glGetFloatv` 查询能力枚举仍未覆盖，见 `已知限制与待解.md` §C24。
+- 边界：本次只覆盖**能力枚举**；`GL_FRAGMENT_PROGRAM_ARB` / `GL_TEXTURE_RECTANGLE_ARB`（gl4es 已跟踪但 `glIsEnabled` 未覆盖的既有缺口）、非能力桌面布尔状态、以及 `glGetIntegerv`/`glGetFloatv` 查询能力枚举仍未覆盖。
 
 **构建 / 产物 / 可复现性**（Linux OHOS SDK 26.0.0.38 / Clang 15.0.4 / LLD 15.0.4；**从工作区根执行**）：
 ```sh
@@ -355,7 +354,7 @@ sh Harmomeow-Craft-Launcher/tools/gl4es/build_gl4es_meow.sh \
 - 上一版 `...-glbool`（`63b44df5…`，旧路径 `stuffs/fog-diag/` 构建，已归档到 `stuffs/research/gl4es/fog-diag/old-path/`）被 `glbool2` 取代（`glbool2` = 归一化修正 + 规范路径重打；同 tag 不复用）；更早 `cb851baf…` 为 `...-maxlevel-r2`。
 
 **审查与验证（2026-12-24，MatePad Edge）**：
-- 独立审查：[stuffs/research/gl4es/fog-diag/review.md](../../../stuffs/research/gl4es/fog-diag/review.md)；跟进记录：[resolution.md](../../../stuffs/research/gl4es/fog-diag/resolution.md)。审查确认根因链、71 项清单对齐、`PUSH_IF_COMPILING` 使显示列表/`glBegin` 路径无新 flush/error；Major-1（`GLboolean` 未归一化）与 Major-2（旧路径构建/账本）已修。
+- 独立审查与跟进记录见工作区 `stuffs/research/gl4es/fog-diag/`（仓库外归档）。审查确认根因链、71 项清单对齐、`PUSH_IF_COMPILING` 使显示列表/`glBegin` 路径无新 flush/error；Major-1（`GLboolean` 未归一化）与 Major-2（旧路径构建/账本）已修。
 - **上一版 `glbool` 实机**：1.16.5 Fabric + Sodium 0.2.0 + GL4ES + glthread on，日志 `build=...glbool`，用户截图确认雾恢复（与 OpenGLv4 对照，归档 `screenshots/`）；无 `LIBGL:` / `fallback to original` / `DEVICE LOST`；无致命 SIGSEGV/崩溃（日志中 138 次已处理 `signo(11)` 与修复前一致），正常 `Stopping!`。无 Sodium + GL4ES 对照正常；OpenGLv4 对照正常。
 - **`glbool2` 宿主 EGL 复核**：`GL_FOG isEnabled=1/getBooleanv=1`；`GL_TEXTURE_2D/3D/CUBE_MAP` 的 `getBooleanv=1`（`isEnabled` 仍为上游位掩码 2/4/16）；显示列表编译/回放、`glBegin`、错误上报、非能力 pname 均无回归（`review-tmp/new2-hosttest.txt`）。
 - **`glbool2` 实机回归（2026-12-24 用户，MatePad Edge）**：1.16.5 Fabric + Sodium 0.2.0 + GL4ES（`build=...glbool2`）、1.7.10 Forge + OptiFine + GL4ES（`build=...glbool2`）、1.20.6 Fabric + GL4ES core（`created OpenGL ES 3.2 context for gl4es core backend`）均正常进世界/退出；无 `LIBGL:` / `fallback to original` / `DEVICE LOST` / 致命崩溃，正常 `Stopping!`；日志 `This PC-1798056517/6618/6748-hilog.txt`。

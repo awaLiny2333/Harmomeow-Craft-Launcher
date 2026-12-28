@@ -3,7 +3,6 @@
 > 目标：复现随包 JNA native。**JNA jar 不在这里构建**（它由游戏 libraries 提供；
 > MC 26.4 用 `jna-5.19.1-mojang.jar`，启动期 `NativeLibrariesBootstrap.loadJNA()` 就会
 > 调 `com.sun.jna.Native.getLastError()`，所以 native 必须能在 el1 被加载）。
-> 机制/现象：`notes/40-adaptation/jna-ohos.md`。
 
 ## 1. 上游 / 版本
 
@@ -69,7 +68,7 @@ SDK 默认路径见各脚本（brew：`$HOME/.harmonybrew/opt/ohos-sdk/native`�
 **随包件已换新**（2026-12-15）：`libs/meowlwjgls/libs/arm64-v8a/libjnidispatch.so` 现在是本配方产物
 （145,024 B，sha256 `b8f4c4e8…`）。此前的 2026-09-09 PoC（170,264 B，sha256 `7f7ce2ea…`）是
 26.4 首次启动验证所用的版本，现已作为历史留档；两者同为 JNA 5.15.0 / ABI 7.0.2。换装后的 26.4
-启动/窗口交互复验结果见 `notes/00-current/现状基线.md` §5 第 13 条（2026-12-15 通过）。
+启动/窗口交互复验结果：2026-12-15 通过。
 
 后续重编 / 复装：
 ```sh
@@ -87,8 +86,5 @@ libffi 3.4.4 为 MIT。许可全文/声明见主仓
 
 ## 6. 相关
 
-- 现象、JNA 5.15.0 → 5.19.1 版本矩阵、启动链：
-  [`notes/40-adaptation/jna-ohos.md`](../../../notes/40-adaptation/jna-ohos.md)
-- 历史全栈配方（2026-09-09 PoC 及当时的 SDK/工具链）：
-  [`notes/90-archive/analysis/supply-chain/supply-chain-retired/jna-selfbuild-recipe.md`](../../../notes/90-archive/analysis/supply-chain/supply-chain-retired/jna-selfbuild-recipe.md)
-- 供应链：`notes/30-supply-chain/per-so-catalog.md` §B、`provenance-master.md` §2/§3
+- 工具总索引：[`tools/README.md`](../README.md)
+- 本目录构建脚本与说明：[`tools/jna/`](.)。
