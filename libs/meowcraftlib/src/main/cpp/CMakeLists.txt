@@ -36,7 +36,6 @@ target_link_libraries(meowcraftbridge PUBLIC
 add_library(meowglguard SHARED
     meowcraftbridge/meowglguard.c
     meowcraftbridge/meowglshader.c
-    meowcraftbridge/meowglslopt.c
     meowcraftbridge/meowglsnorm.c)
 
 target_link_libraries(meowglguard PUBLIC

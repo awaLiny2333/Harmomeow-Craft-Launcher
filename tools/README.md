@@ -2,7 +2,7 @@
 
 > **非构建例外**：[`devecocli/`](devecocli/README.md) 是设备测试辅助（不产出随包件）：
 > `gameview.py` 按 `devecocli` 的窗口/display 抓取游戏内容、叠加显示坐标网格、检测候选按钮（非 OCR）；
-> 8 个宿主回归套件（`glv4/*` 6 个 + `vulkan/vp-guard-test/` + `gl4es/tests/test_max_level.c`）及运行命令见下方**「测试与验证入口」**。
+> 7 个宿主回归套件（`glv4/*` 5 个 + `vulkan/vp-guard-test/` + `gl4es/tests/test_max_level.c`）及运行命令见下方**「测试与验证入口」**。
 
 本目录把 Meowcraft **所有自编/魔改随包件**的构建与打包固化下来，每个子目录自成一体、**路径全参数化**
 （不假设调用者布局），可脱离本工程复用。可复现目标是**同环境逐字节可复现**
@@ -89,7 +89,7 @@ tar（`OpenJDK8U-jdk_aarch64_linux_hotspot_8u504b01.tar.gz`，sha256 `57b7ed8af9
 
 ## 测试与验证入口（宿主回归 / 设备辅助）
 
-本目录的测试均为**手工触发的宿主回归**：仓库内**无 CI、无 `ohosTest`**/设备测试工程。宿主回归不替代实机验收；设备侧 UI / 日志 / 行为测试须取得拥有者授权。**共 8 个宿主套件**（在 `Harmomeow-Craft-Launcher/` 根执行；需 `clang` + 宿主 C 运行库——多数套件支持 `CC` 覆盖，但 `glsl-opt` 的 `run.sh` 硬编码 `clang`（`quads` 的 `run.sh` 支持 `CC`，Windows 另有 `run.ps1`）；各套件覆盖细节见各自 README）：
+本目录的测试均为**手工触发的宿主回归**：仓库内**无 CI、无 `ohosTest`**/设备测试工程。宿主回归不替代实机验收；设备侧 UI / 日志 / 行为测试须取得拥有者授权。**共 7 个宿主套件**（在 `Harmomeow-Craft-Launcher/` 根执行；需 `clang` + 宿主 C 运行库——各 `run.sh` 支持 `CC` 覆盖，`quads` 的 Windows `run.ps1` 仍硬编码 `clang`；各套件覆盖细节见各自 README）：
 
 | 套件 | 命令 | 覆盖 / 备注 |
 |---|---|---|
@@ -97,7 +97,6 @@ tar（`OpenJDK8U-jdk_aarch64_linux_hotspot_8u504b01.tar.gz`，sha256 `57b7ed8af9
 | [`glv4/quads-test/`](glv4/quads-test/README.md) | `sh tools/glv4/quads-test/run.sh`（Windows 另有 `run.ps1`） | QUADS 兼容 + perf 桩（4 平台宏 + `-DMEOW_PERF_HOOKS`） |
 | [`glv4/snorm-rt-test/`](glv4/snorm-rt-test/README.md) | `sh tools/glv4/snorm-rt-test/run.sh` | SNORM RT 策略（35 checks） |
 | [`glv4/snorm-guard-test/`](glv4/snorm-guard-test/README.md) | `sh tools/glv4/snorm-guard-test/run.sh` | SNORM guard 集成（35 checks） |
-| [`glv4/glsl-opt-test/`](glv4/glsl-opt-test/README.md) | `sh tools/glv4/glsl-opt-test/run.sh`（可加 `--sanitize`；Windows 另有 `run.ps1`） | 零权重 mix 早退分析（182 checks） |
 | [`glv4/perf-test/`](glv4/perf-test/README.md) | `sh tools/glv4/perf-test/run.sh`（可加 `--sanitize`） | 清屏 / 延迟清屏状态机（6141 checks/构建；默认 O2 + UBSan 两轮） |
 | [`vulkan/vp-guard-test/`](vulkan/vp-guard-test/README.md) | `sh tools/vulkan/vp-guard-test/run.sh` | Vulkan VP 守卫（119 checks；脚本自带 plain + ASan/UBSan，任意 cwd 可跑） |
 | [`gl4es/tests/test_max_level.c`](gl4es/tests/test_max_level.c) | **无 runner**；按文件头编译运行（见下） | `GL_TEXTURE_MAX_LEVEL` 判定辅助（43 checks） |

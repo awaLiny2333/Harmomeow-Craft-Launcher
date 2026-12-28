@@ -138,7 +138,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 | [`tools/jre25/`](tools/jre25/) | —（历史配方：JRE 25 时代；随包 JRE 已升级到 26，**勿用于当前随包**） |
 | [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
 
-> 非构建测试辅助（不随包）：8 个宿主回归套件、运行命令与边界见 [`tools/README.md`](tools/README.md) 的「测试与验证入口」；设备侧 UI 测试使用 [`tools/devecocli/`](tools/devecocli/)（`gameview.py`），须取得拥有者授权。
+> 非构建测试辅助（不随包）：7 个宿主回归套件、运行命令与边界见 [`tools/README.md`](tools/README.md) 的「测试与验证入口」；设备侧 UI 测试使用 [`tools/devecocli/`](tools/devecocli/)（`gameview.py`），须取得拥有者授权。
 
 - 总索引：[`tools/README.md`](tools/README.md)
 - 约定：**`javac` 必须由人在有 JDK 的 shell 执行**（hiShell 中的 DevEco Code 在 HarmonyOS 7.0.0.136 上尚不能正常使用 JVM）；native（CMake / 交叉编译）与 python 打包可脚本化。

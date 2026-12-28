@@ -136,7 +136,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 | [`tools/jre25/`](tools/jre25/) | — (historical recipe: the JRE 25 era; the bundled JRE is now 26 — do not use for the current bundle) |
 | [`tools/openal/`](tools/openal/) [`tools/freetype/`](tools/freetype/) [`tools/gl4es/`](tools/gl4es/) [`tools/sdl/`](tools/sdl/) [`tools/shaderc/`](tools/shaderc/) [`tools/jna/`](tools/jna/) [`tools/oshi/`](tools/oshi/) | OpenAL / FreeType / gl4es / SDL3 / shaderc / JNA / oshi |
 
-> Non-build test helpers (not shipped): see **“测试与验证入口”** in [`tools/README.md`](tools/README.md) for the 8 host regression suites, commands and boundaries; device-side UI tests use [`tools/devecocli/`](tools/devecocli/) (`gameview.py`). Device tests require owner authorization.
+> Non-build test helpers (not shipped): see **“测试与验证入口”** in [`tools/README.md`](tools/README.md) for the 7 host regression suites, commands and boundaries; device-side UI tests use [`tools/devecocli/`](tools/devecocli/) (`gameview.py`). Device tests require owner authorization.
 
 - Index: [`tools/README.md`](tools/README.md)
 - Convention: **`javac` must be run by a human in a JDK-equipped shell** (DevEco Code in the hiShell cannot use a JVM on HarmonyOS 7.0.0.136 yet); native (CMake / cross-compilation) and python packaging are scriptable.

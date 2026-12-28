@@ -93,15 +93,13 @@
  *     trigger family/first builtin on injection and the reason for skipped
  *     raw-preprocessor or ARB-covered Lod sources. The rewrite logic lives in
  *     meowglshader.c and is host-tested; all three knobs default on and can be
- *     set to 0 in the extra render env. A fourth, optional approximate pass
- *     (generic zero-weight mix early-out, MEOW_OPT_ZERO_WEIGHT=1, default off)
- *     lives in meowglslopt.c. GL4ES/Vulkan never load this guard.
+ *     set to 0 in the extra render env. GL4ES/Vulkan never load this guard.
  *   - GLv4 clear/FBO experiments live in meowglperf.h: skip/defer are default-on
  *     for legacy QUADS only when the launcher signals an active Iris shaderpack
  *     (MEOW_GL_PERF_DEFAULT=1; vanilla keeps the state machine off; explicit
  *     MEOW_SKIP_REDUNDANT_CLEAR=0 / MEOW_DEFER_CLEAR=0 opt out). FBO0 invalidation,
- *     TBDR invalidation, single-draw QUADS program conversion and zero-weight mix
- *     are opt-in. Display list or GL context switch makes the process-wide perf
+ *     TBDR invalidation and single-draw QUADS program conversion are opt-in.
+ *     Display list or GL context switch makes the process-wide perf
  *     state machine disable itself conservatively.
  *   - Deliberately NOT wrapped by the texture-sync scope (hot per-frame paths,
  *     no evidence yet):
@@ -132,7 +130,6 @@
 
 #include "hilog/log.h"
 #include "meowglshader.h"
-#include "meowglslopt.h"
 #include "meowglsnorm.h"
 
 #undef LOG_TAG
@@ -895,9 +892,6 @@ static int g_fixGpu4Ext = 1;
 static int g_loggedGpu4Ext = 0;
 static int g_loggedGpu4SkipOtherPp = 0;
 static int g_loggedGpu4SkipArbLod = 0;
-/* 实验性近似优化：默认关闭。非一致早退可能改变隐式纹理 LOD/导数的未定义语义。 */
-static int g_optZeroWeight = 0;
-static int g_loggedOptZeroWeight = 0;
 typedef void (*FnShaderSource)(unsigned int shader, int count, const char *const *string, const int *length);
 static FnShaderSource g_realShaderSource = NULL;
 
@@ -918,20 +912,6 @@ static int meow_fix_flag_from_env(const char *name, const char *value) {
                  "guard: invalid %{public}s=%{public}s (use 0/1); keeping default 1",
                  name, value);
     return 1;
-}
-
-/* 实验性开关默认关闭：仅显式 1 开启；未设置/0/非法值均保持关闭。 */
-static int meow_opt_flag_from_env(const char *name, const char *value) {
-    if (value == NULL || strcmp(value, "0") == 0) {
-        return 0;
-    }
-    if (strcmp(value, "1") == 0) {
-        return 1;
-    }
-    OH_LOG_Print(LOG_APP, LOG_WARN, LOG_DOMAIN, LOG_TAG,
-                 "guard: invalid %{public}s=%{public}s (use 0/1); keeping default 0",
-                 name, value);
-    return 0;
 }
 
 __attribute__((constructor)) static void meow_gl_guard_init(void) {
@@ -1023,12 +1003,6 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
          * GL_ARB_shader_texture_lod are left unchanged. Set
          * MEOW_FIX_EXT_GPU_SHADER4=0 to disable. */
         g_fixGpu4Ext = meow_fix_flag_from_env("MEOW_FIX_EXT_GPU_SHADER4", g4);
-        const char *zw = getenv("MEOW_OPT_ZERO_WEIGHT");
-        /* 通用零权重 mix 早退：不认光影/函数名，自动查找最终 mix 的本地标量因子。
-         * 仅显式 MEOW_OPT_ZERO_WEIGHT=1 开启；属于近似档：逐像素非一致 return 会使
-         * 被跳过区的隐式 texture2D LOD/导数落到规范未定义区，且当前纯分析不跨函数证明
-         * 被跳过区无全局写入。默认关闭，保持严格渲染语义。 */
-        g_optZeroWeight = meow_opt_flag_from_env("MEOW_OPT_ZERO_WEIGHT", zw);
         const char *snorm = getenv("MEOW_FIX_SNORM_RT");
         g_snormMode = meow_snorm_parse_mode(snorm);
         if (snorm != NULL && snorm[0] != '\0' &&
@@ -1061,9 +1035,9 @@ __attribute__((constructor)) static void meow_gl_guard_init(void) {
                  (void *)g_realCompressedTexImage2D, (void *)g_realCompressedTexSubImage2D,
                  (void *)g_glFinish, (void *)g_glFlush);
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                 "guard: shader workarounds scalar=%{public}d nan=%{public}d gpu4ext=%{public}d zeroWeight=%{public}d "
+                 "guard: shader workarounds scalar=%{public}d nan=%{public}d gpu4ext=%{public}d "
                  "glShaderSource=%{public}p",
-                 g_fixScalarFragOut, g_fixNanDecode, g_fixGpu4Ext, g_optZeroWeight,
+                 g_fixScalarFragOut, g_fixNanDecode, g_fixGpu4Ext,
                  (void *)__atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE));
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                  "guard: SNORM RT fix=%{public}s (real-FBO probe when auto; "
@@ -1141,8 +1115,7 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
     const int fix_scalar = g_fixScalarFragOut;
     const int fix_nan = g_fixNanDecode;
     const int fix_gpu4 = g_fixGpu4Ext && meow_gpu4_context_is_compat();
-    const int opt_zero = g_optZeroWeight;
-    if ((fix_scalar || fix_nan || fix_gpu4 || opt_zero) && count == 1 &&
+    if ((fix_scalar || fix_nan || fix_gpu4) && count == 1 &&
         string != NULL && string[0] != NULL) {
         size_t len = (length != NULL && length[0] >= 0)
             ? (size_t)length[0] : strlen(string[0]);
@@ -1150,11 +1123,6 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
         memset(&rewrite, 0, sizeof(rewrite));
         int have_rewrite = meow_shader_rewrite(string[0], len, fix_scalar, fix_nan, fix_gpu4,
                                                &rewrite);
-        MeowGlslOpt opt;
-        memset(&opt, 0, sizeof(opt));
-        const char *opt_src = have_rewrite ? rewrite.data : string[0];
-        size_t opt_len = have_rewrite ? rewrite.len : len;
-        int have_opt = opt_zero && meow_glsl_opt_zero_weight(opt_src, opt_len, &opt);
         if (have_rewrite) {
             if (rewrite.scalar_promoted &&
                 !__atomic_exchange_n(&g_loggedScalarFragOut, 1, __ATOMIC_RELAXED)) {
@@ -1199,19 +1167,11 @@ static void meow_gl_ShaderSource(unsigned int shader, int count,
                          rewrite.gpu4_first_builtin[0]
                              ? rewrite.gpu4_first_builtin : "-");
         }
-        if (have_opt &&
-            !__atomic_exchange_n(&g_loggedOptZeroWeight, 1, __ATOMIC_RELAXED)) {
-            OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
-                         "guard: generic zero-weight mix early-outs=%{public}u "
-                         "(experimental approximate: non-uniform return may change implicit LOD derivatives)",
-                         opt.guards);
-        }
-        if (have_rewrite || have_opt) {
-            const char *arr[1] = { have_opt ? opt.data : opt_src };
-            int outLen = (int)(have_opt ? opt.len : opt_len);
+        if (have_rewrite) {
+            const char *arr[1] = { rewrite.data };
+            int outLen = (int)rewrite.len;
             real(shader, 1, arr, &outLen);
-            if (have_opt) meow_glsl_opt_free(&opt);
-            if (have_rewrite) meow_shader_rewrite_free(&rewrite);
+            meow_shader_rewrite_free(&rewrite);
             return;
         }
     }
@@ -1224,7 +1184,7 @@ static GlProc meow_gl_guard_resolve(const char *name) {
     }
     GlProc p = meow_gl_real_proc(name);
     if (p != NULL && strcmp(name, "glShaderSource") == 0 &&
-        (g_fixScalarFragOut || g_fixNanDecode || g_fixGpu4Ext || g_optZeroWeight)) {
+        (g_fixScalarFragOut || g_fixNanDecode || g_fixGpu4Ext)) {
         FnShaderSource real = __atomic_load_n(&g_realShaderSource, __ATOMIC_ACQUIRE);
         if (real == NULL) {
             __atomic_store_n(&g_realShaderSource, (FnShaderSource)p, __ATOMIC_RELEASE);
