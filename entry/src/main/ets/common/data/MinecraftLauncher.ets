@@ -470,6 +470,17 @@ export function buildLaunchArgv(opts: LaunchOptions): string[] {
       }
     }
   }
+  // MC 现代版本（≥1.13）的 arguments.jvm 自带
+  // `-Dminecraft.launcher.brand=${launcher_name}` / `.version=${launcher_version}`；
+  // legacy（≤1.12.2）用 minecraftArguments、没有 arguments.jvm，这里补同一对标识。
+  // argv 是 string[]（直接传给 JLI_Launch，不走 shell），值中的空格不需要加引号；
+  // 加字面双引号反而会让 System.getProperty() 读到带引号的值。
+  if (!argv.some((a: string) => a.startsWith('-Dminecraft.launcher.brand='))) {
+    argv.push(`-Dminecraft.launcher.brand=${LAUNCHER_NAME}`);
+  }
+  if (!argv.some((a: string) => a.startsWith('-Dminecraft.launcher.version='))) {
+    argv.push(`-Dminecraft.launcher.version=${LAUNCHER_VERSION}`);
+  }
   if (!hasClasspathArg && classpath.length > 0) {
     argv.push('-cp');
     argv.push(classpath);
