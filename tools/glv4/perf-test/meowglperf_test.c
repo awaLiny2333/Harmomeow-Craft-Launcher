@@ -47,6 +47,7 @@ enum {
     GL_SAMPLER_2D = 0x8B5E,
     GL_ACTIVE_UNIFORMS = 0x8B86,
     GL_NEAREST = 0x2600,
+    GL_TRIANGLES = 4,
     GL_QUADS = 7
 };
 
@@ -81,7 +82,12 @@ enum {
     FG_EV_NAMED_FBO_RB,
     FG_EV_NAMED_FBO_TEX_LAYER,
     FG_EV_DELETE_TEX,
-    FG_EV_DELETE_FBOS
+    FG_EV_DELETE_FBOS,
+    FG_EV_DELETE_RBS,
+    FG_EV_GEN_MIPMAP,
+    FG_EV_GEN_TEX_MIPMAP,
+    FG_EV_COPY_TEX_SUB2D,
+    FG_EV_COPY_TEX2D
 };
 
 typedef struct {
@@ -552,6 +558,48 @@ static void fg_delete_fbos(int n, const unsigned *fbos) {
     e->b = (n > 0 && fbos != NULL) ? fbos[0] : 0;
 }
 
+static void fg_delete_rbs(int n, const unsigned *rbs) {
+    FgEvent *e = fg_push_event(FG_EV_DELETE_RBS);
+    e->a = (unsigned)(n > 0 ? n : 0);
+    e->b = (n > 0 && rbs != NULL) ? rbs[0] : 0;
+}
+
+static void fg_gen_mipmap(unsigned target) {
+    FgEvent *e = fg_push_event(FG_EV_GEN_MIPMAP);
+    e->a = target;
+}
+
+static void fg_gen_tex_mipmap(unsigned tex) {
+    FgEvent *e = fg_push_event(FG_EV_GEN_TEX_MIPMAP);
+    e->a = tex;
+}
+
+static void fg_copy_tex_sub2d(unsigned target, int level, int xoff, int yoff, int x, int y,
+                              int w, int h) {
+    (void)xoff;
+    (void)yoff;
+    (void)x;
+    (void)y;
+    (void)h;
+    FgEvent *e = fg_push_event(FG_EV_COPY_TEX_SUB2D);
+    e->a = target;
+    e->b = (unsigned)(w > 0 ? w : 0);
+    e->slot = (unsigned)(level >= 0 ? level : 0);
+}
+
+static void fg_copy_tex2d(unsigned target, int level, unsigned ifmt, int x, int y, int w,
+                          int h, int border) {
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)border;
+    FgEvent *e = fg_push_event(FG_EV_COPY_TEX2D);
+    e->a = target;
+    e->b = ifmt;
+    e->slot = (unsigned)(level >= 0 ? level : 0);
+}
+
 static void fg_active_tex(unsigned unit) { (void)unit; }
 static void fg_bind_tex(unsigned target, unsigned tex) {
     (void)target;
@@ -709,6 +757,13 @@ static GlProc meow_gl_real_proc(const char *name) {
     if (strcmp(name, "glEndQuery") == 0) return (GlProc)fg_end_query;
     if (strcmp(name, "glGetQueryObjectui64v") == 0) return (GlProc)fg_get_query_obj64;
     if (strcmp(name, "glGetQueryObjectiv") == 0) return (GlProc)fg_get_query_obj_int;
+    if (strcmp(name, "glDeleteRenderbuffers") == 0) return (GlProc)fg_delete_rbs;
+    if (strcmp(name, "glDeleteRenderbuffersEXT") == 0) return (GlProc)fg_delete_rbs;
+    if (strcmp(name, "glGenerateMipmap") == 0 || strcmp(name, "glGenerateMipmapEXT") == 0)
+        return (GlProc)fg_gen_mipmap;
+    if (strcmp(name, "glGenerateTextureMipmap") == 0) return (GlProc)fg_gen_tex_mipmap;
+    if (strcmp(name, "glCopyTexSubImage2D") == 0) return (GlProc)fg_copy_tex_sub2d;
+    if (strcmp(name, "glCopyTexImage2D") == 0) return (GlProc)fg_copy_tex2d;
     return NULL;
 }
 
@@ -719,6 +774,7 @@ static GlProc meow_gl_real_proc(const char *name) {
 /* Test harness                                                        */
 /* ------------------------------------------------------------------ */
 static const char *g_scenario = "?";
+static char g_scenario_buf[96];
 static int g_checks = 0;
 
 #define CHECK(cond)                                                               \
@@ -751,6 +807,10 @@ typedef void (*FnNamedFboRb)(unsigned, unsigned, unsigned, unsigned);
 typedef void (*FnNamedFboTexLayer)(unsigned, unsigned, unsigned, int, int);
 typedef void (*FnDeleteTex)(int, const unsigned *);
 typedef void (*FnDeleteFbos)(int, const unsigned *);
+typedef void (*FnDeleteRbs)(int, const unsigned *);
+typedef void (*FnGenMipmap)(unsigned);
+typedef void (*FnCopyTexSub2D)(unsigned, int, int, int, int, int, int, int);
+typedef void (*FnCopyTex2D)(unsigned, int, unsigned, int, int, int, int, int);
 
 static FnBindFbo app_bind_fbo;
 static FnFboTex2D app_fbo_tex2d;
@@ -773,6 +833,12 @@ static FnNamedFboRb app_named_fbo_rb;
 static FnNamedFboTexLayer app_named_fbo_tex_layer;
 static FnDeleteTex app_delete_tex;
 static FnDeleteFbos app_delete_fbos;
+static FnDeleteRbs app_delete_rbs;
+static FnDeleteRbs app_delete_rbs_ext;
+static FnGenMipmap app_gen_mipmap;
+static FnGenMipmap app_gen_tex_mipmap;
+static FnCopyTexSub2D app_copy_tex_sub2d;
+static FnCopyTex2D app_copy_tex2d;
 static int g_ctx_token;
 static int g_ctx_pool[8];
 
@@ -867,6 +933,15 @@ static int log_count_warn_from(int start) {
     return n;
 }
 
+static const char *warn_find_from(int start, const char *needle) {
+    for (int i = start; i < g_log_count; ++i) {
+        if (g_logs[i].level == LOG_WARN && strstr(g_logs[i].msg, needle) != NULL) {
+            return g_logs[i].msg;
+        }
+    }
+    return NULL;
+}
+
 static void app_enable(unsigned cap, int on) {
     /* quads forwards glEnable/glDisable to perf_note_enable before the real call. */
     perf_note_enable(cap, on);
@@ -920,6 +995,15 @@ static void runtime_init(int expect_fbo0) {
                                                            (GlProc)fg_named_fbo_tex_layer);
     app_delete_tex = (FnDeleteTex)perf_wrap("glDeleteTextures", (GlProc)fg_delete_tex);
     app_delete_fbos = (FnDeleteFbos)perf_wrap("glDeleteFramebuffers", (GlProc)fg_delete_fbos);
+    app_delete_rbs = (FnDeleteRbs)perf_wrap("glDeleteRenderbuffers", (GlProc)fg_delete_rbs);
+    app_delete_rbs_ext =
+        (FnDeleteRbs)perf_wrap("glDeleteRenderbuffersEXT", (GlProc)fg_delete_rbs);
+    app_gen_mipmap = (FnGenMipmap)perf_wrap("glGenerateMipmap", (GlProc)fg_gen_mipmap);
+    app_gen_tex_mipmap =
+        (FnGenMipmap)perf_wrap("glGenerateTextureMipmap", (GlProc)fg_gen_tex_mipmap);
+    app_copy_tex_sub2d =
+        (FnCopyTexSub2D)perf_wrap("glCopyTexSubImage2D", (GlProc)fg_copy_tex_sub2d);
+    app_copy_tex2d = (FnCopyTex2D)perf_wrap("glCopyTexImage2D", (GlProc)fg_copy_tex2d);
 
     CHECK(app_bind_fbo != NULL && app_bind_fbo != (FnBindFbo)fg_bind_fbo);
     CHECK(app_fbo_tex2d != NULL && app_fbo_tex2d != (FnFboTex2D)fg_fbo_tex2d);
@@ -943,6 +1027,13 @@ static void runtime_init(int expect_fbo0) {
           app_named_fbo_tex_layer != (FnNamedFboTexLayer)fg_named_fbo_tex_layer);
     CHECK(app_delete_tex != NULL && app_delete_tex != (FnDeleteTex)fg_delete_tex);
     CHECK(app_delete_fbos != NULL && app_delete_fbos != (FnDeleteFbos)fg_delete_fbos);
+    CHECK(app_delete_rbs != NULL && app_delete_rbs != (FnDeleteRbs)fg_delete_rbs);
+    CHECK(app_delete_rbs_ext != NULL && app_delete_rbs_ext != (FnDeleteRbs)fg_delete_rbs);
+    CHECK(app_gen_mipmap != NULL && app_gen_mipmap != (FnGenMipmap)fg_gen_mipmap);
+    CHECK(app_gen_tex_mipmap != NULL && app_gen_tex_mipmap != (FnGenMipmap)fg_gen_tex_mipmap);
+    CHECK(app_copy_tex_sub2d != NULL &&
+          app_copy_tex_sub2d != (FnCopyTexSub2D)fg_copy_tex_sub2d);
+    CHECK(app_copy_tex2d != NULL && app_copy_tex2d != (FnCopyTex2D)fg_copy_tex2d);
 
     perf_note_use_program(0);
 }
@@ -1944,7 +2035,7 @@ static void scenario_flush_discard(void) {
     CHECK(g_perf_tls.clr_flushed == 1);
 }
 
-/* ---- review3 P2-1: non-color attachments must not flush or mark unsafe ---- */
+/* ---- review3 P2-1: non-color attachments on other FBOs keep pending/safe ---- */
 static void check_noncolor_pending_kept(void) {
     CHECK(g_perf_tls.fbos[10].unsafe == 0);
     CHECK(g_perf_tls.fbos[10].color_tex[0] == 1);
@@ -1959,56 +2050,102 @@ static void scenario_noncolor_attachments(void) {
     setup_pending_clear(10, 1, 0, 0.11f, 0.21f, 0.31f, 0.41f);
     check_noncolor_pending_kept();
 
+    /* Move draw/read targets to a different FBO (20): non-color attachment
+     * changes on FBO 20/30 must leave the pending clear on FBO 10 untouched. */
+    app_bind_fbo(GL_FRAMEBUFFER, 20);
+    CHECK(g_perf_tls.draw_fbo == 20);
+    CHECK(g_perf_tls.read_fbo == 20);
+    check_noncolor_pending_kept();
+
     const int seq_rb[] = { FG_EV_FBO_RB };
     const int seq_layer[] = { FG_EV_FBO_TEX_LAYER };
     const int seq_tex2d[] = { FG_EV_FBO_TEX2D };
     const int seq_tex[] = { FG_EV_FBO_TEX };
     const int seq_named_rb[] = { FG_EV_NAMED_FBO_RB };
     const int seq_named_layer[] = { FG_EV_NAMED_FBO_TEX_LAYER };
+    const int seq_named_tex[] = { FG_EV_NAMED_FBO_TEX };
 
     fg_log_reset();
     app_fbo_rb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 7);
-    expect_events("noncolor depth rb", seq_rb, 1);
+    expect_events("noncolor other-fbo depth rb", seq_rb, 1);
+    check_noncolor_pending_kept();
+    CHECK(g_perf_tls.fbos[20].unsafe == 0);
+
+    fg_log_reset();
+    app_fbo_rb(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 8);
+    expect_events("noncolor draw-target stencil rb", seq_rb, 1);
     check_noncolor_pending_kept();
 
     fg_log_reset();
-    app_fbo_rb(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 8);
-    expect_events("noncolor stencil rb", seq_rb, 1);
-    check_noncolor_pending_kept();
-
-    fg_log_reset();
-    app_fbo_tex_layer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, 5, 0, 1);
-    expect_events("noncolor depth layer", seq_layer, 1);
+    app_fbo_tex_layer(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, 5, 0, 1);
+    expect_events("noncolor read-target depth layer", seq_layer, 1);
     check_noncolor_pending_kept();
 
     fg_log_reset();
     app_fbo_tex2d(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 6, 0);
-    expect_events("noncolor depth tex2d", seq_tex2d, 1);
+    expect_events("noncolor other-fbo depth tex2d", seq_tex2d, 1);
     check_noncolor_pending_kept();
 
     fg_log_reset();
     app_fbo_tex(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, 5, 0);
-    expect_events("noncolor stencil generic tex", seq_tex, 1);
+    expect_events("noncolor other-fbo stencil generic tex", seq_tex, 1);
     check_noncolor_pending_kept();
 
-    CHECK(g_perf_tls.read_fbo == 10);
+    fg_log_reset();
+    app_named_fbo_rb(20, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 10);
+    expect_events("noncolor named other depth rb", seq_named_rb, 1);
+    check_noncolor_pending_kept();
+
+    fg_log_reset();
+    app_named_fbo_tex_layer(20, GL_STENCIL_ATTACHMENT, 5, 0, 1);
+    expect_events("noncolor named other stencil layer", seq_named_layer, 1);
+    check_noncolor_pending_kept();
+
+    fg_log_reset();
+    app_named_fbo_tex(20, GL_DEPTH_ATTACHMENT, 5, 0);
+    expect_events("noncolor named other depth tex", seq_named_tex, 1);
+    check_noncolor_pending_kept();
+
+    fg_log_reset();
+    app_named_fbo_tex_layer(30, GL_DEPTH_ATTACHMENT, 5, 0, 1);
+    expect_events("noncolor named untracked stencil layer", seq_named_layer, 1);
+    check_noncolor_pending_kept();
+
+    /* Target filtering: a READ-target attach on FBO 20 must not flush pending
+     * on DRAW FBO 10, and a DRAW-target attach on FBO 20 must not flush
+     * pending on READ FBO 10. */
+    app_bind_fbo(GL_DRAW_FRAMEBUFFER, 10);
+    app_bind_fbo(GL_READ_FRAMEBUFFER, 20);
+    CHECK(g_perf_tls.draw_fbo == 10);
+    CHECK(g_perf_tls.read_fbo == 20);
+    check_noncolor_pending_kept();
     fg_log_reset();
     app_fbo_rb(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 9);
-    expect_events("noncolor read-target depth rb", seq_rb, 1);
+    expect_events("noncolor read-other draw-same depth rb", seq_rb, 1);
+    check_noncolor_pending_kept();
+
+    app_bind_fbo(GL_DRAW_FRAMEBUFFER, 20);
+    app_bind_fbo(GL_READ_FRAMEBUFFER, 10);
+    CHECK(g_perf_tls.draw_fbo == 20);
     CHECK(g_perf_tls.read_fbo == 10);
     check_noncolor_pending_kept();
-
     fg_log_reset();
-    app_named_fbo_rb(10, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 10);
-    expect_events("noncolor named depth rb", seq_named_rb, 1);
+    app_fbo_tex2d(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 6, 0);
+    expect_events("noncolor draw-other read-same stencil tex2d", seq_tex2d, 1);
     check_noncolor_pending_kept();
 
+    /* A named non-color attach on a different FBO while the pending FBO is the
+     * draw target must also keep the pending clear. */
+    app_bind_fbo(GL_FRAMEBUFFER, 10);
+    CHECK(g_perf_tls.draw_fbo == 10);
+    CHECK(g_perf_tls.read_fbo == 10);
     fg_log_reset();
-    app_named_fbo_tex_layer(10, GL_STENCIL_ATTACHMENT, 5, 0, 1);
-    expect_events("noncolor named stencil layer", seq_named_layer, 1);
+    app_named_fbo_rb(20, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 11);
+    expect_events("noncolor named different fbo kept", seq_named_rb, 1);
     check_noncolor_pending_kept();
 
-    /* The pending color clear was neither flushed nor cancelled by non-color attaches. */
+    /* The pending color clear was neither flushed nor cancelled by other-FBO
+     * non-color attaches. */
     const int flush_seq[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
                               FG_EV_READ_PIXELS };
     fg_log_reset();
@@ -2047,6 +2184,539 @@ static void scenario_noncolor_attachments(void) {
     CHECK(g_perf_tls.pending_count == 0);
     CHECK(g_perf_tls.clr_deferred == 2);
     CHECK(g_perf_tls.clr_flushed == 2);
+}
+
+/* ---- non-color attach on the pending FBO flushes it before the attach ---- */
+static void check_flush_before_attach(const char *what, const int *seq, int n, int clear_idx,
+                                      unsigned fbo, unsigned slot, float r, float g, float b,
+                                      float a, unsigned tex, int expected_tex_clears) {
+    expect_events(what, seq, n);
+    CHECK(ev_count(FG_EV_CLEAR_BUF_FV) == 1);
+    expect_clear_event(&fg.events[clear_idx], fbo, slot, r, g, b, a);
+    expect_tex_clear(tex, r, g, b, a, expected_tex_clears);
+}
+
+static void scenario_noncolor_same_fbo_flush(void) {
+    runtime_init(0);
+
+    const int seq_rb[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                           FG_EV_FBO_RB };
+    const int seq_tex2d[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                              FG_EV_FBO_TEX2D };
+    const int seq_tex[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                            FG_EV_FBO_TEX };
+    const int seq_layer[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                              FG_EV_FBO_TEX_LAYER };
+    const int seq_named_rb[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                                 FG_EV_NAMED_FBO_RB };
+    const int seq_named_tex[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                                  FG_EV_NAMED_FBO_TEX };
+    const int seq_named_layer[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                                    FG_EV_NAMED_FBO_TEX_LAYER };
+    const int seq_read_flush[] = { FG_EV_COLOR_MASK, FG_EV_BIND_FBO, FG_EV_CLEAR_BUF_FV,
+                                   FG_EV_BIND_FBO,   FG_EV_COLOR_MASK, FG_EV_FBO_TEX2D };
+    const int seq_named_flush[] = { FG_EV_COLOR_MASK, FG_EV_BIND_FBO, FG_EV_CLEAR_BUF_FV,
+                                    FG_EV_BIND_FBO,   FG_EV_COLOR_MASK, FG_EV_NAMED_FBO_RB };
+
+    /* 1) GL_FRAMEBUFFER depth RB on the pending FBO: flush happens before attach. */
+    setup_pending_clear(12, 1, 0, 0.10f, 0.20f, 0.30f, 0.40f);
+    fg_log_reset();
+    app_fbo_rb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 7);
+    check_flush_before_attach("same-fbo depth rb", seq_rb, 4, 1, 12, 0, 0.10f, 0.20f, 0.30f,
+                              0.40f, 1, 1);
+    CHECK(fg.events[3].a == GL_DEPTH_ATTACHMENT && fg.events[3].b == 7);
+    CHECK(fg.events[3].fbo == 12);
+    CHECK(fg.rb_clear_count == 0);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+    CHECK(g_perf_tls.fbos[12].color_tex[0] == 1);
+    CHECK(g_perf_tls.fbos[12].draw_buf_n == 1);
+    CHECK(g_perf_tls.clr_deferred == 1);
+    CHECK(g_perf_tls.clr_flushed == 1);
+
+    /* A follow-up non-color attach with no pending emits no clear. */
+    fg_log_reset();
+    app_fbo_tex2d(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 6, 0);
+    const int plain_tex2d[] = { FG_EV_FBO_TEX2D };
+    expect_events("same-fbo depth tex2d no pending", plain_tex2d, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 1);
+
+    /* Skip/defer remain usable after the non-color flush. */
+    fg_log_reset();
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(fg.nevents == 0);
+    CHECK(g_perf_tls.clr_skipped == 1);
+    CHECK(g_perf_tls.clr_deferred == 1);
+    expect_tex_clear(1, 0.10f, 0.20f, 0.30f, 0.40f, 1);
+
+    app_clear_color(0.15f, 0.25f, 0.35f, 0.45f);
+    fg_log_reset();
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(fg.nevents == 0);
+    CHECK(g_perf_tls.pending_count == 1);
+    CHECK(g_perf_tls.clr_deferred == 2);
+    const int flush_seq[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                              FG_EV_READ_PIXELS };
+    fg_log_reset();
+    app_read_pixels(0, 0, 8, 8, GL_RGBA, GL_FLOAT, NULL);
+    expect_events("same-fbo deferred flush", flush_seq, 4);
+    expect_clear_event(&fg.events[1], 12, 0, 0.15f, 0.25f, 0.35f, 0.45f);
+    expect_tex_clear(1, 0.15f, 0.25f, 0.35f, 0.45f, 2);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 2);
+    CHECK(g_perf_tls.clr_deferred == 2);
+    CHECK(g_perf_tls.clr_skipped == 1);
+
+    /* 2) Generic glFramebufferTexture non-color on the pending FBO. */
+    setup_pending_clear(12, 2, 0, 0.21f, 0.22f, 0.23f, 0.24f);
+    fg_log_reset();
+    app_fbo_tex(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, 5, 0);
+    check_flush_before_attach("same-fbo stencil generic tex", seq_tex, 4, 1, 12, 0, 0.21f,
+                              0.22f, 0.23f, 0.24f, 2, 1);
+    CHECK(fg.events[3].a == GL_STENCIL_ATTACHMENT && fg.events[3].b == 5);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 3);
+    CHECK(g_perf_tls.clr_deferred == 3);
+
+    /* 3) glFramebufferTextureLayer non-color on the pending FBO. */
+    setup_pending_clear(12, 3, 0, 0.31f, 0.32f, 0.33f, 0.34f);
+    fg_log_reset();
+    app_fbo_tex_layer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, 5, 0, 1);
+    check_flush_before_attach("same-fbo depth layer", seq_layer, 4, 1, 12, 0, 0.31f, 0.32f,
+                              0.33f, 0.34f, 3, 1);
+    CHECK(fg.events[3].a == GL_DEPTH_ATTACHMENT && fg.events[3].b == 5);
+    CHECK(fg.events[3].slot == 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 4);
+
+    /* 4) glFramebufferTexture2D non-color on the pending FBO. */
+    setup_pending_clear(12, 4, 0, 0.41f, 0.42f, 0.43f, 0.44f);
+    fg_log_reset();
+    app_fbo_tex2d(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 6, 0);
+    check_flush_before_attach("same-fbo depth tex2d", seq_tex2d, 4, 1, 12, 0, 0.41f, 0.42f,
+                              0.43f, 0.44f, 4, 1);
+    CHECK(fg.events[3].a == GL_DEPTH_ATTACHMENT && fg.events[3].b == 6);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 5);
+
+    /* 5) GL_DRAW_FRAMEBUFFER target when DRAW FBO is the pending FBO. */
+    setup_pending_clear(12, 5, 0, 0.51f, 0.52f, 0.53f, 0.54f);
+    fg_log_reset();
+    app_fbo_tex2d(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 6, 0);
+    check_flush_before_attach("same-fbo draw-target stencil tex2d", seq_tex2d, 4, 1, 12, 0,
+                              0.51f, 0.52f, 0.53f, 0.54f, 5, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 6);
+
+    /* 6) Named non-color attach on the pending FBO. */
+    setup_pending_clear(12, 6, 0, 0.61f, 0.62f, 0.63f, 0.64f);
+    fg_log_reset();
+    app_named_fbo_rb(12, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 10);
+    check_flush_before_attach("same-fbo named depth rb", seq_named_rb, 4, 1, 12, 0, 0.61f,
+                              0.62f, 0.63f, 0.64f, 6, 1);
+    CHECK(fg.events[3].a == GL_DEPTH_ATTACHMENT && fg.events[3].b == 10);
+    CHECK(fg.events[3].fbo == 12);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 7);
+
+    setup_pending_clear(12, 7, 0, 0.71f, 0.72f, 0.73f, 0.74f);
+    fg_log_reset();
+    app_named_fbo_tex(12, GL_DEPTH_ATTACHMENT, 5, 0);
+    check_flush_before_attach("same-fbo named depth tex", seq_named_tex, 4, 1, 12, 0, 0.71f,
+                              0.72f, 0.73f, 0.74f, 7, 1);
+    CHECK(fg.events[3].a == GL_DEPTH_ATTACHMENT && fg.events[3].b == 5);
+    CHECK(fg.events[3].fbo == 12);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 8);
+
+    setup_pending_clear(12, 8, 0, 0.75f, 0.76f, 0.77f, 0.78f);
+    fg_log_reset();
+    app_named_fbo_tex_layer(12, GL_STENCIL_ATTACHMENT, 5, 0, 1);
+    check_flush_before_attach("same-fbo named stencil layer", seq_named_layer, 4, 1, 12, 0,
+                              0.75f, 0.76f, 0.77f, 0.78f, 8, 1);
+    CHECK(fg.events[3].a == GL_STENCIL_ATTACHMENT && fg.events[3].b == 5);
+    CHECK(fg.events[3].slot == 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 9);
+
+    /* 7) READ target is the pending FBO while DRAW target is another FBO:
+     *    the flush must switch to the pending FBO and restore the draw FBO. */
+    setup_pending_clear(20, 9, 0, 0.80f, 0.81f, 0.82f, 0.83f);
+    app_bind_fbo(GL_FRAMEBUFFER, 30);
+    app_bind_fbo(GL_READ_FRAMEBUFFER, 20);
+    CHECK(g_perf_tls.draw_fbo == 30);
+    CHECK(g_perf_tls.read_fbo == 20);
+    CHECK(g_perf_tls.pending_count == 1);
+    fg_log_reset();
+    app_fbo_tex2d(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 6, 0);
+    check_flush_before_attach("same-fbo read-target depth tex2d", seq_read_flush, 6, 2, 20, 0,
+                              0.80f, 0.81f, 0.82f, 0.83f, 9, 1);
+    CHECK(fg.events[1].a == GL_DRAW_FRAMEBUFFER && fg.events[1].b == 20);
+    CHECK(fg.events[3].a == GL_DRAW_FRAMEBUFFER && fg.events[3].b == 30);
+    CHECK(fg.events[5].a == GL_DEPTH_ATTACHMENT && fg.events[5].b == 6);
+    CHECK(fg.events[5].fbo == 20);
+    CHECK(fg.draw_fbo == 30);
+    CHECK(g_perf_tls.draw_fbo == 30);
+    CHECK(g_perf_tls.read_fbo == 20);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[20].unsafe == 0);
+    CHECK(g_perf_tls.fbos[30].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 10);
+
+    /* 8) Named non-color attach on the pending FBO while DRAW is another FBO. */
+    setup_pending_clear(20, 10, 0, 0.90f, 0.91f, 0.92f, 0.93f);
+    app_bind_fbo(GL_FRAMEBUFFER, 30);
+    CHECK(g_perf_tls.draw_fbo == 30);
+    CHECK(g_perf_tls.pending_count == 1);
+    fg_log_reset();
+    app_named_fbo_rb(20, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 11);
+    check_flush_before_attach("same-fbo named depth rb other draw", seq_named_flush, 6, 2, 20, 0,
+                              0.90f, 0.91f, 0.92f, 0.93f, 10, 1);
+    CHECK(fg.events[1].a == GL_DRAW_FRAMEBUFFER && fg.events[1].b == 20);
+    CHECK(fg.events[3].a == GL_DRAW_FRAMEBUFFER && fg.events[3].b == 30);
+    CHECK(fg.events[5].a == GL_DEPTH_ATTACHMENT && fg.events[5].b == 11);
+    CHECK(fg.events[5].fbo == 20);
+    CHECK(fg.draw_fbo == 30);
+    CHECK(g_perf_tls.draw_fbo == 30);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[20].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 11);
+
+    /* 9) DRAW target is the pending FBO while READ target is another FBO. */
+    setup_pending_clear(20, 11, 0, 0.95f, 0.96f, 0.97f, 0.98f);
+    app_bind_fbo(GL_FRAMEBUFFER, 30);
+    app_bind_fbo(GL_DRAW_FRAMEBUFFER, 20);
+    CHECK(g_perf_tls.draw_fbo == 20);
+    CHECK(g_perf_tls.read_fbo == 30);
+    CHECK(g_perf_tls.pending_count == 1);
+    fg_log_reset();
+    app_fbo_tex_layer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, 5, 0, 1);
+    check_flush_before_attach("same-fbo draw-target depth layer", seq_layer, 4, 1, 20, 0,
+                              0.95f, 0.96f, 0.97f, 0.98f, 11, 1);
+    CHECK(fg.events[3].a == GL_DEPTH_ATTACHMENT && fg.events[3].b == 5);
+    CHECK(fg.events[3].fbo == 20);
+    CHECK(fg.draw_fbo == 20);
+    CHECK(g_perf_tls.draw_fbo == 20);
+    CHECK(g_perf_tls.read_fbo == 30);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[20].unsafe == 0);
+    CHECK(g_perf_tls.clr_flushed == 12);
+
+    CHECK(g_perf_tls.clr_deferred == 12);
+    CHECK(g_perf_tls.clr_flushed == 12);
+    CHECK(g_perf_tls.clr_skipped == 1);
+    CHECK(g_perf_tls.clr_executed == 0);
+}
+
+/* ---- multi-pending: targeted non-color flush leaves other FBOs pending ---- */
+static void scenario_noncolor_multi_pending(void) {
+    runtime_init(0);
+
+    /* Two FBOs each get a deferred clear.  Attach color targets first so the
+     * color-attachment hook's own flush-all path does not create the pending. */
+    setup_single_att(10, 1, 0);
+    setup_single_att(20, 2, 0);
+    CHECK(g_perf_tls.pending_count == 0);
+    app_bind_fbo(GL_FRAMEBUFFER, 10);
+    app_clear_color(0.10f, 0.20f, 0.30f, 0.40f);
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(g_perf_tls.pending_count == 1);
+    app_bind_fbo(GL_FRAMEBUFFER, 20);
+    app_clear_color(0.11f, 0.21f, 0.31f, 0.41f);
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(g_perf_tls.pending_count == 2);
+    CHECK(g_perf_tls.texs[1].pending_clear == 1 && g_perf_tls.texs[1].pending_fbo == 10);
+    CHECK(g_perf_tls.texs[2].pending_clear == 1 && g_perf_tls.texs[2].pending_fbo == 20);
+    CHECK(g_perf_tls.clr_deferred == 2);
+
+    /* Same-FBO non-color attach on FBO 10 flushes only FBO 10's pending. */
+    app_bind_fbo(GL_FRAMEBUFFER, 10);
+    CHECK(g_perf_tls.draw_fbo == 10 && g_perf_tls.read_fbo == 10);
+    fg_log_reset();
+    app_fbo_rb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 7);
+    const int same_seq[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                             FG_EV_FBO_RB };
+    expect_events("multi-pending same-fbo depth rb", same_seq, 4);
+    expect_clear_event(&fg.events[1], 10, 0, 0.10f, 0.20f, 0.30f, 0.40f);
+    expect_tex_clear(1, 0.10f, 0.20f, 0.30f, 0.40f, 1);
+    CHECK(fg.texs[2].clear_count == 0);
+    CHECK(g_perf_tls.pending_count == 1);
+    CHECK(g_perf_tls.texs[1].pending_clear == 0);
+    CHECK(g_perf_tls.texs[2].pending_clear == 1);
+    CHECK(g_perf_tls.texs[2].pending_fbo == 20);
+    CHECK(g_perf_tls.clr_deferred == 2);
+    CHECK(g_perf_tls.clr_flushed == 1);
+    CHECK(g_perf_tls.fbos[10].unsafe == 0);
+
+    /* A named non-color attach on FBO 20 flushes the remaining pending FBO 20
+     * and restores draw FBO 10; the attach event is last. */
+    fg_log_reset();
+    app_named_fbo_rb(20, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 8);
+    const int named_seq[] = { FG_EV_COLOR_MASK, FG_EV_BIND_FBO, FG_EV_CLEAR_BUF_FV,
+                              FG_EV_BIND_FBO, FG_EV_COLOR_MASK, FG_EV_NAMED_FBO_RB };
+    expect_events("multi-pending named fbo depth rb", named_seq, 6);
+    expect_clear_event(&fg.events[2], 20, 0, 0.11f, 0.21f, 0.31f, 0.41f);
+    CHECK(fg.events[1].a == GL_DRAW_FRAMEBUFFER && fg.events[1].b == 20);
+    CHECK(fg.events[3].a == GL_DRAW_FRAMEBUFFER && fg.events[3].b == 10);
+    CHECK(fg.events[5].a == GL_DEPTH_ATTACHMENT && fg.events[5].b == 8);
+    CHECK(fg.events[5].fbo == 20);
+    expect_tex_clear(2, 0.11f, 0.21f, 0.31f, 0.41f, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 2);
+    CHECK(fg.draw_fbo == 10);
+    CHECK(g_perf_tls.draw_fbo == 10);
+    CHECK(g_perf_tls.read_fbo == 10);
+    CHECK(g_perf_tls.fbos[10].unsafe == 0);
+    CHECK(g_perf_tls.fbos[20].unsafe == 0);
+
+    /* GL_NONE slot 1 pending + same-FBO non-color attach. */
+    setup_pending_clear(12, 5, 1, 0.50f, 0.51f, 0.52f, 0.53f);
+    CHECK(g_perf_tls.texs[5].pending_slot == 1);
+    CHECK(g_perf_tls.texs[5].pending_fbo == 12);
+    fg_log_reset();
+    app_fbo_rb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 9);
+    const int hole_seq[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                             FG_EV_FBO_RB };
+    expect_events("multi-pending hole-slot depth rb", hole_seq, 4);
+    expect_clear_event(&fg.events[1], 12, 1, 0.50f, 0.51f, 0.52f, 0.53f);
+    expect_tex_clear(5, 0.50f, 0.51f, 0.52f, 0.53f, 1);
+    CHECK(fg.texs[5].last_clear_slot == 1);
+    CHECK(fg.texs[5].last_clear_fbo == 12);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+
+    /* Hole-slot pending on FBO 12, named non-color attach while draw is FBO 30:
+     * the flush binds FBO 12, clears slot 1, and restores draw FBO 30. */
+    setup_pending_clear(12, 6, 1, 0.60f, 0.61f, 0.62f, 0.63f);
+    CHECK(g_perf_tls.texs[6].pending_slot == 1);
+    app_bind_fbo(GL_FRAMEBUFFER, 30);
+    CHECK(g_perf_tls.draw_fbo == 30);
+    fg_log_reset();
+    app_named_fbo_rb(12, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 10);
+    const int hole_named_seq[] = { FG_EV_COLOR_MASK, FG_EV_BIND_FBO, FG_EV_CLEAR_BUF_FV,
+                                   FG_EV_BIND_FBO, FG_EV_COLOR_MASK, FG_EV_NAMED_FBO_RB };
+    expect_events("multi-pending hole-slot named depth rb", hole_named_seq, 6);
+    expect_clear_event(&fg.events[2], 12, 1, 0.60f, 0.61f, 0.62f, 0.63f);
+    CHECK(fg.events[1].a == GL_DRAW_FRAMEBUFFER && fg.events[1].b == 12);
+    CHECK(fg.events[3].a == GL_DRAW_FRAMEBUFFER && fg.events[3].b == 30);
+    CHECK(fg.events[5].a == GL_DEPTH_ATTACHMENT && fg.events[5].b == 10);
+    CHECK(fg.events[5].fbo == 12);
+    expect_tex_clear(6, 0.60f, 0.61f, 0.62f, 0.63f, 1);
+    CHECK(fg.texs[6].last_clear_slot == 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(fg.draw_fbo == 30);
+    CHECK(g_perf_tls.draw_fbo == 30);
+    CHECK(g_perf_tls.fbos[12].unsafe == 0);
+
+    /* Two pending clears survive a non-color attach on an unrelated FBO. */
+    setup_single_att(10, 7, 0);
+    setup_single_att(20, 8, 0);
+    CHECK(g_perf_tls.pending_count == 0);
+    app_bind_fbo(GL_FRAMEBUFFER, 10);
+    app_clear_color(0.70f, 0.71f, 0.72f, 0.73f);
+    app_clear(GL_COLOR_BUFFER_BIT);
+    app_bind_fbo(GL_FRAMEBUFFER, 20);
+    app_clear_color(0.80f, 0.81f, 0.82f, 0.83f);
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(g_perf_tls.pending_count == 2);
+    CHECK(g_perf_tls.clr_deferred == 6);
+    CHECK(g_perf_tls.clr_flushed == 4);
+    app_bind_fbo(GL_FRAMEBUFFER, 30);
+    fg_log_reset();
+    app_fbo_rb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 11);
+    const int other_seq[] = { FG_EV_FBO_RB };
+    expect_events("multi-pending unrelated fbo depth rb", other_seq, 1);
+    CHECK(fg.texs[7].clear_count == 0);
+    CHECK(fg.texs[8].clear_count == 0);
+    CHECK(g_perf_tls.pending_count == 2);
+    CHECK(g_perf_tls.texs[7].pending_clear == 1 && g_perf_tls.texs[7].pending_fbo == 10);
+    CHECK(g_perf_tls.texs[8].pending_clear == 1 && g_perf_tls.texs[8].pending_fbo == 20);
+    CHECK(g_perf_tls.clr_deferred == 6);
+    CHECK(g_perf_tls.clr_flushed == 4);
+    CHECK(g_perf_tls.clr_skipped == 0);
+    CHECK(g_perf_tls.clr_executed == 0);
+}
+
+/* ---- deletion hardening: flush ALL pending before deleting depth attachments ---- */
+static void scenario_delete_hardening(void) {
+    runtime_init(0);
+
+    /* 1) Depth texture attached to FBO 10; pending color clear on FBO 10. */
+    setup_single_att(10, 1, 0);
+    fg_log_reset();
+    app_fbo_tex2d(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 5, 0);
+    const int depth_tex_attach[] = { FG_EV_FBO_TEX2D };
+    expect_events("delete-tex depth attach", depth_tex_attach, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.fbos[10].unsafe == 0);
+    app_clear_color(0.10f, 0.20f, 0.30f, 0.40f);
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(g_perf_tls.pending_count == 1);
+    CHECK(g_perf_tls.texs[1].pending_clear == 1);
+    CHECK(g_perf_tls.texs[1].pending_fbo == 10);
+    CHECK(g_perf_tls.clr_deferred == 1);
+    CHECK(fg.texs[1].clear_count == 0);
+
+    fg_log_reset();
+    unsigned del_depth_tex = 5;
+    app_delete_tex(1, &del_depth_tex);
+    const int delete_tex_seq[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                                   FG_EV_DELETE_TEX };
+    expect_events("delete-tex flush before delete", delete_tex_seq, 4);
+    expect_clear_event(&fg.events[1], 10, 0, 0.10f, 0.20f, 0.30f, 0.40f);
+    CHECK(fg.events[3].a == 1 && fg.events[3].b == 5);
+    expect_tex_clear(1, 0.10f, 0.20f, 0.30f, 0.40f, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 1);
+    CHECK(g_perf_tls.clr_deferred == 1);
+    CHECK(g_perf_tls.fbos[10].unsafe == 0);
+
+    /* Reattach depth; the already-flushed clear must not replay or be lost. */
+    fg_log_reset();
+    app_fbo_tex2d(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 6, 0);
+    const int reattach_tex[] = { FG_EV_FBO_TEX2D };
+    expect_events("delete-tex reattach depth", reattach_tex, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 1);
+    expect_tex_clear(1, 0.10f, 0.20f, 0.30f, 0.40f, 1);
+    app_clear_color(0.10f, 0.20f, 0.30f, 0.40f);
+    fg_log_reset();
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(fg.nevents == 0);
+    CHECK(g_perf_tls.clr_skipped == 1);
+    expect_tex_clear(1, 0.10f, 0.20f, 0.30f, 0.40f, 1);
+
+    /* 2) Depth renderbuffer on FBO 20; pending color clear on FBO 20. */
+    setup_single_att(20, 2, 0);
+    fg_log_reset();
+    app_fbo_rb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 7);
+    const int depth_rb_attach[] = { FG_EV_FBO_RB };
+    expect_events("delete-rb depth attach", depth_rb_attach, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    app_clear_color(0.21f, 0.31f, 0.41f, 0.51f);
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(g_perf_tls.pending_count == 1);
+    CHECK(g_perf_tls.clr_deferred == 2);
+    CHECK(fg.texs[2].clear_count == 0);
+
+    fg_log_reset();
+    unsigned del_depth_rb = 7;
+    app_delete_rbs(1, &del_depth_rb);
+    const int delete_rb_seq[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                                  FG_EV_DELETE_RBS };
+    expect_events("delete-rb flush before delete", delete_rb_seq, 4);
+    expect_clear_event(&fg.events[1], 20, 0, 0.21f, 0.31f, 0.41f, 0.51f);
+    CHECK(fg.events[3].a == 1 && fg.events[3].b == 7);
+    expect_tex_clear(2, 0.21f, 0.31f, 0.41f, 0.51f, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 2);
+    CHECK(g_perf_tls.clr_deferred == 2);
+
+    fg_log_reset();
+    app_fbo_rb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 8);
+    const int reattach_rb[] = { FG_EV_FBO_RB };
+    expect_events("delete-rb reattach depth", reattach_rb, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 2);
+    expect_tex_clear(2, 0.21f, 0.31f, 0.41f, 0.51f, 1);
+    app_clear_color(0.21f, 0.31f, 0.41f, 0.51f);
+    fg_log_reset();
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(fg.nevents == 0);
+    CHECK(g_perf_tls.clr_skipped == 2);
+
+    /* 3) Same deletion via the glDeleteRenderbuffersEXT alias. */
+    setup_single_att(30, 3, 0);
+    fg_log_reset();
+    app_fbo_rb(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 9);
+    expect_events("delete-rb-ext depth attach", depth_rb_attach, 1);
+    app_clear_color(0.31f, 0.41f, 0.51f, 0.61f);
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(g_perf_tls.pending_count == 1);
+    CHECK(g_perf_tls.clr_deferred == 3);
+    CHECK(fg.texs[3].clear_count == 0);
+    fg_log_reset();
+    unsigned del_ext_rb = 9;
+    app_delete_rbs_ext(1, &del_ext_rb);
+    const int delete_rb_ext_seq[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                                      FG_EV_DELETE_RBS };
+    expect_events("delete-rb-ext flush before delete", delete_rb_ext_seq, 4);
+    expect_clear_event(&fg.events[1], 30, 0, 0.31f, 0.41f, 0.51f, 0.61f);
+    CHECK(fg.events[3].a == 1 && fg.events[3].b == 9);
+    expect_tex_clear(3, 0.31f, 0.41f, 0.51f, 0.61f, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 3);
+    CHECK(g_perf_tls.clr_deferred == 3);
+
+    /* 4) Delete flushes ALL pending, including clears on other FBOs. */
+    setup_single_att(25, 4, 0);
+    setup_single_att(26, 5, 0);
+    app_bind_fbo(GL_FRAMEBUFFER, 25);
+    app_clear_color(0.40f, 0.41f, 0.42f, 0.43f);
+    app_clear(GL_COLOR_BUFFER_BIT);
+    app_bind_fbo(GL_FRAMEBUFFER, 26);
+    app_clear_color(0.50f, 0.51f, 0.52f, 0.53f);
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(g_perf_tls.pending_count == 2);
+    CHECK(g_perf_tls.clr_deferred == 5);
+    app_bind_fbo(GL_FRAMEBUFFER, 25);
+    fg_log_reset();
+    unsigned unused_tex = 79;
+    app_delete_tex(1, &unused_tex);
+    const int delete_multi_seq[] = { FG_EV_COLOR_MASK,   FG_EV_CLEAR_BUF_FV,
+                                     FG_EV_COLOR_MASK,   FG_EV_COLOR_MASK,
+                                     FG_EV_BIND_FBO,     FG_EV_CLEAR_BUF_FV,
+                                     FG_EV_BIND_FBO,     FG_EV_COLOR_MASK,
+                                     FG_EV_DELETE_TEX };
+    expect_events("delete-tex flush all multi-pending", delete_multi_seq, 9);
+    expect_clear_event(&fg.events[1], 25, 0, 0.40f, 0.41f, 0.42f, 0.43f);
+    expect_clear_event(&fg.events[5], 26, 0, 0.50f, 0.51f, 0.52f, 0.53f);
+    CHECK(fg.events[4].a == GL_DRAW_FRAMEBUFFER && fg.events[4].b == 26);
+    CHECK(fg.events[6].a == GL_DRAW_FRAMEBUFFER && fg.events[6].b == 25);
+    CHECK(fg.events[8].a == 1 && fg.events[8].b == 79);
+    expect_tex_clear(4, 0.40f, 0.41f, 0.42f, 0.43f, 1);
+    expect_tex_clear(5, 0.50f, 0.51f, 0.52f, 0.53f, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 5);
+    CHECK(g_perf_tls.clr_deferred == 5);
+    CHECK(fg.draw_fbo == 25);
+    CHECK(g_perf_tls.draw_fbo == 25);
+
+    /* 5) Normal deletes with no pending still forward and update tracking. */
+    app_active_tex(GL_TEXTURE0);
+    app_bind_tex(GL_TEXTURE_2D, 77);
+    CHECK(g_perf_tls.texs[77].target == GL_TEXTURE_2D);
+    CHECK(g_perf_tls.bound_tex2d_known[0] == 1 && g_perf_tls.bound_tex2d[0] == 77);
+    fg_log_reset();
+    unsigned del_plain_tex = 77;
+    app_delete_tex(1, &del_plain_tex);
+    const int normal_del_tex[] = { FG_EV_DELETE_TEX };
+    expect_events("normal delete tex", normal_del_tex, 1);
+    CHECK(fg.events[0].a == 1 && fg.events[0].b == 77);
+    CHECK(g_perf_tls.texs[77].target == 0);
+    CHECK(g_perf_tls.bound_tex2d[0] == 0);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 5);
+
+    fg_log_reset();
+    unsigned del_plain_rb = 88;
+    app_delete_rbs(1, &del_plain_rb);
+    const int normal_del_rb[] = { FG_EV_DELETE_RBS };
+    expect_events("normal delete rb", normal_del_rb, 1);
+    CHECK(fg.events[0].a == 1 && fg.events[0].b == 88);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 5);
+    CHECK(g_perf_tls.clr_skipped == 2);
+    CHECK(g_perf_tls.clr_executed == 0);
 }
 
 /* ---- review3 P2-3: generic glFramebufferTexture target tracking ---- */
@@ -2348,116 +3018,638 @@ static void scenario_named_color_rb(void) {
     CHECK(g_perf_tls.clr_skipped == 0);
 }
 
-/* ---- review3 P2-4: newly synced hooks must drop old-context pending ---- */
-static void check_ctx_switch_dropped(void) {
+/* ---- review3 P2-4 / ctx switch: permanently disable all perf optimizations ---- */
+typedef enum {
+    CTX_ENTRY_READPIXELS,
+    CTX_ENTRY_DELETE_TEX,
+    CTX_ENTRY_DRAW_BUFFERS,
+    CTX_ENTRY_DELETE_FBOS,
+    CTX_ENTRY_CLEAR_BUFFER,
+    CTX_ENTRY_BLIT,
+    CTX_ENTRY_UPLOAD,
+    CTX_ENTRY_NAMED_DEPTH_TEX,
+    CTX_ENTRY_NAMED_DEPTH_RB,
+    CTX_ENTRY_NAMED_STENCIL_LAYER,
+    CTX_ENTRY_DRAW,
+    CTX_ENTRY_FULLSCREEN_DRAW,
+    CTX_ENTRY_CLEAR,
+    CTX_ENTRY_BIND_FBO,
+    CTX_ENTRY_DELETE_RBS,
+    CTX_ENTRY_GEN_MIPMAP,
+    CTX_ENTRY_GEN_TEX_MIPMAP,
+    CTX_ENTRY_COPY_TEX_SUB2D,
+    CTX_ENTRY_COPY_TEX2D,
+    CTX_ENTRY_POP_ATTRIB,
+    CTX_ENTRY_DISPLAY_LIST
+} CtxSwitchEntry;
+
+static void check_ctx_switch_disabled(int expect_fbo_drawn, unsigned expect_draw_fbo,
+                                      unsigned expect_read_fbo) {
     CHECK(g_perf_tls.ctx == g_mock_ctx);
+    CHECK(g_perf_skip_clear == 0);
+    CHECK(g_perf_defer_clear == 0);
+    CHECK(g_perf_fbo0_inv == 0);
+    CHECK(g_perf_tbdr_mode == 0);
+    CHECK(g_perf_profile == 0);
+    CHECK(!perf_active());
     CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.flushing_pending == 0);
     CHECK(g_perf_tls.texs[1].pending_clear == 0);
-    CHECK(g_perf_tls.draw_fbo == 0);
+    CHECK(g_perf_tls.texs[1].clean == 0);
+    CHECK(g_perf_tls.texs[1].rgba[0] == 0);
     CHECK(g_perf_tls.clr_flushed == 0);
+    CHECK(g_perf_tls.clr_merged == 0);
     CHECK(fg.texs[1].clear_count == 0);
+    CHECK(g_perf_tls.draw_fbo == expect_draw_fbo);
+    CHECK(g_perf_tls.read_fbo == expect_read_fbo);
+    CHECK(g_perf_tls.fbo_drawn == (unsigned char)expect_fbo_drawn);
+    CHECK(g_perf_tls.fbo0_seen == 0);
+    CHECK(g_perf_tls.vp_known == 0);
+    CHECK(g_perf_tls.fbos[10].valid == 0);
+    CHECK(g_perf_tls.fbos[10].color_tex[0] == 0);
+    CHECK(g_perf_tls.fbos[10].draw_buf_n == 0);
+    CHECK(g_perf_tls.bound_tex2d_known[0] == 0);
+    CHECK(g_perf_tls.prog_sampler_valid[7] == 0);
 }
 
-static void scenario_ctx_switch_sync(void) {
-    runtime_init(0);
+static void scenario_ctx_switch(const char *entry) {
+    CtxSwitchEntry kind;
+    if (strcmp(entry, "readpixels") == 0) kind = CTX_ENTRY_READPIXELS;
+    else if (strcmp(entry, "delete-tex") == 0) kind = CTX_ENTRY_DELETE_TEX;
+    else if (strcmp(entry, "draw-buffers") == 0) kind = CTX_ENTRY_DRAW_BUFFERS;
+    else if (strcmp(entry, "delete-fbos") == 0) kind = CTX_ENTRY_DELETE_FBOS;
+    else if (strcmp(entry, "clear-buffer") == 0) kind = CTX_ENTRY_CLEAR_BUFFER;
+    else if (strcmp(entry, "blit") == 0) kind = CTX_ENTRY_BLIT;
+    else if (strcmp(entry, "upload") == 0) kind = CTX_ENTRY_UPLOAD;
+    else if (strcmp(entry, "named-depth-tex") == 0) kind = CTX_ENTRY_NAMED_DEPTH_TEX;
+    else if (strcmp(entry, "named-depth-rb") == 0) kind = CTX_ENTRY_NAMED_DEPTH_RB;
+    else if (strcmp(entry, "named-stencil-layer") == 0) kind = CTX_ENTRY_NAMED_STENCIL_LAYER;
+    else if (strcmp(entry, "draw") == 0) kind = CTX_ENTRY_DRAW;
+    else if (strcmp(entry, "fullscreen-draw") == 0) kind = CTX_ENTRY_FULLSCREEN_DRAW;
+    else if (strcmp(entry, "clear") == 0) kind = CTX_ENTRY_CLEAR;
+    else if (strcmp(entry, "bind-fbo") == 0) kind = CTX_ENTRY_BIND_FBO;
+    else if (strcmp(entry, "delete-rbs") == 0) kind = CTX_ENTRY_DELETE_RBS;
+    else if (strcmp(entry, "gen-mipmap") == 0) kind = CTX_ENTRY_GEN_MIPMAP;
+    else if (strcmp(entry, "gen-tex-mipmap") == 0) kind = CTX_ENTRY_GEN_TEX_MIPMAP;
+    else if (strcmp(entry, "copy-tex-sub2d") == 0) kind = CTX_ENTRY_COPY_TEX_SUB2D;
+    else if (strcmp(entry, "copy-tex2d") == 0) kind = CTX_ENTRY_COPY_TEX2D;
+    else if (strcmp(entry, "pop-attrib") == 0) kind = CTX_ENTRY_POP_ATTRIB;
+    else if (strcmp(entry, "display-list") == 0) kind = CTX_ENTRY_DISPLAY_LIST;
+    else {
+        fprintf(stderr, "unknown ctx-switch entry: %s\n", entry);
+        exit(2);
+    }
+
+    /* The named non-color hooks sync unconditionally, so they must detect a
+     * context switch even when no pending clear exists. */
+    const int with_pending =
+        !(kind == CTX_ENTRY_NAMED_DEPTH_TEX || kind == CTX_ENTRY_NAMED_DEPTH_RB ||
+          kind == CTX_ENTRY_NAMED_STENCIL_LAYER);
+
+    runtime_init(1);
+    CHECK(g_perf_skip_clear == 1);
+    CHECK(g_perf_defer_clear == 1);
+    CHECK(g_perf_fbo0_inv == 1);
+    CHECK(g_perf_tbdr_mode == 1);
+    CHECK(g_perf_profile == 1);
     CHECK(g_perf_tls.ctx == NULL);
 
-    /* Phase 1: readPixels */
-    setup_pending_clear(10, 1, 0, 0.10f, 0.20f, 0.30f, 0.40f);
-    g_mock_ctx = &g_ctx_pool[0];
-    fg_reset();
-    CHECK(g_perf_tls.ctx != g_mock_ctx);
-    app_read_pixels(0, 0, 8, 8, GL_RGBA, GL_FLOAT, NULL);
-    const int rp_seq[] = { FG_EV_READ_PIXELS };
-    expect_events("ctx-switch readpixels", rp_seq, 1);
-    check_ctx_switch_dropped();
-
-    /* Phase 2: deleteTextures */
-    setup_pending_clear(10, 1, 0, 0.20f, 0.30f, 0.40f, 0.50f);
-    g_mock_ctx = &g_ctx_pool[1];
-    fg_reset();
-    CHECK(g_perf_tls.ctx != g_mock_ctx);
-    unsigned del_tex = 77;
-    app_delete_tex(1, &del_tex);
-    const int dt_seq[] = { FG_EV_DELETE_TEX };
-    expect_events("ctx-switch delete-tex", dt_seq, 1);
-    CHECK(fg.events[0].a == 1 && fg.events[0].b == 77);
-    check_ctx_switch_dropped();
-
-    /* Phase 3: drawBuffers */
-    setup_pending_clear(10, 1, 0, 0.30f, 0.40f, 0.50f, 0.60f);
-    g_mock_ctx = &g_ctx_pool[2];
-    fg_reset();
-    CHECK(g_perf_tls.ctx != g_mock_ctx);
-    unsigned att = GL_COLOR_ATTACHMENT0;
-    app_draw_buffers(1, &att);
-    const int db_seq[] = { FG_EV_DRAW_BUFFERS };
-    expect_events("ctx-switch draw-buffers", db_seq, 1);
-    CHECK(g_perf_tls.draw_buf_n == 1 && g_perf_tls.draw_bufs[0] == GL_COLOR_ATTACHMENT0);
-    check_ctx_switch_dropped();
-
-    /* Phase 4: deleteFramebuffers */
-    setup_pending_clear(10, 1, 0, 0.40f, 0.50f, 0.60f, 0.70f);
-    g_mock_ctx = &g_ctx_pool[3];
-    fg_reset();
-    CHECK(g_perf_tls.ctx != g_mock_ctx);
-    unsigned del_fbo = 10;
-    app_delete_fbos(1, &del_fbo);
-    const int df_seq[] = { FG_EV_DELETE_FBOS };
-    expect_events("ctx-switch delete-fbos", df_seq, 1);
-    check_ctx_switch_dropped();
-
-    /* Phase 5: clearBufferfv */
-    setup_pending_clear(10, 1, 0, 0.50f, 0.60f, 0.70f, 0.80f);
-    g_mock_ctx = &g_ctx_pool[4];
-    fg_reset();
-    CHECK(g_perf_tls.ctx != g_mock_ctx);
-    float cv[4] = { 0.25f, 0.50f, 0.75f, 1.00f };
-    app_clear_buf_fv(GL_COLOR, 0, cv);
-    const int cb_seq[] = { FG_EV_CLEAR_BUF_FV };
-    expect_events("ctx-switch clear-buffer", cb_seq, 1);
-    CHECK(fg.events[0].a == GL_COLOR && fg.events[0].slot == 0 && fg.events[0].fbo == 0);
-    CHECK(g_perf_tls.fbo_drawn == 1);
-    check_ctx_switch_dropped();
-
-    /* Phase 6: blitFramebuffer */
-    setup_pending_clear(10, 1, 0, 0.60f, 0.70f, 0.80f, 0.90f);
-    g_mock_ctx = &g_ctx_pool[5];
-    fg_reset();
-    CHECK(g_perf_tls.ctx != g_mock_ctx);
-    app_blit_fbo(0, 0, 1, 1, 0, 0, 1, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    const int blit_seq[] = { FG_EV_BLIT };
-    expect_events("ctx-switch blit", blit_seq, 1);
-    CHECK(fg.events[0].a == GL_COLOR_BUFFER_BIT && fg.events[0].fbo == 0);
-    CHECK(g_perf_tls.fbo_drawn == 1);
-    check_ctx_switch_dropped();
-
-    CHECK(g_perf_tls.clr_deferred == 6);
-    CHECK(g_perf_tls.clr_flushed == 0);
-}
-
-/* Context switch followed by a texture upload hook must not flush old-context pending. */
-static void scenario_ctx_switch_upload(void) {
-    runtime_init(0);
-    setup_pending_clear(10, 1, 0, 0.70f, 0.71f, 0.72f, 0.73f);
+    if (with_pending) {
+        setup_pending_clear(10, 1, 0, 0.10f, 0.20f, 0.30f, 0.40f);
+        CHECK(g_perf_tls.pending_count == 1);
+        CHECK(g_perf_tls.texs[1].pending_clear == 1);
+        CHECK(g_perf_tls.texs[1].clean == 1);
+        CHECK(g_perf_tls.texs[1].rgba[0] != 0);
+        CHECK(g_perf_tls.clr_deferred == 1);
+    } else {
+        setup_single_att(10, 1, 0);
+        CHECK(g_perf_tls.pending_count == 0);
+        CHECK(g_perf_tls.texs[1].pending_clear == 0);
+        CHECK(g_perf_tls.clr_deferred == 0);
+        /* Give the tracking tables a non-zero checkpoint to verify clearing. */
+        g_perf_tls.texs[1].clean = 1;
+        g_perf_tls.texs[1].rgba[0] = 0x3F800000u;
+    }
+    CHECK(g_perf_tls.ctx == g_mock_ctx);
+    CHECK(g_logged_perf_ctx_switch == 0);
+    CHECK(warn_find_from(0, "perf GL context switch detected") == NULL);
+    CHECK(log_count_warn_from(0) == 0);
     app_active_tex(GL_TEXTURE0);
     app_bind_tex(GL_TEXTURE_2D, 1);
-    CHECK(g_perf_tls.active_tex_unit == 0);
     CHECK(g_perf_tls.bound_tex2d_known[0] == 1);
     CHECK(g_perf_tls.bound_tex2d[0] == 1);
-    CHECK(g_perf_tls.pending_count == 1);
-    CHECK(g_perf_tls.texs[1].pending_clear == 1);
+    CHECK(g_perf_tls.fbos[10].valid == 1);
+    CHECK(g_perf_tls.fbos[10].color_tex[0] == 1);
+    g_perf_tls.prog_sampler_valid[7] = 1;
+    g_perf_tls.fbo0_seen = 1;
+    g_perf_tls.vp_known = 1;
+    g_perf_tls.vp_w = 640;
+    g_perf_tls.vp_h = 480;
+    if (with_pending) {
+        CHECK(g_perf_tls.fbo_drawn == 1);
+    } else {
+        CHECK(g_perf_tls.fbo_drawn == 0);
+        g_perf_tls.fbo_drawn = 1;
+    }
 
-    g_mock_ctx = &g_ctx_pool[6];
+    const int base_logs = g_log_count;
+    g_mock_ctx = &g_ctx_pool[0];
+    /* Model the new GL context's default fake state (FBO 0 bound, no events). */
     fg_reset();
     CHECK(g_perf_tls.ctx != g_mock_ctx);
-    perf_note_tex_upload(GL_TEXTURE_2D);
 
-    CHECK(fg.nevents == 0);
-    CHECK(g_perf_tls.ctx == g_mock_ctx);
-    CHECK(g_perf_tls.pending_count == 0);
-    CHECK(g_perf_tls.texs[1].pending_clear == 0);
+    int expect_fbo_drawn = 0;
+    unsigned expect_draw_fbo = 0;
+    unsigned expect_read_fbo = 0;
+    switch (kind) {
+        case CTX_ENTRY_READPIXELS: {
+            app_read_pixels(0, 0, 8, 8, GL_RGBA, GL_FLOAT, NULL);
+            const int seq[] = { FG_EV_READ_PIXELS };
+            expect_events("ctx-switch readpixels", seq, 1);
+            CHECK(fg.events[0].a == 8 && fg.events[0].b == 8);
+            break;
+        }
+        case CTX_ENTRY_DELETE_TEX: {
+            unsigned tex = 77;
+            app_delete_tex(1, &tex);
+            const int seq[] = { FG_EV_DELETE_TEX };
+            expect_events("ctx-switch delete-tex", seq, 1);
+            CHECK(fg.events[0].a == 1 && fg.events[0].b == 77);
+            break;
+        }
+        case CTX_ENTRY_DRAW_BUFFERS: {
+            unsigned att = GL_COLOR_ATTACHMENT0;
+            app_draw_buffers(1, &att);
+            const int seq[] = { FG_EV_DRAW_BUFFERS };
+            expect_events("ctx-switch draw-buffers", seq, 1);
+            CHECK(g_perf_tls.draw_buf_n == 1 &&
+                  g_perf_tls.draw_bufs[0] == GL_COLOR_ATTACHMENT0);
+            break;
+        }
+        case CTX_ENTRY_DELETE_FBOS: {
+            unsigned fbo = 10;
+            app_delete_fbos(1, &fbo);
+            const int seq[] = { FG_EV_DELETE_FBOS };
+            expect_events("ctx-switch delete-fbos", seq, 1);
+            CHECK(fg.events[0].a == 1 && fg.events[0].b == 10);
+            break;
+        }
+        case CTX_ENTRY_CLEAR_BUFFER: {
+            const float cv[4] = { 0.25f, 0.50f, 0.75f, 1.00f };
+            app_clear_buf_fv(GL_COLOR, 0, cv);
+            const int seq[] = { FG_EV_CLEAR_BUF_FV };
+            expect_events("ctx-switch clear-buffer", seq, 1);
+            CHECK(fg.events[0].a == GL_COLOR && fg.events[0].slot == 0 &&
+                  fg.events[0].fbo == 0);
+            expect_fbo_drawn = 1;
+            break;
+        }
+        case CTX_ENTRY_BLIT: {
+            app_blit_fbo(0, 0, 1, 1, 0, 0, 1, 1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            const int seq[] = { FG_EV_BLIT };
+            expect_events("ctx-switch blit", seq, 1);
+            CHECK(fg.events[0].a == GL_COLOR_BUFFER_BIT && fg.events[0].fbo == 0);
+            expect_fbo_drawn = 1;
+            break;
+        }
+        case CTX_ENTRY_UPLOAD: {
+            perf_note_tex_upload(GL_TEXTURE_2D);
+            expect_events("ctx-switch upload", NULL, 0);
+            break;
+        }
+        case CTX_ENTRY_NAMED_DEPTH_TEX: {
+            app_named_fbo_tex(10, GL_DEPTH_ATTACHMENT, 5, 0);
+            const int seq[] = { FG_EV_NAMED_FBO_TEX };
+            expect_events("ctx-switch named-depth-tex", seq, 1);
+            CHECK(fg.events[0].a == GL_DEPTH_ATTACHMENT && fg.events[0].b == 5);
+            CHECK(fg.events[0].fbo == 10);
+            break;
+        }
+        case CTX_ENTRY_NAMED_DEPTH_RB: {
+            app_named_fbo_rb(10, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 7);
+            const int seq[] = { FG_EV_NAMED_FBO_RB };
+            expect_events("ctx-switch named-depth-rb", seq, 1);
+            CHECK(fg.events[0].a == GL_DEPTH_ATTACHMENT && fg.events[0].b == 7);
+            CHECK(fg.events[0].fbo == 10);
+            break;
+        }
+        case CTX_ENTRY_NAMED_STENCIL_LAYER: {
+            app_named_fbo_tex_layer(10, GL_STENCIL_ATTACHMENT, 5, 0, 1);
+            const int seq[] = { FG_EV_NAMED_FBO_TEX_LAYER };
+            expect_events("ctx-switch named-stencil-layer", seq, 1);
+            CHECK(fg.events[0].a == GL_STENCIL_ATTACHMENT && fg.events[0].b == 5);
+            CHECK(fg.events[0].slot == 1);
+            CHECK(fg.events[0].fbo == 10);
+            break;
+        }
+        case CTX_ENTRY_DRAW: {
+            /* Quads calls these draw hooks before the real draw; the switch
+             * must be detected before pending clears can be materialized in
+             * the new context. */
+            perf_note_draw_to_fbo();
+            expect_events("ctx-switch draw", NULL, 0);
+            expect_fbo_drawn = 1;
+            break;
+        }
+        case CTX_ENTRY_FULLSCREEN_DRAW: {
+            /* quads_draw() calls perf_before_fullscreen_draw() before
+             * quads_note_draw()/perf_note_draw_to_fbo(); this isolates the
+             * fullscreen draw hook as the first post-switch sync entry. */
+            perf_before_fullscreen_draw(GL_QUADS, 0, 4);
+            expect_events("ctx-switch fullscreen-draw", NULL, 0);
+            expect_fbo_drawn = 1;
+            break;
+        }
+        case CTX_ENTRY_CLEAR: {
+            /* glClear is one of the most likely first calls on a new context:
+             * the switch must be detected before any skip/defer classification,
+             * then the application's own clear runs unoptimized. */
+            app_clear(GL_COLOR_BUFFER_BIT);
+            const int seq[] = { FG_EV_CLEAR };
+            expect_events("ctx-switch clear", seq, 1);
+            CHECK(fg.events[0].a == GL_COLOR_BUFFER_BIT);
+            CHECK(fg.events[0].fbo == 0);
+            expect_fbo_drawn = 1;
+            break;
+        }
+        case CTX_ENTRY_BIND_FBO: {
+            /* glBindFramebuffer must not replay any old-FBO bind/flush before
+             * binding the application's new target. */
+            app_bind_fbo(GL_FRAMEBUFFER, 30);
+            const int seq[] = { FG_EV_BIND_FBO };
+            expect_events("ctx-switch bind-fbo", seq, 1);
+            CHECK(fg.events[0].a == GL_FRAMEBUFFER && fg.events[0].b == 30);
+            expect_fbo_drawn = 0;
+            expect_draw_fbo = 30;
+            expect_read_fbo = 30;
+            break;
+        }
+        case CTX_ENTRY_DELETE_RBS: {
+            unsigned rb = 7;
+            app_delete_rbs(1, &rb);
+            const int seq[] = { FG_EV_DELETE_RBS };
+            expect_events("ctx-switch delete-rbs", seq, 1);
+            CHECK(fg.events[0].a == 1 && fg.events[0].b == 7);
+            break;
+        }
+        case CTX_ENTRY_GEN_MIPMAP: {
+            app_gen_mipmap(GL_TEXTURE_2D);
+            const int seq[] = { FG_EV_GEN_MIPMAP };
+            expect_events("ctx-switch gen-mipmap", seq, 1);
+            CHECK(fg.events[0].a == GL_TEXTURE_2D);
+            break;
+        }
+        case CTX_ENTRY_GEN_TEX_MIPMAP: {
+            /* Target the pending texture so a missed sync would flush it. */
+            app_gen_tex_mipmap(1);
+            const int seq[] = { FG_EV_GEN_TEX_MIPMAP };
+            expect_events("ctx-switch gen-tex-mipmap", seq, 1);
+            CHECK(fg.events[0].a == 1);
+            break;
+        }
+        case CTX_ENTRY_COPY_TEX_SUB2D: {
+            app_copy_tex_sub2d(GL_TEXTURE_2D, 0, 0, 0, 0, 0, 8, 8);
+            const int seq[] = { FG_EV_COPY_TEX_SUB2D };
+            expect_events("ctx-switch copy-tex-sub2d", seq, 1);
+            CHECK(fg.events[0].a == GL_TEXTURE_2D);
+            CHECK(fg.events[0].b == 8 && fg.events[0].slot == 0);
+            break;
+        }
+        case CTX_ENTRY_COPY_TEX2D: {
+            app_copy_tex2d(GL_TEXTURE_2D, 0, GL_RGBA8, 0, 0, 8, 8, 0);
+            const int seq[] = { FG_EV_COPY_TEX2D };
+            expect_events("ctx-switch copy-tex2d", seq, 1);
+            CHECK(fg.events[0].a == GL_TEXTURE_2D);
+            CHECK(fg.events[0].b == GL_RGBA8 && fg.events[0].slot == 0);
+            break;
+        }
+        case CTX_ENTRY_POP_ATTRIB: {
+            perf_note_pop_attrib();
+            expect_events("ctx-switch pop-attrib", NULL, 0);
+            CHECK(g_perf_tls.fbo_drawn == 1);
+            CHECK(g_perf_tls.fbos[10].unsafe == 1);
+            expect_fbo_drawn = 1;
+            break;
+        }
+        case CTX_ENTRY_DISPLAY_LIST: {
+            perf_note_display_list();
+            expect_events("ctx-switch display-list", NULL, 0);
+            CHECK(g_perf_display_list_seen == 1);
+            break;
+        }
+    }
+
+    const unsigned long long base_deferred = (unsigned long long)(with_pending ? 1u : 0u);
+    const unsigned long long base_executed = g_perf_tls.clr_executed;
+    const char *switch_warn = warn_find_from(base_logs, "perf GL context switch detected");
+    CHECK(switch_warn != NULL);
+    {
+        char dropped[64];
+        snprintf(dropped, sizeof(dropped), "pending clears dropped=%d", with_pending ? 1 : 0);
+        CHECK(strstr(switch_warn, dropped) != NULL);
+    }
+    CHECK(log_count_warn_from(base_logs) == 1);
+    CHECK(log_count_warn_from(0) == 1);
+    CHECK(g_logged_perf_ctx_switch == 1);
+    check_ctx_switch_disabled(expect_fbo_drawn, expect_draw_fbo, expect_read_fbo);
+
+    /* A second context change must not log again nor flush old pending. */
+    const int logs_after_first = g_log_count;
+    const int warns_after_first = log_count_warn_from(0);
+    g_mock_ctx = &g_ctx_pool[1];
+    fg_reset();
+    app_bind_fbo(GL_FRAMEBUFFER, 20);
+    const int bind_seq[] = { FG_EV_BIND_FBO };
+    expect_events("ctx-switch second bind", bind_seq, 1);
+    CHECK(fg.events[0].a == GL_FRAMEBUFFER && fg.events[0].b == 20);
+    CHECK(g_log_count == logs_after_first);
+    CHECK(log_count_warn_from(0) == warns_after_first);
+    CHECK(warn_find_from(logs_after_first, "perf GL context switch detected") == NULL);
+    CHECK(g_logged_perf_ctx_switch == 1);
     CHECK(fg.texs[1].clear_count == 0);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 0);
+
+    /* Subsequent hooks must not execute clear optimization (no skip/defer). */
+    app_bind_fbo(GL_FRAMEBUFFER, 10);
+    app_fbo_tex2d(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 2, 0);
+    const unsigned one[1] = { GL_COLOR_ATTACHMENT0 };
+    app_draw_buffers(1, one);
+    app_clear_color(0.11f, 0.22f, 0.33f, 0.44f);
+    const int clr_seq[] = { FG_EV_CLEAR };
+    fg_log_reset();
+    app_clear(GL_COLOR_BUFFER_BIT);
+    expect_events("ctx-switch future clear", clr_seq, 1);
+    CHECK(fg.events[0].a == GL_COLOR_BUFFER_BIT);
+    expect_tex_clear(2, 0.11f, 0.22f, 0.33f, 0.44f, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    /* clr_deferred stays at the pre-switch value: no new deferral happened. */
+    CHECK(g_perf_tls.clr_deferred == base_deferred);
+    CHECK(g_perf_tls.clr_skipped == 0);
+    CHECK(g_perf_tls.clr_executed == base_executed + 1);
+
+    fg_log_reset();
+    app_clear(GL_COLOR_BUFFER_BIT);
+    expect_events("ctx-switch future repeat clear", clr_seq, 1);
+    expect_tex_clear(2, 0.11f, 0.22f, 0.33f, 0.44f, 2);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_deferred == base_deferred);
+    CHECK(g_perf_tls.clr_skipped == 0);
+    CHECK(g_perf_tls.clr_executed == base_executed + 2);
+    CHECK(perf_wrap("glBindFramebuffer", (GlProc)fg_bind_fbo) == (GlProc)fg_bind_fbo);
+    CHECK(perf_wrap("glClear", (GlProc)fg_clear) == (GlProc)fg_clear);
+    CHECK(perf_wrap("glReadPixels", (GlProc)fg_read_pixels) == (GlProc)fg_read_pixels);
+    CHECK(log_count_warn_from(0) == warns_after_first);
+}
+
+/* Token -> NULL is also a context switch; later NULL/token transitions must
+ * not log again or flush old-context pending. */
+static void scenario_ctx_switch_to_null(void) {
+    runtime_init(1);
+    CHECK(g_perf_skip_clear == 1);
+    CHECK(g_perf_defer_clear == 1);
+    CHECK(g_perf_fbo0_inv == 1);
+    CHECK(g_perf_tbdr_mode == 1);
+    CHECK(g_perf_profile == 1);
+    CHECK(g_perf_tls.ctx == NULL);
+
+    setup_pending_clear(10, 1, 0, 0.10f, 0.20f, 0.30f, 0.40f);
+    CHECK(g_perf_tls.ctx == g_mock_ctx);
+    app_active_tex(GL_TEXTURE0);
+    app_bind_tex(GL_TEXTURE_2D, 1);
+    CHECK(g_perf_tls.bound_tex2d_known[0] == 1);
+    CHECK(g_perf_tls.fbos[10].valid == 1);
+    CHECK(g_perf_tls.pending_count == 1);
+    g_perf_tls.prog_sampler_valid[7] = 1;
+    g_perf_tls.fbo0_seen = 1;
+    g_perf_tls.vp_known = 1;
+    g_perf_tls.vp_w = 640;
+    g_perf_tls.vp_h = 480;
+    CHECK(g_perf_tls.fbo_drawn == 1);
+
+    const int base_logs = g_log_count;
+    g_mock_ctx = NULL;
+    fg_reset();
+    CHECK(g_perf_tls.ctx != g_mock_ctx); /* token -> NULL */
+    app_read_pixels(0, 0, 8, 8, GL_RGBA, GL_FLOAT, NULL);
+    const int rp_seq[] = { FG_EV_READ_PIXELS };
+    expect_events("ctx-switch-to-null readpixels", rp_seq, 1);
+
+    const char *switch_warn = warn_find_from(base_logs, "perf GL context switch detected");
+    CHECK(switch_warn != NULL);
+    CHECK(strstr(switch_warn, "pending clears dropped=1") != NULL);
+    CHECK(log_count_warn_from(base_logs) == 1);
+    CHECK(log_count_warn_from(0) == 1);
+    CHECK(g_logged_perf_ctx_switch == 1);
+    check_ctx_switch_disabled(0, 0, 0);
+
+    /* Second call while still NULL, then NULL -> token, then token -> NULL:
+     * none of these may log again or issue a GL flush. */
+    const int logs_after_first = g_log_count;
+    const int warns_after_first = log_count_warn_from(0);
+    g_mock_ctx = NULL;
+    fg_log_reset();
+    app_read_pixels(0, 0, 4, 4, GL_RGBA, GL_FLOAT, NULL);
+    const int rp_seq2[] = { FG_EV_READ_PIXELS };
+    expect_events("ctx-switch-to-null second null readpixels", rp_seq2, 1);
+    CHECK(g_log_count == logs_after_first);
+    CHECK(log_count_warn_from(0) == warns_after_first);
+
+    g_mock_ctx = &g_ctx_pool[3];
+    fg_log_reset();
+    app_bind_fbo(GL_FRAMEBUFFER, 20);
+    const int bind_seq[] = { FG_EV_BIND_FBO };
+    expect_events("ctx-switch-to-null null-to-token bind", bind_seq, 1);
+    CHECK(fg.events[0].a == GL_FRAMEBUFFER && fg.events[0].b == 20);
+    CHECK(g_log_count == logs_after_first);
+    CHECK(log_count_warn_from(0) == warns_after_first);
+
+    g_mock_ctx = NULL;
+    fg_log_reset();
+    app_read_pixels(0, 0, 2, 2, GL_RGBA, GL_FLOAT, NULL);
+    expect_events("ctx-switch-to-null relog check", rp_seq2, 1);
+    CHECK(warn_find_from(logs_after_first, "perf GL context switch detected") == NULL);
+    CHECK(g_log_count == logs_after_first);
+    CHECK(log_count_warn_from(0) == warns_after_first);
+    CHECK(g_logged_perf_ctx_switch == 1);
+    CHECK(g_perf_skip_clear == 0 && g_perf_defer_clear == 0);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 0);
+    CHECK(fg.texs[1].clear_count == 0);
+}
+
+/* A normal first context (NULL -> token) must initialize, not disable. */
+static void scenario_first_context(void) {
+    runtime_init(0);
+    CHECK(g_perf_tls.ctx == NULL);
+    CHECK(g_perf_skip_clear == 1);
+    CHECK(g_perf_defer_clear == 1);
+    CHECK(g_perf_fbo0_inv == 0);
+    CHECK(log_count_warn_from(0) == 0);
+
+    /* A named non-color attach is the very first hook here: its unconditional
+     * sync must initialize the first context without disabling optimizations. */
+    const int first_named_seq[] = { FG_EV_NAMED_FBO_RB };
+    fg_log_reset();
+    app_named_fbo_rb(20, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 9);
+    expect_events("first-context named noncolor", first_named_seq, 1);
+    CHECK(g_perf_tls.ctx == g_mock_ctx);
+    CHECK(g_perf_skip_clear == 1);
+    CHECK(g_perf_defer_clear == 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_logged_perf_ctx_switch == 0);
+    CHECK(warn_find_from(0, "perf GL context switch detected") == NULL);
+    CHECK(log_count_warn_from(0) == 0);
+
+    setup_pending_clear(10, 1, 0, 0.05f, 0.15f, 0.25f, 0.35f);
+    CHECK(g_perf_tls.ctx == g_mock_ctx);
+    CHECK(g_perf_skip_clear == 1);
+    CHECK(g_perf_defer_clear == 1);
+    CHECK(g_perf_tls.pending_count == 1);
+    CHECK(g_logged_perf_ctx_switch == 0);
+    CHECK(warn_find_from(0, "perf GL context switch detected") == NULL);
+    CHECK(log_count_warn_from(0) == 0);
+
+    const int flush_seq[] = { FG_EV_COLOR_MASK, FG_EV_CLEAR_BUF_FV, FG_EV_COLOR_MASK,
+                              FG_EV_READ_PIXELS };
+    fg_log_reset();
+    app_read_pixels(0, 0, 8, 8, GL_RGBA, GL_FLOAT, NULL);
+    expect_events("first-context flush", flush_seq, 4);
+    expect_clear_event(&fg.events[1], 10, 0, 0.05f, 0.15f, 0.25f, 0.35f);
+    expect_tex_clear(1, 0.05f, 0.15f, 0.25f, 0.35f, 1);
+    CHECK(g_perf_tls.pending_count == 0);
+    CHECK(g_perf_tls.clr_flushed == 1);
+    CHECK(g_perf_tls.clr_deferred == 1);
+
+    /* Optimization remains active: identical clear skipped, new color deferred. */
+    fg_log_reset();
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(fg.nevents == 0);
+    CHECK(g_perf_tls.clr_skipped == 1);
+    CHECK(g_perf_tls.clr_deferred == 1);
+
+    app_clear_color(0.55f, 0.65f, 0.75f, 0.85f);
+    fg_log_reset();
+    app_clear(GL_COLOR_BUFFER_BIT);
+    CHECK(fg.nevents == 0);
+    CHECK(g_perf_tls.pending_count == 1);
+    CHECK(g_perf_tls.clr_deferred == 2);
+    CHECK(g_perf_tls.clr_skipped == 1);
+    CHECK(g_perf_skip_clear == 1);
+    CHECK(g_perf_defer_clear == 1);
+    CHECK(g_logged_perf_ctx_switch == 0);
+    CHECK(log_count_warn_from(0) == 0);
+}
+
+/* ---- review5 P2-5: no FBO0/TBDR invalidation on uninitialized context ---- */
+static void scenario_uninit_ctx_guard(int tbdr_mode) {
+    CHECK(tbdr_mode == 1 || tbdr_mode == 2);
+    runtime_init(1);
+    CHECK(g_perf_skip_clear == 1);
+    CHECK(g_perf_defer_clear == 1);
+    CHECK(g_perf_fbo0_inv == 1);
+    CHECK(g_perf_tbdr_mode == tbdr_mode);
+    CHECK(g_perf_tls.ctx == NULL);
+
+    /* Current-context token unavailable (NULL): the opt-in FBO0/TBDR paths must
+     * not act on uninitialized TLS state. */
+    g_mock_ctx = NULL;
+    CHECK(g_perf_tls.ctx == g_mock_ctx);
+    CHECK(g_perf_tls.draw_fbo == 0);
+    CHECK(g_perf_tls.fbo_drawn == 0);
+    CHECK(g_perf_tls.color_mask_full == 1);
+    CHECK(!g_perf_tls.blend_on && !g_perf_tls.scissor_on && !g_perf_tls.depth_on &&
+          !g_perf_tls.stencil_on && !g_perf_tls.rasterizer_discard_on);
+    /* Make the FBO0 fullscreen heuristic otherwise eligible. */
+    g_perf_tls.vp_x = 0;
+    g_perf_tls.vp_y = 0;
+    g_perf_tls.vp_w = 640;
+    g_perf_tls.vp_h = 480;
+    g_perf_tls.vp_known = 1;
+    fg_log_reset();
+    perf_before_fullscreen_draw(GL_QUADS, 0, 4);
+    CHECK(fg.nevents == 0);
+    CHECK(ev_count(FG_EV_INVALIDATE_FBO) == 0);
+    CHECK(ev_count(FG_EV_CLEAR) == 0);
+    CHECK(g_perf_tls.inv_hits == 0);
+    CHECK(g_perf_tls.fbo0_inv_hits == 0);
+    CHECK(g_perf_tls.fbo_drawn == 1);
+    CHECK(g_perf_tls.ctx == NULL);
+
+    /* Also make the TBDR fullscreen heuristic eligible on an offscreen FBO. */
+    fg_log_reset();
+    app_bind_fbo(GL_FRAMEBUFFER, 5);
+    const int bind_seq[] = { FG_EV_BIND_FBO };
+    expect_events("uninit-ctx null bind", bind_seq, 1);
+    CHECK(g_perf_tls.draw_fbo == 5);
+    CHECK(g_perf_tls.fbo_drawn == 0);
+    CHECK(g_perf_tls.ctx == NULL);
+    perf_note_use_program(7);
+    g_perf_tls.fbo_drawn = 0;
+    fg_log_reset();
+    perf_before_fullscreen_draw(GL_TRIANGLES, 0, 3);
+    CHECK(fg.nevents == 0);
+    CHECK(ev_count(FG_EV_INVALIDATE_FBO) == 0);
+    CHECK(ev_count(FG_EV_CLEAR) == 0);
+    CHECK(g_perf_tls.inv_hits == 0);
+    CHECK(g_perf_tls.fbo0_inv_hits == 0);
+    CHECK(g_perf_tls.fbo_drawn == 1);
+    CHECK(g_perf_tls.ctx == NULL);
+
+    /* Once a valid first context token is available, normal invalidation resumes. */
+    g_mock_ctx = &g_ctx_token;
+    fg_log_reset();
+    perf_before_fullscreen_draw(GL_QUADS, 0, 4);
+    CHECK(g_perf_tls.ctx == g_mock_ctx);
+    CHECK(fg.nevents == 0);
+    CHECK(g_perf_tls.inv_hits == 0);
+    CHECK(g_perf_tls.vp_known == 0);
+    CHECK(g_perf_tls.draw_fbo == 0);
+    CHECK(g_perf_tls.fbo_drawn == 1);
+
+    g_perf_tls.vp_x = 0;
+    g_perf_tls.vp_y = 0;
+    g_perf_tls.vp_w = 640;
+    g_perf_tls.vp_h = 480;
+    g_perf_tls.vp_known = 1;
+    g_perf_tls.fbo_drawn = 0;
+    fg_log_reset();
+    perf_before_fullscreen_draw(GL_QUADS, 0, 4);
+    const int fbo0_seq[] = { FG_EV_INVALIDATE_FBO };
+    expect_events("uninit-ctx normal fbo0 invalidation", fbo0_seq, 1);
+    CHECK(fg.events[0].a == GL_FRAMEBUFFER);
+    CHECK(fg.events[0].b == 1);
+    CHECK(fg.events[0].slot == GL_COLOR);
+    CHECK(g_perf_tls.inv_hits == 1);
+    CHECK(g_perf_tls.fbo0_inv_hits == 1);
+    CHECK(g_perf_tls.fbo_drawn == 1);
+
+    /* TBDR normal invalidate (mode 1) or clear (mode 2) on an offscreen FBO. */
+    fg_log_reset();
+    app_bind_fbo(GL_FRAMEBUFFER, 5);
+    const int bind_seq2[] = { FG_EV_BIND_FBO };
+    expect_events("uninit-ctx token bind", bind_seq2, 1);
+    CHECK(g_perf_tls.draw_fbo == 5);
+    CHECK(g_perf_tls.fbo_drawn == 0);
+    perf_note_use_program(7);
+    fg_log_reset();
+    perf_before_fullscreen_draw(GL_TRIANGLES, 0, 3);
+    if (tbdr_mode == 1) {
+        const int tbdr_seq[] = { FG_EV_INVALIDATE_FBO };
+        expect_events("uninit-ctx normal tbdr invalidate", tbdr_seq, 1);
+        CHECK(fg.events[0].a == GL_FRAMEBUFFER);
+        CHECK(fg.events[0].b == 1);
+        CHECK(fg.events[0].slot == GL_COLOR_ATTACHMENT0);
+    } else {
+        const int tbdr_seq[] = { FG_EV_CLEAR };
+        expect_events("uninit-ctx normal tbdr clear", tbdr_seq, 1);
+        CHECK(fg.events[0].a == GL_COLOR_BUFFER_BIT);
+        CHECK(fg.events[0].fbo == 5);
+    }
+    CHECK(g_perf_tls.inv_hits == 2);
+    CHECK(g_perf_tls.fbo0_inv_hits == 1);
+    CHECK(g_perf_tls.fbo_drawn == 1);
+    CHECK(g_perf_tls.ctx == g_mock_ctx);
 }
 
 static void init_case(int argc, char **argv) {
@@ -2478,6 +3670,7 @@ static void init_case(int argc, char **argv) {
     CHECK(g_perf_skip_clear == exp_skip);
     CHECK(g_perf_defer_clear == exp_defer);
     CHECK(g_perf_fbo0_inv == exp_fbo0);
+    CHECK(perf_active() == (exp_skip || exp_defer || exp_fbo0));
 
     if (exp_skip || exp_defer || exp_fbo0) {
         char want[160];
@@ -2579,6 +3772,12 @@ int main(int argc, char **argv) {
         scenario_flush_discard();
     } else if (strcmp(argv[1], "noncolor-attachments") == 0) {
         scenario_noncolor_attachments();
+    } else if (strcmp(argv[1], "noncolor-same-fbo-flush") == 0) {
+        scenario_noncolor_same_fbo_flush();
+    } else if (strcmp(argv[1], "noncolor-multi-pending") == 0) {
+        scenario_noncolor_multi_pending();
+    } else if (strcmp(argv[1], "delete-hardening") == 0) {
+        scenario_delete_hardening();
     } else if (strcmp(argv[1], "generic-2d") == 0) {
         scenario_generic_2d();
     } else if (strcmp(argv[1], "generic-3d") == 0) {
@@ -2595,10 +3794,27 @@ int main(int argc, char **argv) {
         scenario_named_layer();
     } else if (strcmp(argv[1], "named-color-rb") == 0) {
         scenario_named_color_rb();
-    } else if (strcmp(argv[1], "ctx-switch-sync") == 0) {
-        scenario_ctx_switch_sync();
-    } else if (strcmp(argv[1], "ctx-switch-upload") == 0) {
-        scenario_ctx_switch_upload();
+    } else if (strcmp(argv[1], "ctx-switch") == 0) {
+        if (argc != 3) {
+            fprintf(stderr, "usage: %s ctx-switch <entry>\n", argv[0]);
+            return 2;
+        }
+        snprintf(g_scenario_buf, sizeof(g_scenario_buf), "ctx-switch-%s", argv[2]);
+        g_scenario = g_scenario_buf;
+        scenario_ctx_switch(argv[2]);
+    } else if (strcmp(argv[1], "ctx-switch-to-null") == 0) {
+        scenario_ctx_switch_to_null();
+    } else if (strcmp(argv[1], "first-context") == 0) {
+        scenario_first_context();
+    } else if (strcmp(argv[1], "uninit-ctx") == 0) {
+        if (argc != 3) {
+            fprintf(stderr, "usage: %s uninit-ctx <tbdr-mode>\n", argv[0]);
+            return 2;
+        }
+        int tbdr_mode = atoi(argv[2]);
+        snprintf(g_scenario_buf, sizeof(g_scenario_buf), "uninit-ctx-tbdr%d", tbdr_mode);
+        g_scenario = g_scenario_buf;
+        scenario_uninit_ctx_guard(tbdr_mode);
     } else {
         fprintf(stderr, "unknown scenario: %s\n", argv[1]);
         return 2;
