@@ -75,6 +75,7 @@ Harmomeow Craft Launcher targets **HarmonyOS PCs**. It does not rely on an Andro
 - **Mesa Zink** — The HarmonyOS `libGLv4` is GL-on-Vulkan; occasional 20–70 ms spikes, not solvable at the app layer.
 - **We install and support Fabric, Forge (1.7 – 1.20.1) and NeoForge (1.20.2+).** Instances from other launchers outside these ranges (**other Forge / NeoForge versions, Quilt / …**) are shown as “Unknown”, with no promise that they launch.
 - **On phones, in-app install of some Forge / NeoForge loaders is unavailable** — installing them needs a tool JVM in a separate process, which `phone` cannot provide; instances installed elsewhere still launch fine.
+- **TV (`tv`) is declared as a device type but not validated end-to-end** — folder selection / persistent directory authorization and the separate-process installer carrier (the same documented in-app Forge ≥ 1.13 / NeoForge limit as phones) need device validation. The app attempts folder selection and authorization directly and degrades via `try/catch` rather than pre-checking syscaps. There is no touch screen; input handling on TV is out of scope for now.
 - **Standalone OptiFine is out of scope** — we support OptiFine only **alongside Forge / LiteLoader**; a standalone OptiFine install (no Forge / LiteLoader) is not supported.
 
 ## Getting & installing

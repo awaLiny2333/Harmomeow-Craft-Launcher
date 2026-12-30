@@ -77,6 +77,7 @@ Harmomeow Craft Launcher 面向**鸿蒙（HarmonyOS）PC**：不依赖 Android �
 - **Mesa Zink** —— 鸿蒙 `libGLv4` 为 GL-on-Vulkan，偶发 20–70ms 尖刺，非应用层可解。
 - **我们安装并支持 Fabric、Forge（1.7 – 1.20.1）与 NeoForge（1.20.2+）**。这些范围之外的其它启动器装的实例（**其它版本的 Forge / NeoForge、Quilt / …**）会显示为「未知」，不保证能启动。
 - **手机上不能在应用内安装某些 Forge / NeoForge** —— 安装期需要一个独立进程里的工具 JVM，而 `phone` 不提供该能力；外部装好的实例可以正常启动。
+- **TV（`tv`）已声明为支持设备类型，但未做端到端验证** —— 文件夹选择/目录授权持久化与独立进程的安装期载体（应用内 Forge ≥ 1.13 / NeoForge 安装限制文档同手机）仍需实机确认。应用会直接尝试目录选择与授权，并用 `try/catch` 退化，而不是按 syscap 预判。TV 没有触屏，输入暂不处理。
 - **独立 OptiFine 不在支持范围** —— 我们只支持 OptiFine **与 Forge / LiteLoader 共存**的情形；无 Forge / LiteLoader 的独立 OptiFine 实例不受支持。
 
 ## 获取与安装

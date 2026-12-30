@@ -4,7 +4,7 @@ import { RENDERER_LIB, RENDERER_ENV, RENDERER_LIB_GL4ES,
   RENDERER_BACKEND_GL4ES3, RENDERER_AUTO } from '../constants/LaunchDefaults';
 
 /**
- * 「推荐」是否该用**系统桌面 GL**：**2in1 与 tablet** 预期有；其它设备（如 phone）没有
+ * 「推荐」是否该用**系统桌面 GL**：**2in1 与 tablet** 预期有；其它设备（如 phone/tv）没有
  * `/system/lib64/libGLv4.so`，必须落到本地 GLES（gl4es 档）。见 [`已知限制与待解.md`] §A8。
  * 缓存一次（设备类型进程内不变）。
  */

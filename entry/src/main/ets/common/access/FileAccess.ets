@@ -25,10 +25,10 @@ const LOG_TAG = 'FileAccess';
  * 用户取消或调用失败时返回 null。
  */
 export async function pickDirectory(context: common.Context): Promise<string | null> {
-  const options = new picker.DocumentSelectOptions();
-  options.selectMode = picker.DocumentSelectMode.FOLDER;
-  const documentPicker = new picker.DocumentViewPicker(context);
   try {
+    const options = new picker.DocumentSelectOptions();
+    options.selectMode = picker.DocumentSelectMode.FOLDER;
+    const documentPicker = new picker.DocumentViewPicker(context);
     const uris = await documentPicker.select(options);
     return uris.length > 0 ? uris[0] : null;
   } catch {
@@ -43,18 +43,18 @@ export async function pickDirectory(context: common.Context): Promise<string | n
  * 界面只会针对 defaultFilePathUri 指定的目录让用户确认授权，无法浏览 / 选择其它路径，
  * 从而把用户的访问范围锁定在预期目录上。
  *
- * 设备限制：authMode 仅在 2in1/PC 设备生效（本工程 deviceTypes 正是 2in1）；
+ * 设备限制：authMode 仅在 2in1/PC 设备生效（本工程其它设备退化为普通选择）；
  * 其余设备上该参数无效（退化为普通选择），调用不报错。
  *
  * @returns true 表示用户完成了一次授权选择（uris 非空）；取消或失败返回 false。
  */
 export async function authorizeDirectory(context: common.Context, uri: string): Promise<boolean> {
-  const options = new picker.DocumentSelectOptions();
-  options.selectMode = picker.DocumentSelectMode.FOLDER;
-  options.defaultFilePathUri = uri;
-  options.authMode = true;
-  const documentPicker = new picker.DocumentViewPicker(context);
   try {
+    const options = new picker.DocumentSelectOptions();
+    options.selectMode = picker.DocumentSelectMode.FOLDER;
+    options.defaultFilePathUri = uri;
+    options.authMode = true;
+    const documentPicker = new picker.DocumentViewPicker(context);
     const uris = await documentPicker.select(options);
     return uris.length > 0;
   } catch {
@@ -64,13 +64,9 @@ export async function authorizeDirectory(context: common.Context, uri: string): 
 
 // ---- 授权持久化（重启后免再次 Picker）----
 // 机制：Picker 只给临时授权；fileShare.persistPermission 落库 → 每次启动 activatePermission 激活。
-// 依赖系统能力 FolderAuthorization + 权限 ohos.permission.FILE_ACCESS_PERSIST（声明即可）。
+// 依赖权限 ohos.permission.FILE_ACCESS_PERSIST（声明即可）；能力不做 syscap 预判，
+// 直接调用并在失败时退化（部分厂商设备不把可用能力写进 syscap 文档）。
 // 卸载会清空持久化授权；重新安装需重新授权。
-
-/** 设备是否支持目录授权持久化（SystemCapability...FolderAuthorization）。 */
-export function folderAuthorizationSupported(): boolean {
-  return canIUse('SystemCapability.FileManagement.AppFileService.FolderAuthorization');
-}
 
 /** 读+写策略（对游戏目录需读写：写存档/日志）。 */
 function rwPolicy(uri: string): fileShare.PolicyInfo {
@@ -96,10 +92,10 @@ function logPolicyError(tag: string,
 
 /**
  * 持久化目录授权（须先经 Picker 拿到临时授权）。返回是否成功；
- * 设备不支持或失败时返回 false（调用方退化为"本次会话临时授权"）。
+ * 设备不支持或调用失败时返回 false（调用方退化为"本次会话临时授权"）。
  */
 export async function persistDirectory(uri: string): Promise<boolean> {
-  if (!folderAuthorizationSupported() || uri.length === 0) {
+  if (uri.length === 0) {
     return false;
   }
   const policies: fileShare.PolicyInfo[] = [rwPolicy(uri)];
@@ -116,7 +112,7 @@ export async function persistDirectory(uri: string): Promise<boolean> {
 
 /** 激活已持久化的目录授权（每次启动后按需调用）。返回是否成功。 */
 export async function activateDirectory(uri: string): Promise<boolean> {
-  if (!folderAuthorizationSupported() || uri.length === 0) {
+  if (uri.length === 0) {
     return false;
   }
   const policies: fileShare.PolicyInfo[] = [rwPolicy(uri)];
@@ -132,7 +128,7 @@ export async function activateDirectory(uri: string): Promise<boolean> {
 
 /** 取消某目录的持久化授权（移除目录时调用；best-effort）。 */
 export async function revokeDirectory(uri: string): Promise<void> {
-  if (!folderAuthorizationSupported() || uri.length === 0) {
+  if (uri.length === 0) {
     return;
   }
   const policies: fileShare.PolicyInfo[] = [rwPolicy(uri)];

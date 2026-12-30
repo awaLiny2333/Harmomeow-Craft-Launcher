@@ -6,7 +6,8 @@
     "deviceTypes": [
       "2in1",
       "tablet",
-      "phone"
+      "phone",
+      "tv"
     ],
     "deliveryWithInstall": true,
     "installationFree": false
