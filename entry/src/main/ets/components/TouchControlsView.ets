@@ -17,6 +17,8 @@ const GLFW_KEY_LEFT_SHIFT: number = 340;
 // Tab 键：GlfwInput.ets 有 KEYCODE_TAB -> 258 的映射但未导出具名常量，故本地补一个。
 // 依据同一映射表：ESCAPE=256 / ENTER=257 / BACKSPACE=259 ⇒ TAB=258。
 const GLFW_KEY_TAB: number = 258;
+// F3 = 292（GLFW：F1=290…F12=301）；GlfwInput 的 HM F1..F12 映射 hm-1800 同样得到 292。
+const GLFW_KEY_F3: number = 292;
 
 // 虚拟滚轮格方向：数值即 GLFW yoffset 符号（工程约定：正 = 向上滚 = GLFW +y，见 GameInputController.handleAxis）。
 // 左键 = 下一个物品（等价鼠标向上滚）= 正；右键 = 前一个物品（等价鼠标向下滚）= 负。
@@ -107,11 +109,11 @@ class RegionRect {
   valid: boolean = false;
 }
 
-// 需要排除的触摸区数量：0 方向键网格、1 右下动作键簇（含背包）、2/3/4 顶部 ESC/输入/Tab。
-const EXCLUDE_REGION_COUNT: number = 5;
+// 需要排除的触摸区数量：0 方向键网格、1 右下动作键簇（含背包）、2/3/4/5 顶部 ESC/输入/Tab/F3。
+const EXCLUDE_REGION_COUNT: number = 6;
 
 // 仅在 grab（游戏内锁视角）时渲染的簇对应排除区索引：0 左下方向键网格、1 右下动作/物品栏键簇。
-// 顶部（2 ESC / 3 输入 / 4 Tab）不在其中，始终渲染与上报。
+// 顶部（2 ESC / 3 输入 / 4 Tab / 5 F3）不在其中，始终渲染与上报。
 const GATED_REGION_INDICES: number[] = [0, 1];
 
 /**
@@ -121,7 +123,7 @@ const GATED_REGION_INDICES: number[] = [0, 1];
  * 刻意不用百分比 / 自适应拉伸 —— 窗口 resize 或折叠屏动态切换时按钮物理大小不变，
  * 只随锚点（左下 / 右下 / 上中）重新贴合屏幕边角。
  * 分区：左下 3x3 八向方向键（中格留空），右下 3x3 动作区（上两行左格留空、右对齐，第三行 包 / 左 / 右），
- * 上区中间 ESC / 输入 / Tab（同为方块，不再用矮条）。
+ * 上区中间 ESC / 输入 / Tab / F3（同为方块，不再用矮条）。
  *
  * 交互：方向键整块 3x3 当作一个触摸区，一次 onTouch 挂在网格容器上。触点在网格内时按就近格判定；
  * 滑出网格后按触点到网格中心的向量极角量化到最近八向（像摇杆一样绕动持续换向）。中心格内不改变
@@ -157,7 +159,7 @@ export struct TouchControlsView {
   /** 当前按下中的方向（引用 DIR_GRID 里某一项，DIR_NONE 表示无方向）。 */
   @Local private activeDir: number[] = DIR_NONE;
 
-  /** 各独立按键（右下七个 + 顶部三个）当前按下的 GLFW 键码，仅用于高亮。 */
+  /** 各独立按键（右下七个 + 顶部四个）当前按下的 GLFW 键码，仅用于高亮。 */
   @Local private pressedCodes: number[] = [];
 
   /** 其中属于**鼠标键**的那些码（攻击 / 交互 = 0 / 1）：只给 releaseAll 判补发原语用，不参与渲染。 */
@@ -678,11 +680,12 @@ export struct TouchControlsView {
   build() {
     Stack() {
       Column() {
-        // 上区中间：ESC / 输入 / Tab（水平居中，三个同尺寸方块）。
+        // 上区中间：ESC / 输入 / Tab / F3（水平居中，四个同尺寸方块）。
         Row({ space: this.gap }) {
           this.topButton(GLFW_KEY_ESCAPE, $r('app.string.touch_btn_pause'), 2);
           this.chatButton($r('app.string.touch_btn_chat'), 3);
           this.topButton(GLFW_KEY_TAB, $r('app.string.touch_btn_tab'), 4);
+          this.topButton(GLFW_KEY_F3, $r('app.string.touch_btn_f3'), 5);
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)

@@ -1399,6 +1399,9 @@ export class GameInputController {
       // 既有修饰键写法直接用数值（340/341… 同此），让虚拟 Tab 记入 pressed 以便兜底释放。
       case 258:
         return KeyCode.KEYCODE_TAB;
+      // 292 = GLFW_KEY_F3（虚拟覆盖层顶部 F3 键，记入 pressed 以便 blur/释放兜底）。
+      case 292:
+        return KeyCode.KEYCODE_F3;
       case 340:
         return KeyCode.KEYCODE_SHIFT_LEFT;
       case 341:

@@ -1153,6 +1153,10 @@
       "value": "TAB"
     },
     {
+      "name": "touch_btn_f3",
+      "value": "F3"
+    },
+    {
       "name": "touch_btn_inventory",
       "value": "包"
     },

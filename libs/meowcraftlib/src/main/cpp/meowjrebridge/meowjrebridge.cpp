@@ -27,6 +27,7 @@
 #include <signal.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/prctl.h>
 #include <thread>
 #include <vector>
 #include <unistd.h>
@@ -635,6 +636,16 @@ napi_value LaunchJvm(napi_env env, napi_callback_info info) {
         OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                      "JLI_Launch begin (%{public}zu args) full=%{public}s dot=%{public}s",
                      javaArgs.size(), fullVersion.c_str(), dotVersion.c_str());
+        // OHOS non-standard JIT permission prctl: prctl(0x6a6974, 0, 0) temporarily allows
+        // executable mappings (write-xor-execute bypass); (0x6a6974, 0, 1) restores it.
+        // The JVM needs this before allocating its JIT code cache. Keep it enabled for the
+        // whole JVM lifetime (JIT threads map/protect executable memory asynchronously).
+        // Unsupported kernels return -1/EINVAL; log the result and continue either way.
+        errno = 0;
+        const int jitPrctlRc = prctl(0x6a6974, 0, 0);
+        OH_LOG_Print(LOG_APP, jitPrctlRc == 0 ? LOG_INFO : LOG_WARN, LOG_DOMAIN, LOG_TAG,
+                     "ohos jit fort prctl(0x6a6974,0,0) rc=%{public}d errno=%{public}d",
+                     jitPrctlRc, errno);
         if (headless) {
             WriteHeadlessResult(filesDir, "JLI_BEGIN args=" + std::to_string(javaArgs.size()));
         }
